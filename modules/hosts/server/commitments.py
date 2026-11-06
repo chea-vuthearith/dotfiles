@@ -5,14 +5,13 @@ Runs on a timer (commitments.nix). Each run:
   2. works out in code who each message is addressed to (Chat mentions, DM vs space,
      email To vs Cc) and drops bulk mail and messages aimed only at other people,
   3. asks the local Ollama model whether the message is a request or a promise,
-  4. creates a Calendar event with a popup reminder per item, linking the exact
-     email / Chat message it came from,
-  5. posts one digest ("You owe" / "Owed to you") to a Chat space via a webhook.
+  4. files each item with a link to the exact email / Chat message it came from:
+     stated deadline -> event with a popup on the Commitments calendar,
+     no deadline     -> task on the Commitments task list.
 
 Inputs (environment):
-  CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token),
-                   as written by `gcloud auth application-default login`.
-  WEBHOOK_FILE     file holding the Chat incoming-webhook URL of the digest space.
+  CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token) plus
+                   calendarId and taskListId of the Commitments calendar and task list.
   STATE_DIRECTORY  systemd StateDirectory; keeps state.json.
   OLLAMA_URL       Ollama base URL (default: http://127.0.0.1:11434).
   MODEL            Ollama model (default: qwen2.5:3b).
@@ -177,7 +176,8 @@ def audience_chat(space, msg, my_id, my_names):
     if mentioned:
         return OTHERS
     text = msg.get("text", "")
-    if mentions_name(text, my_names):
+    # Named, or addressed to the whole room: includes me.
+    if mentions_name(text, my_names) or re.search(r"\b(everyone|everybody|all of you|y'?all|whole team)\b", text, re.I):
         return ME_AND_OTHERS
     # "Mike, please ..." / "Mike: can you ..." names its addressee up front.
     if re.match(r"\s*[A-Z][a-z]+(\s+[A-Z][a-z]+)?\s*[,:]", text) and not re.match(r"\s*(hi|hey|hello|ok|okay|so|also|guys|team|all|everyone|folks)\b", text, re.I):
@@ -224,7 +224,7 @@ def fetch_gmail(token, since, my_names):
     return items
 
 
-def fetch_chat(token, since, my_id, my_names, skip_space):
+def fetch_chat(token, since, my_id, my_names):
     base = "https://chat.googleapis.com/v1"
     stamp = since.strftime("%Y-%m-%dT%H:%M:%SZ")
     people = {}
@@ -244,40 +244,48 @@ def fetch_chat(token, since, my_id, my_names, skip_space):
 
     items = []
     for space in paged(token, f"{base}/spaces", "spaces", {"pageSize": 1000}):
-        if space["name"] == skip_space:
-            continue  # the digest space itself
         if space.get("lastActiveTime", "9") < stamp:
             continue
         is_dm = space.get("spaceType") == "DIRECT_MESSAGE"
-        msgs = paged(
-            token,
-            f"{base}/{space['name']}/messages",
-            "messages",
-            {"filter": f'createTime > "{stamp}"', "pageSize": 1000},
-        )
+        msgs = [
+            m
+            for m in paged(
+                token,
+                f"{base}/{space['name']}/messages",
+                "messages",
+                {"filter": f'createTime > "{stamp}"', "pageSize": 1000},
+            )
+            # Bots and webhooks (alerts, CI) never owe or are owed anything.
+            if m.get("text") and m.get("sender", {}).get("type") != "BOT"
+        ]
+        mine = {m["name"] for m in msgs if m["sender"].get("name") == f"users/{my_id}"}
+        # Threads I wrote in: un-addressed group messages there may be aimed at me.
+        my_threads = {m.get("thread", {}).get("name") for m in msgs if m["name"] in mine}
+        # DM spaces have no name; call them after the other person.
+        peer = next((display_name(m["sender"]) for m in msgs if m["name"] not in mine), "direct message")
+        title = peer if is_dm else space.get("displayName") or "group chat"
+        space_id = space["name"].removeprefix("spaces/")
         for m in msgs:
-            text = m.get("text", "")
-            if not text:
-                continue
-            sender = m.get("sender", {})
-            mine = sender.get("name") == f"users/{my_id}"
-            space_id = space["name"].removeprefix("spaces/")
-            thread_id = m.get("thread", {}).get("name", "").rsplit("/", 1)[-1]
-            msg_id = m["name"].rsplit("/", 1)[-1]
+            thread = m.get("thread", {}).get("name", "")
+            audience = None
+            if m["name"] not in mine:
+                audience = audience_chat(space, m, my_id, my_names)
+                if audience == GROUP and thread not in my_threads:
+                    audience = OTHERS  # group chatter in a conversation I am not part of
             items.append(
                 {
                     "id": f"chat:{m['name']}",
                     "source": "chat",
                     "time": m["createTime"],
-                    "space": space.get("displayName") or "direct message",
+                    "space": title,
                     "dm": is_dm,
-                    "from": display_name(sender),
-                    "sent_by_me": mine,
-                    "audience": None if mine else audience_chat(space, m, my_id, my_names),
+                    "from": display_name(m["sender"]),
+                    "sent_by_me": m["name"] in mine,
+                    "audience": audience,
                     "mentions": [display_name(u) for u in mentioned_users(m) if u["name"] not in (f"users/{my_id}", "users/all")],
-                    "text": text[:MAX_BODY],
+                    "text": m["text"][:MAX_BODY],
                     # Opens this exact message in its space/DM.
-                    "link": f"https://chat.google.com/{'dm' if is_dm else 'room'}/{space_id}/{thread_id}/{msg_id}",
+                    "link": f"https://chat.google.com/{'dm' if is_dm else 'room'}/{space_id}/{thread.rsplit('/', 1)[-1]}/{m['name'].rsplit('/', 1)[-1]}",
                 }
             )
     return items
@@ -298,6 +306,9 @@ Classify what this message does. "act" is one of:
 - "promise": the writer commits to doing something themselves ("I'll send...", "will do")
 - "none": newsletters, ads, notifications, FYIs, thanks, greetings, pure answers
 {addressee}
+"kind" is "task" when someone actually has to do, send, answer or decide something
+concrete (even casually worded: "pls complete it today", "apply your leave early"), or
+"chitchat" for jokes, banter, sarcasm, reactions and rhetorical questions ("lol", "you serious?").
 "what" is a short imperative for the person who has to act, e.g. "Send the Q4 deck".
 "deadline" copies the words that say when it is due, exactly as written
 ("tomorrow", "before thursday", "by Nov 10"), or "" if none.
@@ -315,6 +326,7 @@ ACTS = ["request", "promise", "none"]
 def schema(with_addressee, me):
     props = {
         "act": {"type": "string", "enum": ACTS},
+        "kind": {"type": "string", "enum": ["task", "chitchat"]},
         "what": {"type": "string"},
         "deadline": {"type": "string"},
     }
@@ -393,12 +405,12 @@ def classify(item, me):
         "messages": [{"role": "user", "content": prompt}],
         "format": schema(ask_addressee, me),
         "stream": False,
-        "options": {"temperature": 0, "num_ctx": 4096},
+        "options": {"temperature": 0, "num_ctx": 8192},
     }
     url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"
     reply = json.loads(request("POST", url, body=body, timeout=600)["message"]["content"])
     act = reply["act"]
-    if act == "none":
+    if act == "none" or reply["kind"] != "task" or not reply["what"].strip():
         return None
     if ask_addressee and (reply["addressee"] == "someone else" or act == "promise"):
         return None  # aimed at another person, or a promise to the room rather than to me
@@ -410,7 +422,9 @@ def classify(item, me):
 def extract(items, me, tz):
     today = dt.datetime.now(ZoneInfo(tz)).date()
     found = []
-    for item in items:
+    for n, item in enumerate(items, 1):
+        if n % 20 == 0:
+            log(f"classified {n}/{len(items)}")
         c = classify(item, me)
         if not c:
             continue
@@ -434,75 +448,80 @@ def title(c):
     return f"Follow up with {c['who']}: {c['what']}"
 
 
-def create_event(token, c, tz):
+def origin(item):
+    return item["subject"] if item["source"] == "email" else f"{item['from']} in {item['space']}"
+
+
+def create_event(token, calendar, c, tz):
+    """Dated commitment: a 15-minute event on the Commitments calendar with a popup."""
     item = c["item"]
     start = dt.datetime.fromisoformat(c["due"] + "T09:00")
     end = start + dt.timedelta(minutes=15)
-    origin = item["subject"] if item["source"] == "email" else f"{item['from']} in {item['space']}"
     body = {
         "summary": title(c),
-        "description": (
-            f'From {item["source"]}: <a href="{item["link"]}">{origin}</a>\n\n'
-            f"{item['text'][:500]}\n\n"
-            f"Added by commitments ({'stated' if c['due_explicit'] else 'guessed'} due date)."
-        ),
+        "description": f'From {item["source"]}: <a href="{item["link"]}">{origin(item)}</a>\n\n{item["text"][:500]}',
         # Calendar shows this as a link chip on the event.
-        "source": {"title": origin[:200] or item["source"], "url": item["link"]},
+        "source": {"title": origin(item)[:200] or item["source"], "url": item["link"]},
         "start": {"dateTime": start.isoformat(), "timeZone": tz},
         "end": {"dateTime": end.isoformat(), "timeZone": tz},
         "transparency": "transparent",  # reminder, not busy time
         "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
     }
-    ev = request("POST", "https://www.googleapis.com/calendar/v3/calendars/primary/events", token, body)
-    return ev["htmlLink"]
+    url = f"https://www.googleapis.com/calendar/v3/calendars/{urllib.parse.quote(calendar)}/events"
+    return request("POST", url, token, body)["htmlLink"]
 
 
-def digest(entries):
-    sections = []
-    for direction, heading in (("i_owe", "You owe"), ("owed_to_me", "Owed to you")):
-        lines = [line for d, line in entries if d == direction]
-        if lines:
-            sections.append(f"*{heading}:*\n" + "\n".join(lines))
-    return "\n\n".join(sections)
+def create_task(token, tasklist, c):
+    """Undated commitment: a task on the Commitments list. Follow-ups on others get a
+    due date so they resurface; my own loose items stay undated."""
+    item = c["item"]
+    body = {
+        "title": title(c),
+        # Tasks' `links` field is read-only in the API; the notes carry the link instead.
+        "notes": f"{origin(item)}\n{item['link']}\n\n{item['text'][:500]}",
+    }
+    if c["direction"] == "owed_to_me":
+        body["due"] = c["due"] + "T00:00:00.000Z"  # Tasks keeps the date only
+    url = f"https://tasks.googleapis.com/tasks/v1/lists/{urllib.parse.quote(tasklist)}/tasks"
+    return request("POST", url, token, body)["id"]
 
 
 # ---------------------------------------------------------------- main
 
 
 def main():
+    # authorized-user JSON plus calendarId / taskListId of the Commitments calendar and list.
     creds = json.loads(Path(os.environ["CREDENTIALS"]).read_text())
-    webhook = Path(os.environ["WEBHOOK_FILE"]).read_text().strip()
-    # https://chat.googleapis.com/v1/spaces/AAA/messages?key=...
-    digest_space = re.search(r"/v1/(spaces/[^/]+)/", webhook).group(1)
     state_file = Path(os.environ.get("STATE_DIRECTORY", ".")) / "state.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
 
     now = dt.datetime.now(UTC)
     since = dt.datetime.fromisoformat(state["last_run"]) if "last_run" in state else now - FIRST_RUN_LOOKBACK
     token, claims = access_token(creds)
-    me = claims.get("name") or claims["email"]
-    my_names = {n for n in (claims.get("given_name"), claims.get("name")) if n}
+    # The id token carries no name claims for this client; People API has them.
+    person = request("GET", "https://people.googleapis.com/v1/people/me", token, params={"personFields": "names"})
+    name = (person.get("names") or [{}])[0]
+    me = name.get("displayName") or claims["email"]
+    # Directory names look like "[Chea] VuThearith": match each bracket-free word.
+    my_names = {w for n in (name.get("givenName"), name.get("displayName")) if n for w in re.findall(r"[^\s\[\]]{3,}", n)}
     tz = request("GET", "https://www.googleapis.com/calendar/v3/users/me/settings/timezone", token)["value"]
 
-    items = fetch_gmail(token, since, my_names) + fetch_chat(token, since, claims["sub"], my_names, digest_space)
+    items = fetch_gmail(token, since, my_names) + fetch_chat(token, since, claims["sub"], my_names)
     seen = set(state.get("seen", []))
     items = sorted((i for i in items if i["id"] not in seen), key=lambda i: i["time"])[:MAX_ITEMS]
     log(f"{len(items)} new messages since {since.isoformat()}")
 
-    entries = []
+    count = 0
     for c in extract(items, me, tz):
-        link = c["item"]["link"]
-        if DRY_RUN:
-            log("would add:", title(c), c["due"], link)
-            ev = ""
-        else:
-            ev = create_event(token, c, tz)
-        when = c["due"] + ("" if c["due_explicit"] else " (guessed)")
-        entries.append((c["direction"], f"• *{c['who']}*: {c['what']} — {when} · <{link}|message>" + (f" · <{ev}|reminder>" if ev else "")))
-
-    if entries and not DRY_RUN:
-        request("POST", webhook, body={"text": digest(entries)})
-    log(f"{len(entries)} commitments")
+        sink = "calendar" if c["due_explicit"] else "tasks"
+        log(f"{'would add' if DRY_RUN else 'adding'} ({sink}):", title(c), c["due"], c["item"]["link"])
+        if not DRY_RUN:
+            if sink == "calendar":
+                create_event(token, creds["calendarId"], c, tz)
+            else:
+                create_task(token, creds["taskListId"], c)
+        count += 1
+    log(f"{count} commitments")
 
     if not DRY_RUN:
         # Last run = newest message handled, so a capped run continues where it stopped.
