@@ -6,19 +6,15 @@ in {
   # source message and posts a digest to a Chat space (./commitments.py). Mail never
   # leaves the server.
   #
-  # Google side: project chea-commitments (Gmail, Chat, Calendar, People APIs on),
-  # Internal OAuth consent screen, a Desktop OAuth client, and the Chat API
-  # "Configuration" page filled in (required even for user-auth calls).
+  # Google side: project chea-commitments (Gmail, Chat, Calendar, Tasks, People APIs on),
+  # Internal OAuth consent screen, Desktop OAuth client commitments-cli, and the Chat
+  # API "Configuration" page filled in (required even for user-auth calls).
   #
-  # sops secrets (owned by kuro):
-  #   commitments-google   authorized-user JSON from
-  #                        `gcloud auth application-default login --client-id-file=client.json --scopes=
-  #                        openid,email,profile,gmail.readonly,chat.messages.readonly,chat.spaces.readonly,
-  #                        calendar.events,calendar.settings.readonly,directory.readonly` (full URLs)
-  #   commitments-webhook  incoming-webhook URL of the digest Chat space
+  # sops secret commitments-google (owned by kuro): authorized-user JSON (client_id,
+  # client_secret, refresh_token) merged with {calendarId, taskListId} of the
+  # "Commitments" secondary calendar and task list the items are filed into.
   flake.modules.nixos.host-server = {
     sops.secrets.commitments-google.owner = username;
-    sops.secrets.commitments-webhook.owner = username;
   };
 
   flake.modules.homeManager.host-server = {
@@ -35,9 +31,9 @@ in {
 
     systemd.user.services.commitments = {
       Unit = {
-        Description = "Turn owed replies in Gmail and Google Chat into Calendar reminders";
+        Description = "File owed replies from Gmail and Google Chat as Calendar events and Tasks";
         # Skip until the host can decrypt the Google credentials.
-        ConditionPathExists = [secrets.commitments-google.path secrets.commitments-webhook.path];
+        ConditionPathExists = secrets.commitments-google.path;
       };
       Service = {
         Type = "oneshot";
@@ -45,7 +41,6 @@ in {
         StateDirectory = "commitments";
         Environment = [
           "CREDENTIALS=${secrets.commitments-google.path}"
-          "WEBHOOK_FILE=${secrets.commitments-webhook.path}"
           "MODEL=qwen2.5:3b"
         ];
       };
