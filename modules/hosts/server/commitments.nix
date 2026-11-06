@@ -1,14 +1,20 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # Commitment tracker: reads Gmail + Google Chat, asks omp what kuro owes people,
-  # adds Calendar reminders and posts a digest to a Chat space (./commitments.py).
-  # Runs as kuro (user unit) because omp's model logins live in ~/.omp.
+  # Commitment tracker: reads Gmail + Google Chat, asks the local Ollama (ollama.nix)
+  # what kuro owes people and what people owe him, adds Calendar reminders linking the
+  # source message and posts a digest to a Chat space (./commitments.py). Mail never
+  # leaves the server.
+  #
+  # Google side: project chea-commitments (Gmail, Chat, Calendar, People APIs on),
+  # Internal OAuth consent screen, a Desktop OAuth client, and the Chat API
+  # "Configuration" page filled in (required even for user-auth calls).
   #
   # sops secrets (owned by kuro):
   #   commitments-google   authorized-user JSON from
-  #                        `gcloud auth application-default login --client-id-file=...`
-  #                        (Google Cloud project chea-commitments, Internal OAuth app)
+  #                        `gcloud auth application-default login --client-id-file=client.json --scopes=
+  #                        openid,email,profile,gmail.readonly,chat.messages.readonly,chat.spaces.readonly,
+  #                        calendar.events,calendar.settings.readonly,directory.readonly` (full URLs)
   #   commitments-webhook  incoming-webhook URL of the digest Chat space
   flake.modules.nixos.host-server = {
     sops.secrets.commitments-google.owner = username;
@@ -16,14 +22,13 @@ in {
   };
 
   flake.modules.homeManager.host-server = {
-    config,
     osConfig,
     pkgs,
     ...
   }: let
     secrets = osConfig.sops.secrets;
     commitments = pkgs.writers.writePython3Bin "commitments" {
-      flakeIgnore = ["E501"];
+      flakeIgnore = ["E501" "W503"];
     } (builtins.readFile ./commitments.py);
   in {
     home.packages = [commitments];
@@ -41,9 +46,7 @@ in {
         Environment = [
           "CREDENTIALS=${secrets.commitments-google.path}"
           "WEBHOOK_FILE=${secrets.commitments-webhook.path}"
-          "MODEL=sonnet"
-          "PATH=${config.programs.omp.package}/bin"
-          "HOME=${config.home.homeDirectory}"
+          "MODEL=qwen2.5:3b"
         ];
       };
     };
