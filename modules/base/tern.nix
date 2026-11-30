@@ -181,6 +181,11 @@ in {
           "ctrl+i" = "next_pane";
           "shift+w" = "switch_session";
           "shift+s" = "palette";
+          # in place of herdr's copy mode: the scrollback in the text editor (nvim, desktop/xdg)
+          v = "open_scrollback";
+          g = "new_git_block";
+          h = "switch_host";
+          a = "inbox";
           # herdr's chord popups: tab (tabs), w (panes), s (workspaces = Tern sessions)
           "tab>tab" = "new_tab";
           "tab>d" = "close_tab";
