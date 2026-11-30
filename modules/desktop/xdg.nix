@@ -12,9 +12,38 @@
     browser = forTypes "brave-origin.desktop" (
       ["text/html"] ++ map (s: "x-scheme-handler/${s}") ["about" "http" "https" "unknown"]
     );
+    # nvim.desktop is Terminal=true, which xdg-open ignores: it would start nvim with no
+    # terminal. This entry opens it in a new Tern tab, or in Ghostty when Tern isn't running.
+    # nvim comes from PATH: home-manager's wrapped one, with its providers.
+    # Tern's "Open scrollback in editor" (ctrl+shift+h) goes through here.
+    nvim-open = pkgs.writeShellApplication {
+      name = "nvim-open";
+      runtimeInputs = [pkgs.tern pkgs.ghostty];
+      # `tern new` from outside a pane leaves the new tab in the background
+      text = ''
+        if pane=$(tern new tab -- nvim "$@" 2>/dev/null); then
+          tern focus "$pane" >/dev/null 2>&1 || true
+        else
+          exec ghostty -e nvim "$@"
+        fi
+      '';
+    };
+    editor = forTypes "nvim-open.desktop" (
+      ["text/markdown" "application/json"]
+      # nvim.desktop's own types
+      ++ map (t: "text/${t}") ["english" "plain" "x-makefile" "x-c++hdr" "x-c++src" "x-chdr" "x-csrc" "x-java" "x-moc" "x-pascal" "x-tcl" "x-tex" "x-c" "x-c++"]
+      ++ ["application/x-shellscript"]
+    );
   in {
     xdg = {
       enable = true;
+      desktopEntries.nvim-open = {
+        name = "Neovim";
+        exec = "${lib.getExe nvim-open} %F";
+        icon = "nvim";
+        noDisplay = true;
+        mimeType = builtins.attrNames editor;
+      };
       portal = {
         extraPortals = [pkgs.xdg-desktop-portal-termfilechooser];
         config.common = {
@@ -42,8 +71,9 @@
           // files
           // telegram
           // browser
+          // editor
           // {"x-scheme-handler/claude-cli" = "claude-code-url-handler.desktop";};
-        associations.added = images // videos // files // telegram;
+        associations.added = images // videos // files // telegram // editor;
       };
       configFile."mimeapps.list".force = true;
       dataFile."applications/mimeapps.list".force = true;
