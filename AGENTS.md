@@ -32,7 +32,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
-- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/claude/opencode), `langs/*` (toolchains + LSPs).
+- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/opencode), `langs/*` (toolchains + LSPs).
 - `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.

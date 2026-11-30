@@ -11,7 +11,7 @@ in {
     config,
     ...
   }: let
-    # Agent skills for omp, Claude Code and opencode.
+    # Agent skills for omp and opencode.
     # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
@@ -205,51 +205,6 @@ in {
         context = agentRules;
         settings = {
           plugin = ["@mohak34/opencode-notifier@latest"];
-        };
-      };
-
-      claude-code = {
-        enable = true;
-        inherit skills;
-        context = agentRules;
-        settings = {
-          hooks = {
-            StopFailure = [
-              {
-                matcher = "rate_limit";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bash}/bin/bash ${./schedule-claude-retry.sh}";
-                  }
-                ];
-              }
-            ];
-          };
-        };
-        lspServers = {
-          ty = {
-            command = "${pkgs.ty}/bin/ty";
-            args = ["server"];
-            extensionToLanguage = {
-              ".py" = "python";
-              ".pyi" = "python";
-            };
-          };
-          tsgo = {
-            command = "${pkgs.typescript}/bin/tsgo";
-            args = ["--lsp"];
-            extensionToLanguage = {
-              ".ts" = "typescript";
-              ".tsx" = "typescriptreact";
-              ".mts" = "typescript";
-              ".cts" = "typescript";
-              ".js" = "javascript";
-              ".jsx" = "javascriptreact";
-              ".mjs" = "javascript";
-              ".cjs" = "javascript";
-            };
-          };
         };
       };
     };
