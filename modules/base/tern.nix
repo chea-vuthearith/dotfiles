@@ -169,7 +169,7 @@ in {
       auto_update = false;
       keybinds =
         {
-          # Ghostty's: keys it leaves to the programs in it, and its font-size keys
+          # Ghostty's (desktop/ghostty): keys it leaves to the programs in it
           "ctrl+tab" = "unbind";
           "ctrl+shift+tab" = "unbind";
           "ctrl+page_up" = "unbind";
@@ -181,9 +181,11 @@ in {
           "ctrl+alt+down" = "unbind";
           "ctrl+alt+left" = "unbind";
           "ctrl+alt+right" = "unbind";
-          "ctrl+=" = "increase_font_size";
-          "ctrl+-" = "decrease_font_size";
-          "ctrl+0" = "reset_font_size";
+          # herdr's: panes on ctrl+h/j/k/l (editor blocks keep Tern's ctrl+j/ctrl+l)
+          "ctrl+h" = "focus_pane:left";
+          "ctrl+j" = ["editor.join_lines" "focus_pane:down"];
+          "ctrl+k" = "focus_pane:up";
+          "ctrl+l" = ["editor.select_line" "focus_pane:right"];
           # herdr's: tabs on alt+h/l (alt+1..9 are Tern's defaults too)
           "alt+h" = "previous_tab";
           "alt+l" = "next_tab";
