@@ -145,7 +145,7 @@ in {
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
           # omp custom tools; see ./omp/tools/README.md
-          "tools/herdr-worktree.ts".source = ./omp/tools/herdr-worktree.ts;
+          "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
