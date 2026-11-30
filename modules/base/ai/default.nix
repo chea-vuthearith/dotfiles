@@ -11,15 +11,14 @@ in {
     config,
     ...
   }: let
-    # Agent skills for omp, Claude Code and opencode.
-    # herdr: upstream skill from the pinned herdr input; herdr-team: multi-agent protocol on top;
+    # Agent skills for omp and opencode.
+    # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
     skills =
       {
         herdr = "${inputs.herdr}/skills/herdr";
-        herdr-team = ./skills/herdr-team;
         orchestrator = ./skills/orchestrator;
         gh-stack = ./skills/gh-stack;
         gh-attach = "${pkgs.gh-attach.src}/skills/gh-attach";
@@ -27,19 +26,9 @@ in {
         pr-description = ./skills/pr-description;
       }
       // lib.genAttrs [
-        "verification-before-completion"
         "systematic-debugging"
         "receiving-code-review"
-        "writing-plans"
       ] (name: "${inputs.superpowers}/skills/${name}");
-    # herdr-label / herdr-name / herdr-msg, used by the herdr-team skill and agent-rules.md.
-    herdrHelpers = pkgs.runCommand "herdr-agent-helpers" {nativeBuildInputs = [pkgs.makeWrapper];} ''
-      mkdir -p $out/bin
-      for s in ${./skills/herdr-team/scripts}/*; do
-        makeWrapper ${pkgs.bash}/bin/bash $out/bin/$(basename $s) \
-          --add-flags $s --prefix PATH : ${lib.makeBinPath [pkgs.jq pkgs.coreutils pkgs.gnused pkgs.socat]}
-      done
-    '';
     # Always-on instructions shared by every agent (omp appends them to APPEND_SYSTEM.md).
     agentRules = builtins.readFile ./agent-rules.md;
     # Opens a fresh Claude usage window on every Anthropic OAuth account with one
@@ -53,7 +42,7 @@ in {
     imports = [inputs.omp.homeManagerModules.default];
 
     # trafilatura: HTML-to-text CLI that omp can use (previously a `uv tool` install).
-    home.packages = [pkgs.python3Packages.trafilatura herdrHelpers warmClaude pkgs.vale];
+    home.packages = [pkgs.python3Packages.trafilatura warmClaude pkgs.vale];
     # global vale config for the writing skill; styles live in ./vale
     xdg.configFile."vale/.vale.ini".text = ''
       StylesPath = ${./vale}
@@ -154,12 +143,12 @@ in {
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
           # omp custom tools; see ./omp/tools/README.md
-          "tools/herdr-worktree.ts".source = ./omp/tools/herdr-worktree.ts;
+          "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
-          # herdr-msg delivers to omp through this socket instead of typing into the prompt
-          "extensions/herdr-inbox.ts".source = ./omp/extensions/herdr-inbox.ts;
+          # tern-msg delivers to omp through this socket instead of typing into the prompt
+          "extensions/inbox.ts".source = ./omp/extensions/inbox.ts;
           # herdr's omp integration (state reporting + session resume), generated from the
           # pinned herdr instead of a manual `herdr integration install omp`.
           # force: replaces the copy herdr installed by hand.
@@ -216,51 +205,6 @@ in {
         context = agentRules;
         settings = {
           plugin = ["@mohak34/opencode-notifier@latest"];
-        };
-      };
-
-      claude-code = {
-        enable = true;
-        inherit skills;
-        context = agentRules;
-        settings = {
-          hooks = {
-            StopFailure = [
-              {
-                matcher = "rate_limit";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bash}/bin/bash ${./schedule-claude-retry.sh}";
-                  }
-                ];
-              }
-            ];
-          };
-        };
-        lspServers = {
-          ty = {
-            command = "${pkgs.ty}/bin/ty";
-            args = ["server"];
-            extensionToLanguage = {
-              ".py" = "python";
-              ".pyi" = "python";
-            };
-          };
-          tsgo = {
-            command = "${pkgs.typescript}/bin/tsgo";
-            args = ["--lsp"];
-            extensionToLanguage = {
-              ".ts" = "typescript";
-              ".tsx" = "typescriptreact";
-              ".mts" = "typescript";
-              ".cts" = "typescript";
-              ".js" = "javascript";
-              ".jsx" = "javascriptreact";
-              ".mjs" = "javascript";
-              ".cjs" = "javascript";
-            };
-          };
         };
       };
     };

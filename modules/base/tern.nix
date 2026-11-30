@@ -98,7 +98,26 @@ in {
     osConfig,
     ...
   }: {
-    home.packages = [pkgs.tern];
+    home.packages = let
+      # agent-to-agent messages between Tern panes, on this machine or another (tern/msg.sh)
+      tern-msg = pkgs.writeShellApplication {
+        name = "tern-msg";
+        runtimeInputs = [pkgs.tern pkgs.jq pkgs.socat pkgs.openssh pkgs.inetutils];
+        text = builtins.readFile ./tern/msg.sh;
+      };
+    in [
+      pkgs.tern
+      tern-msg
+      # move omp sessions to another machine's Tern (tern/ship.sh); omp comes from PATH
+      # (programs.omp); the target runs omp, rsync and tern-msg from its login PATH
+      (pkgs.writeShellApplication {
+        name = "tern-ship";
+        runtimeInputs = [pkgs.tern tern-msg pkgs.jq pkgs.git pkgs.rsync pkgs.openssh pkgs.procps pkgs.util-linux pkgs.inetutils];
+        text = builtins.readFile ./tern/ship.sh;
+      })
+      # tern-ship's receiving end runs rsync from the login PATH
+      pkgs.rsync
+    ];
 
     # `tern remote hosts` and the window's Hosts list: every other host (MagicDNS names)
     xdg.configFile."tern/hosts".text =
@@ -170,6 +189,9 @@ in {
           "alt+l" = "next_tab";
           "alt+shift+h" = "move_tab_left";
           "alt+shift+l" = "move_tab_right";
+          # scrollback: Tern has no half-page scroll, so these page
+          "ctrl+alt+u" = "scroll_page_up";
+          "ctrl+alt+d" = "scroll_page_down";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -179,17 +201,15 @@ in {
           "-" = "split_down";
           "ctrl+o" = "previous_pane";
           "ctrl+i" = "next_pane";
-          "shift+w" = "switch_session";
+          s = "switch_session";
+          "/" = "find";
           "shift+s" = "palette";
-          # herdr's chord popups: tab (tabs), w (panes), s (workspaces = Tern sessions)
+          # herdr's chord popups: tab (tabs), w (panes); new/close/rename session via the palette
           "tab>tab" = "new_tab";
           "tab>d" = "close_tab";
           "tab>r" = "rename_tab";
           "w>w" = "split_right";
           "w>d" = "close_pane";
-          "s>s" = "new_session";
-          "s>d" = "close_session";
-          "s>r" = "rename_session";
         };
     };
   in {

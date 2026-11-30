@@ -7,8 +7,8 @@
     lib,
     ...
   }: let
-    # sops `hindsight-env`: HINDSIGHT_API_LLM_API_KEY=sk-ant-oat01-... (from `claude setup-token`),
-    # unused with the ollama provider; kept for switching back to claude-code.
+    # sops `hindsight-env`: HINDSIGHT_API_LLM_API_KEY=sk-ant-oat01-... (an Anthropic OAuth token),
+    # unused with the ollama provider; kept for switching back to the Anthropic provider.
     envFile = config.sops.secrets.hindsight-env.path;
   in {
     sops.secrets.hindsight-env = {};

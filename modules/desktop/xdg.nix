@@ -71,8 +71,7 @@
           // files
           // telegram
           // browser
-          // editor
-          // {"x-scheme-handler/claude-cli" = "claude-code-url-handler.desktop";};
+          // editor;
         associations.added = images // videos // files // telegram // editor;
       };
       configFile."mimeapps.list".force = true;

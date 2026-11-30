@@ -30,8 +30,7 @@ Run every command from inside the repo (a worktree, never a checkout the user fo
 5. Never run `gh stack merge` with no argument or with `--yes` from a non-interactive shell: without a terminal it
    merges the WHOLE stack without asking.
 6. `sync`/`rebase` force-push every branch (with lease): only when no other agent is pushing to those branches.
-7. Branch protection and rules are evaluated only when the merge runs; a failure is reported afterwards, nothing merged.
-8. Bypassing merge requirements is not supported for stacks.
+7. Branch protection is checked only when the merge runs (a failure merges nothing) and cannot be bypassed for stacks.
 
 ## Fallback (no extension)
 Async merge API, pinned to the head commit:
