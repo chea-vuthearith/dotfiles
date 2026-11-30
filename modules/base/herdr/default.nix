@@ -165,7 +165,13 @@
         runtimeInputs = [pkgs.herdr pkgs.jq pkgs.git pkgs.rsync pkgs.openssh pkgs.procps pkgs.util-linux];
         text = builtins.readFile ./ship.sh;
       })
-      # herdr-ship's receiving end runs rsync from the login PATH
+      # agents label their pane with their task (ai/agent-rules.md)
+      (pkgs.writeShellApplication {
+        name = "herdr-label";
+        runtimeInputs = [pkgs.herdr pkgs.jq pkgs.coreutils];
+        text = builtins.readFile ./label.sh;
+      })
+      # herdr-ship's and tern-ship's receiving end runs rsync from the login PATH
       pkgs.rsync
     ];
 
