@@ -130,7 +130,7 @@ hl.bind("CTRL + " .. mainMod .. " + V", hl.dsp.exec_cmd("pavucontrol"))
 hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd("dms ipc call launcher toggle"))
 hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(browserCmd .. ' --profile-directory="Default"'))
 hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(browserCmd .. ' --profile-directory="Profile 1"'))
-hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd("ghostty"))
+hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd("tern"))
 
 -- ##! Layout
 hl.bind(mainMod .. " + Q", hl.dsp.window.close())
