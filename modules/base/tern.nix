@@ -144,6 +144,9 @@ in {
       font_family = config.stylix.fonts.monospace.name;
       font_family_italic = italic;
       font_family_bold_italic = italic;
+      # Tern draws the prompt (in place of starship, which other terminals still show); the
+      # default, `imported` (a p10k config), adds its bar above starship's prompt
+      prompt_style = "tokyonight";
       # programs may set the cursor shape (vim modes, the shell's bar at the prompt)
       cursor.programs = true;
       # the binary lives in the read-only store; new builds come through this file
