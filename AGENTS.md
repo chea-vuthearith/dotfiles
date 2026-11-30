@@ -3,8 +3,8 @@
 ## Worktrees First (mandatory)
 **Never work directly in the main worktree (`~/dotfiles`).** Before doing *any* work (first edit, `git switch`/`checkout`, `git add`, commit, rebase, stash, formatter run), worktree out:
 
-- Owner spawned as an omp `task` subagent: before the spawn the orchestrator runs `herdr worktree create --cwd <repo checkout> --branch <branch> --base <base> --label <slug> --no-focus` (`<base>` the parent PR's branch when stacking, else `origin/main`). It prints JSON: the worktree path is `.result.root_pane.cwd` (`~/.herdr/worktrees/<repo>/<branch-slug>`), the workspace id `.result.root_pane.workspace_id`. That pane stays an idle shell; the user sees the worktree in the Herdr sidebar. The subagent runs every command there, pushes its own branch and opens its own PR. Retire it with `herdr worktree remove --workspace <id>` once the branch is pushed (`--force` only if the user agreed to drop local changes).
-- Interactive (Herdr pane) session: move itself into a worktree only with the omp `herdr_worktree` tool, then end the turn and resume in the new workspace. Never `/move` by hand.
+- Owner spawned as an omp `task` subagent: works in the worktree the orchestrator created (see the `orchestrator` skill).
+- Interactive session: move itself into a worktree only with the omp `tern_worktree` tool, as the last action of the turn. Never `/move` by hand.
 - `~/dotfiles` is the deploy checkout: it stays on `main`, clean, and only ever moves by `git pull` (via `nsw`). Hot-reload symlinks point into it, so a branch checked out there goes live immediately.
 - Read-only inspection (`git log`, `git show`, `nix eval`) from `~/dotfiles` is fine. Rewriting remote PR branches needs no checkout: `git replay --ref-action=print --onto <base> <range>`, then push the printed SHAs with `--force-with-lease`.
 - If you find yourself in `~/dotfiles` with changes or off `main`, stop and move the work to a worktree before continuing.
@@ -88,7 +88,7 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
 - `modules/base/zsh/default.nix` – `nsw`/`nswu`.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
-- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp, Claude Code and opencode. `herdr-label` lives in `base/herdr/label.sh`.
+- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp, Claude Code and opencode.
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.

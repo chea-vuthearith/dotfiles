@@ -1,0 +1,34 @@
+# Owner protocol (every owner brief points here: skill://orchestrator/owner-protocol.md)
+
+You own one draft PR. Your brief names the repo, worktree, base and team dir; read the repo's AGENTS.md. Run every command inside your worktree.
+
+## Phase 1: spec with the user (no edits)
+1. Research: read the files your brief names, and anything else you need.
+2. Write `<team dir>/spec.md` with these sections:
+   - **Goal**: one paragraph.
+   - **Non-goals.**
+   - **Acceptance criteria**: numbered AC1…, each testable, in EARS form: "WHEN <trigger> THE <thing> SHALL <response>" (or "THE <thing> SHALL …").
+   - **Design**: files, interfaces, the decisions taken and the alternatives rejected. For prose, show the before and after, or the cut list.
+   - **Tasks**: ordered, each naming the ACs it serves.
+   - **Verification**: one check per AC (a command, or "user presses X" when only a person can check it).
+   - **Open questions**: numbered.
+3. End your run (yield) with `SPEC READY <path>` plus the open questions.
+4. The user then opens you in omp's Agent Hub and talks to you directly. Answer, revise spec.md, and keep going until they say "go". Do not edit files before "go". The orchestrator stays out of this phase.
+
+## Phase 2: implement, verify, ship (after "go", unattended)
+- Do the tasks in order, with one commit per task where that makes sense (conventional subjects).
+- Verify every AC with its check and record the evidence (command plus result) under it in spec.md. Mark an AC that only the user can check "needs user".
+- Push your branch and open a draft PR (`gh pr create --draft`, base = your base branch; the `pr-description` skill applies). The PR body covers the goal and each AC with its evidence. Never merge.
+- Baseline checks every PR runs, in your worktree, on top of the AC checks: the repo's own checks (its AGENTS.md); in dotfiles:
+  - `nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath` for laptop, desktop and server. Zero warnings.
+  - `nix build --no-link .#nixosConfigurations.desktop.config.system.build.toplevel`.
+  - Spot-check what you changed in the built home-files (`nix build --no-link --print-out-paths .#nixosConfigurations.desktop.config.home-manager.users.kuro.home-files`).
+  - Exercise scripts and tools at runtime where you can.
+- Blocked: `write agent://Main` with `BLOCKED <one line>`, then end your turn.
+- Done: `write agent://Main` with `DONE PR #<n> head <sha>`, a list of every verification command and its result, and what is unproven. Then end your turn.
+
+## Hard rules
+- Never run anything on the laptop and never open windows there. The session lives on the desktop; do not power it off.
+- No privileged tests: no sudo/root, no `docker --privileged`, nothing that mounts or changes network or system config. If a test needs privilege, leave it out and say so.
+- Generated files follow the "State and artifacts" rule in this skill's `SKILL.md`: notes, the spec and logs in your team dir (`~/.local/state/omp-orchestrator/<repo>/team/<owner>/`), scratch in `~/.local/state/omp-orchestrator/<repo>/scratch/<owner>/`. Delete scratch before you finish.
+- dotfiles: new files must be `git add`ed before nix sees them. Format with `alejandra -q modules`.

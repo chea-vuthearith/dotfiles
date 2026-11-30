@@ -1,12 +1,10 @@
 # Worktrees
 
-An owner spawned as an omp `task` subagent works in a worktree the orchestrator creates before the spawn with `herdr worktree create --cwd <repo checkout> --branch <branch> --base <base> --label <slug> --no-focus`. It prints JSON: the path is `.result.root_pane.cwd` (`~/.herdr/worktrees/<repo>/<branch-slug>`), the workspace id `.result.root_pane.workspace_id`. That pane stays an idle shell; the user sees the worktree in the Herdr sidebar. The subagent runs every command there, pushes its own branch and opens its own PR. Once the branch is pushed, retire it with `herdr worktree remove --workspace <id>` (`--force` only if the user agreed to drop local changes).
-
-To move an interactive (Herdr pane) session itself into a worktree, ALWAYS use the `herdr_worktree` tool. NEVER do that by hand with `herdr pane move` or by typing `/move`.
+To move this interactive session into a new worktree, ALWAYS use the `tern_worktree` tool. NEVER do that by hand by typing `/move`.
 
 - Move files the worktree needs before calling it; it does not copy files.
 - Call it as the LAST action of the turn, then end the turn: the session move (`/move`) runs only once you are idle. After the move you receive a "continue" prompt in the worktree; resume the remaining work there.
-- If the tool is unavailable (not running inside herdr), say so and stop; do not fall back to manual steps unless the user asks.
+- It works only inside Tern (`TERN_PANE` set). Outside Tern, say so and stop; do not fall back to manual steps unless the user asks.
 
 # Moving to another machine
 
@@ -19,7 +17,7 @@ When asked to move yourself (your session or pane) to the server or another mach
 
 # Generated artifacts
 
-Everything you or your subagents generate goes in `~/.local/state/omp-orchestrator/<repo>/`: notes, reviews, plans, PR bodies, reports, logs in `team/<owner>/`; throwaway clones, exports, sandboxes, venvs and downloads in `scratch/`. NEVER write them into a repo checkout (git-ignored dirs like `working/` included), `/tmp`, or ad-hoc dirs in `$HOME`. Worktrees are the only exception: they live where `herdr worktree create` puts them. Every subagent brief names its `team/<owner>/` path. Before an agent retires, it deletes its scratch or moves what is worth keeping into `team/<owner>/`.
+Everything you or your subagents generate follows the "State and artifacts" rule of the `orchestrator` skill (`~/.local/state/omp-orchestrator/<repo>/`, never a repo checkout or `/tmp`).
 
 # Running tests
 
