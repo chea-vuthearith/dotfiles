@@ -11,7 +11,7 @@ To move this interactive session into a new worktree, ALWAYS use the `tern_workt
 When asked to move yourself (session or pane) to another machine, or when a `[tern-ship]` or `[herdr-ship]` message asks you to, use `tern-ship` inside Tern (`TERN_PANE` set) or `herdr-ship` inside herdr. In neither, say so and stop.
 
 - The git repo of your working directory (worktree included, gitignored files too, dependency dirs skipped) is mirrored automatically. Pass anything else the remaining work needs with `--path` (repeatable). Dirs are mirrored with deletion: name specific folders, never `~`, `~/.config` or `~/code`.
-- Run `tern-ship --to <machine> [--path <path>]...` (or `herdr-ship …`; default `server`; machines in `~/.config/tern/hosts` or `herdr machine list`) as the LAST action, then end the turn. A "continue" prompt arrives on the target; running processes and unpassed files stay behind.
+- Run `tern-ship --to <machine> [--path <path>]...` (or `herdr-ship …`; default `server`; machines in `~/.config/tern/hosts` or `herdr machine list`) as the LAST action, then end the turn. A "continue" prompt arrives on the target; running processes and unpassed files stay behind. If none arrives, the user reads the printed log path.
 
 # Generated artifacts
 

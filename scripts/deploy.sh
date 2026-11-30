@@ -2,8 +2,11 @@
 # Deploy `main` to the hosts with `nsw`: the desktop first, then the others, which
 # substitute from the desktop's harmonia cache instead of building.
 # Wakes the desktop only if it is down and powers it off afterwards only if this script
-# woke it; holds it awake (DMS suspends after 60 min without input, SSH does not count)
-# unless the user already turned keep-awake on.
+# woke it from off (a desktop DMS suspended with the user logged in is left on); holds it
+# awake (DMS suspends after 60 min without input, SSH does not count) unless the user
+# already turned keep-awake on.
+# Not systemd-inhibit (polkit wants interactive auth over SSH) nor `keep-awake toggle`
+# (it also mutes the speakers).
 set -euo pipefail
 
 usage() {
@@ -74,7 +77,7 @@ held=0
 cleanup() {
   if ((held)); then
     echo "releasing keep-awake on the desktop"
-    run desktop 'dms ipc call inhibit disable; systemctl --user stop keep-awake.service' || true
+    run desktop 'dms ipc call inhibit disable || true; systemctl --user stop keep-awake.service' || true
   fi
   if ((woke)); then
     echo "powering off the desktop (this script woke it)"
@@ -87,16 +90,22 @@ if desktop true >/dev/null 2>&1; then
   echo "desktop is up; not waking it"
 else
   echo "desktop is down; waking it"
-  run wake-desktop
   woke=1
+  run wake-desktop
+  # A suspended desktop answers like a powered-off one. If kuro still has a graphical
+  # session after the wake, it was suspended: leave it on and let DMS suspend it again.
+  if [[ -n $(desktop "loginctl show-user $USER -p Display --value" 2>/dev/null || true) ]]; then
+    echo "desktop was suspended with $USER logged in; will leave it on"
+    woke=0
+  fi
 fi
 
 if [[ $(desktop 'systemctl --user is-active keep-awake.service' 2>/dev/null || true) == active ]]; then
   echo "keep-awake already active on the desktop; leaving it alone"
 else
   echo "holding the desktop awake"
-  run desktop 'systemctl --user start keep-awake.service && dms ipc call inhibit enable'
   held=1
+  run desktop 'systemctl --user start keep-awake.service; dms ipc call inhibit enable || true'
 fi
 
 for host in "${hosts[@]}"; do

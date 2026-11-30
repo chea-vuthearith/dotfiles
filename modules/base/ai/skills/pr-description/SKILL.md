@@ -40,6 +40,12 @@ them to the repo or put them in a gist.
 - capture-method lines (build, port, seed, browser)
 - gist link lines and skipped-shot notes
 - stack-order prose: GitHub shows the base
+- agent wording
+
+## Tone
+
+Fragments are fine. Tables only for before/after images; this overrides the `writing` skill's
+comparison-table rule for PR bodies.
 
 ## Body vs comments
 

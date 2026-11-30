@@ -33,6 +33,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
 - `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/claude/opencode), `langs/*` (toolchains + LSPs).
+- `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
 - `scripts/maintain.sh` – manual helper; `wallpapers/` – stylix image.
@@ -55,7 +56,8 @@ stylua <file.lua>      # Lua (config: modules/base/nvim/conf/stylua.toml)
 ```
 There is no `formatter`, `devShell` or `checks` output; `nix fmt` errors.
 
-Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes the desktop if needed, holds it awake, runs `nsw` on the desktop, then the laptop and server (which substitute from the desktop's cache), and powers the desktop off only if it woke it. `--dry-run` prints the steps.
+Agents never build on the laptop; they build on the desktop or server. Any remote work on the desktop follows `scripts/deploy.sh`'s rules: check it is up first, hold it awake, and power it off only if you woke it.
+Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes the desktop if needed, holds it awake, runs `nsw` on the desktop, then the laptop and server (which substitute from the desktop's cache), and powers the desktop off only if it woke it from off. `--dry-run` prints the steps.
 
 ## Code Conventions & Common Patterns
 - Feature module shape:
