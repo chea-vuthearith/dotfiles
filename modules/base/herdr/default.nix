@@ -171,7 +171,7 @@
         runtimeInputs = [pkgs.herdr pkgs.jq pkgs.coreutils];
         text = builtins.readFile ./label.sh;
       })
-      # herdr-ship's and tern-ship's receiving end runs rsync from the login PATH
+      # herdr-ship's receiving end runs rsync from the login PATH
       pkgs.rsync
     ];
 
