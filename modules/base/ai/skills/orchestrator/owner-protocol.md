@@ -25,6 +25,7 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
   - Spot-check what you changed in the built home-files (`nix build --no-link --print-out-paths .#nixosConfigurations.desktop.config.home-manager.users.kuro.home-files`).
   - Exercise scripts and tools at runtime where you can.
 - Blocked: `write agent://Main` with `BLOCKED <one line>`, then end your turn.
+- A question only the orchestrator or the user can answer: `write agent://Main` with `QUESTION <one line>`, then end your turn; the answer arrives as a prompt.
 - Done: `write agent://Main` with `DONE PR #<n> head <sha>`, a list of every verification command and its result, and what is unproven. Then end your turn.
 
 ## Hard rules

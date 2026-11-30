@@ -22,11 +22,11 @@ brief, unblock, review and report.
    (DONE / BLOCKED / QUESTION). You wake only on those and on task results: no timers, polling or watchers.
 3. **Implement.** Tasks in order, one commit per task where sensible. Unblock from the plan and spec; route
    between owners; only a real gap (decision, credentials, approval, broken environment) reaches the user, batched.
-4. **Verify.** Owner records evidence per AC in spec.md, plus baseline checks.
-5. **Review.** Read the diff yourself; a `reviewer` subagent checks the diff against the spec's ACs, not taste
-   (strict for destructive code). Wrong: fix the brief and send it back; never fix the code.
-6. **Ship.** Draft PR whose body covers the goal and each AC with evidence. Report milestones to the user as
-   one table (done, evidence), then what waits on them.
+4. **Verify.** Owner records evidence per AC in spec.md, plus baseline checks, opens the draft PR (body: goal
+   and each AC with evidence) and reports DONE.
+5. **Review.** On the draft PR: read the diff yourself; a `reviewer` subagent checks it against the spec's ACs,
+   not taste (strict for destructive code). Wrong: fix the brief and send it back; never fix the code.
+6. **Ship.** Review passed: report to the user as one milestone table (done, evidence), then what waits on them.
 7. **Deploy and accept.** The user merges, runs `nsw` and checks the "needs user" ACs.
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
 
