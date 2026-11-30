@@ -1,12 +1,15 @@
 # Tern: Stencil's terminal. Closed source; every build.stencil.so download (the updater's too)
-# needs a Stencil login, so the tarball comes from requireFile. It lives in the server's store
-# (pinned below, served by its harmonia cache to the LAN). To bump: download the Linux x86_64
-# build from https://build.stencil.so/tern, update version + sha256 below, run
-# `nix-store --add-fixed sha256 tern.tar.gz` on the server, then `nsw` there.
+# needs a Stencil login, so the tarball comes from requireFile. Every host pins it (below), so
+# garbage collection never drops it and rebuilds never need the network; the server's harmonia
+# cache serves it to the LAN. To bump: download the Linux x86_64 build from
+# https://build.stencil.so/tern, update version + sha256 below, run
+# `nix-store --add-fixed sha256 tern.tar.gz` on the server and `nsw` there first; the desktop
+# and laptop then fetch it from server.local on their `nsw`.
 # Tern's self-updater cannot write to the store; updates come through this file.
 {...}: {
-  # overlay on every host so the server can pin the src
-  flake.modules.nixos.base = {...}: {
+  flake.modules.nixos.base = {pkgs, ...}: {
+    # keep the tarball in every host's system closure: never garbage-collected; the server serves it
+    system.extraDependencies = [pkgs.tern.src];
     nixpkgs.overlays = [
       (final: _prev: {
         tern = final.stdenv.mkDerivation (finalAttrs: {
@@ -65,11 +68,6 @@
         });
       })
     ];
-  };
-
-  # keep the tarball in the server's system closure: never garbage-collected, always served
-  flake.modules.nixos.host-server = {pkgs, ...}: {
-    system.extraDependencies = [pkgs.tern.src];
   };
 
   flake.modules.nixos.desktop = {...}: {
