@@ -189,6 +189,9 @@ in {
           "alt+l" = "next_tab";
           "alt+shift+h" = "move_tab_left";
           "alt+shift+l" = "move_tab_right";
+          # scrollback: Tern has no half-page scroll, so these page
+          "ctrl+alt+u" = "scroll_page_up";
+          "ctrl+alt+d" = "scroll_page_down";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -198,17 +201,15 @@ in {
           "-" = "split_down";
           "ctrl+o" = "previous_pane";
           "ctrl+i" = "next_pane";
-          "shift+w" = "switch_session";
+          s = "switch_session";
+          "/" = "find";
           "shift+s" = "palette";
-          # herdr's chord popups: tab (tabs), w (panes), s (workspaces = Tern sessions)
+          # herdr's chord popups: tab (tabs), w (panes); new/close/rename session via the palette
           "tab>tab" = "new_tab";
           "tab>d" = "close_tab";
           "tab>r" = "rename_tab";
           "w>w" = "split_right";
           "w>d" = "close_pane";
-          "s>s" = "new_session";
-          "s>d" = "close_session";
-          "s>r" = "rename_session";
         };
     };
   in {

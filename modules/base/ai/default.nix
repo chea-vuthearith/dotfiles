@@ -26,10 +26,8 @@ in {
         pr-description = ./skills/pr-description;
       }
       // lib.genAttrs [
-        "verification-before-completion"
         "systematic-debugging"
         "receiving-code-review"
-        "writing-plans"
       ] (name: "${inputs.superpowers}/skills/${name}");
     # Always-on instructions shared by every agent (omp appends them to APPEND_SYSTEM.md).
     agentRules = builtins.readFile ./agent-rules.md;
@@ -145,7 +143,7 @@ in {
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
           # omp custom tools; see ./omp/tools/README.md
-          "tools/herdr-worktree.ts".source = ./omp/tools/herdr-worktree.ts;
+          "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
