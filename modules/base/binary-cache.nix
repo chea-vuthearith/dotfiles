@@ -53,21 +53,30 @@ in {
         if [[ "$conf" != "$(cat ${peersDir}/peers.conf 2>/dev/null)" ]]; then
           echo "$conf" > ${peersDir}/peers.conf.new
           mv ${peersDir}/peers.conf.new ${peersDir}/peers.conf
-          # The daemon reads nix.conf only at start and trusted clients don't forward
-          # their file settings, so it must restart to see the new list. KillMode=process:
-          # running builds keep going. Not running (socket-activated): the next start reads it.
-          systemctl try-restart nix-daemon.service
-          echo "peers.conf changed; restarted nix-daemon"
+          # The daemon reads nix.conf only at start, and clients never forward settings
+          # from the system nix.conf (nix resets them after reading it), so it must
+          # restart to see the new list. KillMode=process: running builds keep going.
+          # Not running (socket-activated): the next start reads it.
+          if ! systemctl try-restart nix-daemon.service; then
+            # Drop the file so the next run writes it again and retries the restart.
+            rm -f ${peersDir}/peers.conf
+            echo "peers.conf changed but restarting nix-daemon failed" >&2
+            exit 1
+          fi
+          echo "peers.conf changed; nix-daemon restarted if running"
         fi
       '';
     };
 
     nsw = pkgs.writeShellApplication {
       name = "nsw";
-      runtimeInputs = with pkgs; [coreutils git];
+      runtimeInputs = with pkgs; [coreutils git systemd];
       text = ''
         git -C ~/dotfiles pull || true
-        sudo systemctl start nix-peer-probe.service
+        # No sudo: the polkit rule below lets wheel start this one unit. A failed probe
+        # must not block the deploy.
+        systemctl start nix-peer-probe.service \
+          || echo "nsw: peer probe failed; using the previous peers.conf" >&2
         dead=$(cat ${peersDir}/dead 2>/dev/null || true)
         [[ -n "$dead" ]] && echo "nsw: skipping dead peers: $dead" >&2
         exec nixos-rebuild switch --sudo --flake ~/dotfiles#${config.networking.hostName} "$@"
@@ -81,6 +90,20 @@ in {
       settings.bind = "[::]:${toString cachePort}";
     };
     networking.firewall.allowedTCPPorts = [cachePort];
+
+    # Lets wheel start the probe (nsw does) without a password. Returning YES
+    # authorizes outright, so no polkit agent or TTY is needed (deploy.sh's ssh nsw).
+    security.polkit.enable = true;
+    security.polkit.extraConfig = ''
+      polkit.addRule(function(action, subject) {
+        if (action.id == "org.freedesktop.systemd1.manage-units" &&
+            action.lookup("unit") == "nix-peer-probe.service" &&
+            action.lookup("verb") == "start" &&
+            subject.isInGroup("wheel")) {
+          return polkit.Result.YES;
+        }
+      });
+    '';
 
     environment.systemPackages = [nsw];
 
