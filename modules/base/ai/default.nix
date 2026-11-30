@@ -26,10 +26,8 @@ in {
         pr-description = ./skills/pr-description;
       }
       // lib.genAttrs [
-        "verification-before-completion"
         "systematic-debugging"
         "receiving-code-review"
-        "writing-plans"
       ] (name: "${inputs.superpowers}/skills/${name}");
     # Always-on instructions shared by every agent (omp appends them to APPEND_SYSTEM.md).
     agentRules = builtins.readFile ./agent-rules.md;

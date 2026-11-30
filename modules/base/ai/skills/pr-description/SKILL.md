@@ -40,17 +40,11 @@ them to the repo or put them in a gist.
 - capture-method lines (build, port, seed, browser)
 - gist link lines and skipped-shot notes
 - stack-order prose: GitHub shows the base
-- agent wording, AI tells, emoji, marketing words, hedging
 
 ## Body vs comments
 
 The body holds what, why, proof and notes only. Test runs, logs, e2e comparisons and rerun
 evidence go in PR comments, and only when the user approves posting them.
-
-## Tone
-
-Plain, short, concrete. Fragments are fine. Tables only for before/after images. Reference
-other PRs as #N.
 
 ## Before publishing
 
@@ -79,5 +73,3 @@ Selected chips survive the tab switch.
 - Date range still resets; that's #881.
 - Covered by `e2e/filter-bar.spec.ts`.
 ```
-
-Live references: GinaV2 #862 (visual) and #880 (non-visual).
