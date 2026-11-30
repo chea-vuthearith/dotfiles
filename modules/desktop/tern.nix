@@ -26,7 +26,7 @@
             '';
           };
           sourceRoot = "tern";
-          nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems];
+          nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems final.makeBinaryWrapper];
           buildInputs = [final.stdenv.cc.cc.lib];
           # dlopen'd at runtime; put on RUNPATH, not LD_LIBRARY_PATH (which would leak into shells)
           runtimeDependencies = with final; [
@@ -41,9 +41,12 @@
           ];
 
           dontStrip = true;
+          # Tern picks OpenGL on Intel iGPUs, and on Hyprland its GL window stays fully transparent;
+          # Vulkan draws. --set-default keeps STENCIL_GPU_API=gl|vulkan overridable per launch.
           installPhase = ''
             runHook preInstall
             install -Dm755 tern $out/bin/tern
+            wrapProgram $out/bin/tern --set-default STENCIL_GPU_API vulkan
             runHook postInstall
           '';
 
