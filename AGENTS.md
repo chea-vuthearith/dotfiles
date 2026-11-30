@@ -33,6 +33,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
 - `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/claude/opencode), `langs/*` (toolchains + LSPs).
+- `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
 - `scripts/maintain.sh` – manual helper; `wallpapers/` – stylix image.
@@ -55,9 +56,8 @@ stylua <file.lua>      # Lua (config: modules/base/nvim/conf/stylua.toml)
 ```
 There is no `formatter`, `devShell` or `checks` output; `nix fmt` errors.
 
-Agents never build on the laptop. To deploy: wake the desktop (`tailscale ssh server -- wake-desktop`), run `nsw` there over `ssh -A` first (`ssh -A -t desktop zsh -ic nsw`; the secrets input needs the forwarded agent), then `nsw` on the laptop, which then substitutes from the desktop's harmonia cache (`desktop.local`, LAN only) instead of building.
-Check first whether the desktop is already up (`tailscale ssh desktop -- true`). If you woke it for a task, power it off when you are done with it: `tailscale ssh desktop -- systemctl poweroff` (no sudo needed; a polkit rule in `modules/hosts/desktop/agent-poweroff.nix` allows it). If it was already up, leave it on.
-DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work does not count. Hold it awake during remote work: `tailscale ssh desktop -- 'systemctl --user start keep-awake.service && dms ipc call inhibit enable'`, and after: `tailscale ssh desktop -- 'dms ipc call inhibit disable; systemctl --user stop keep-awake.service'`. Skip both if `systemctl --user is-active keep-awake.service` was already `active` (the user turned it on). `systemd-inhibit --what=sleep` does not work over SSH (polkit wants interactive auth from a non-local session); `keep-awake toggle` would also mute the speakers.
+Agents never build on the laptop; they build on the desktop or server. Any remote work on the desktop follows `scripts/deploy.sh`'s rules: check it is up first, hold it awake, and power it off only if you woke it.
+Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes the desktop if needed, holds it awake, runs `nsw` on the desktop, then the laptop and server (which substitute from the desktop's cache), and powers the desktop off only if it woke it from off. `--dry-run` prints the steps.
 
 ## Code Conventions & Common Patterns
 - Feature module shape:
@@ -75,20 +75,15 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - Hot-reload configs: `config.lib.file.mkOutOfStoreSymlink (lib.toLocal ./conf)` links into the `~/dotfiles` checkout (nvim `conf/`, hypr `conf/`, zed, herdr `config.toml`). Edits in a worktree go live only after merge + `nsw`; verify them beforehand through build output. Everything else (`builtins.readFile`, `./file` sources, zsh `*.sh` snippets) needs `nsw`.
 - Files herdr/apps rewrite are copied by `home.activation`, not symlinked (`base/herdr/machines.nix`).
 - herdr is patched (`base/herdr/session-machines.patch`) so saved SSH machines are per local session: `default` uses `~/.local/state/herdr/client/endpoints.json`, others `client/sessions/<name>/endpoints.json`. Declare them in the `sessions` attrset of `base/herdr/machines.nix`; re-check the patch when bumping the `herdr` input.
-- `herdr-ship` (`base/herdr/ship.sh`, keys `prefix+m` / `prefix+shift+m`, agent rule in `ai/omp/APPEND_SYSTEM.md`) moves omp sessions to a saved herdr machine: rsync mirror of the cwd's repo + `--path`s, `omp session pack/unpack`, `omp --restore` in a pane on the target. Needs rsync on both ends (installed by the herdr module).
-- `tern-ship` (`base/tern/ship.sh`, packaged in `base/tern.nix`, same agent rule) does the same for omp panes in Tern: a tab in the target's Tern session of the same name, over ssh to a host from `~/.config/tern/hosts`. `tern-msg` (`base/tern/msg.sh`, agent rule in `ai/agent-rules.md`) sends agent-to-agent messages to a Tern pane, here or on another host; omp receives them through its inbox socket (`ai/omp/extensions/inbox.ts`), other programs get them pasted. Both need `tern-msg`, omp and rsync on the target's PATH.
+- `herdr-ship` (`base/herdr/ship.sh`, keys `prefix+m` / `prefix+shift+m`) and `tern-ship` (`base/tern/ship.sh`, packaged in `base/tern.nix`) move an omp session to another machine (agent rule in `ai/omp/APPEND_SYSTEM.md`). `tern-msg` (`base/tern/msg.sh`, rule in `ai/agent-rules.md`) messages a Tern pane; omp receives it through `ai/omp/extensions/inbox.ts`. All need rsync (and for Tern, `tern-msg` and omp) on the target.
 - Files prefixed `_` are not imported by import-tree (`_hardware-configuration.nix`).
 - zsh snippets (`base/zsh/{plugins,zshrc,keys}.sh`) are concatenated into `initContent`; guard optional tools: `if (( $+commands[wl-copy] )); then ... fi`.
 - Hyprland is configured in **Lua** (`modules/desktop/hyprland/conf/{general,keybinds,rules,auto}.lua`, tabs). API `hl.bind(keys, hl.dsp.*, opts)`; stubs at `${pkgs.hyprland}/share/hypr/stubs/hl.meta.lua` (wired via generated `.luarc.json`), but bind opts are whatever `hlBind` reads in Hyprland's `src/config/lua/bindings/LuaBindingsToplevel.cpp` (stubs omit `mouse`, `auto_consuming`). Feature-owned binds go in the feature's Nix file via `wayland.windowManager.hyprland.extraLuaFiles.<name>.content` (see `desktop/keep-awake.nix`). Gotchas: repeat flag is `repeating` (not `repeatable`); keyboard resize needs `relative = true`.
 
 ## Important Files
 - `flake.nix` – inputs only; outputs = `mkFlake (import-tree ./modules)`.
-- `modules/flake/hosts.nix` – how profiles become `nixosConfigurations`; defines `lib.toLocal`.
-- `modules/hosts/<h>/default.nix` – host profile list.
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
-- `modules/base/zsh/default.nix` – `nsw`/`nswu`.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
-- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp, Claude Code and opencode.
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.
@@ -103,8 +98,4 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.
 
 ## Testing & QA
-No tests, CI or `checks`. Before pushing:
-1. Build all three hosts (command above); a change in `base/` affects every host.
-2. Run the `abort-on-warn` eval for each host; keep warnings at zero.
-3. Spot-check merged values with `nix eval` (groups, aliases, services) when moving options between files.
-4. Exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files` under `nix build ...home-manager.users.kuro.home-files`).
+No tests, CI or `checks`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).
