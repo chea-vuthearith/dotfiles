@@ -55,12 +55,12 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }] }
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // kuro typing into a session means he is at this machine. Agent-to-agent herdr messages and the
-  // herdr_worktree "continue" are typed into the pane too, so they do not count.
+  // kuro typing into a session means he is at this machine. Agent messages (tern-msg) and the
+  // "continue" from tern_worktree / tern-ship arrive as input too, so they do not count.
   pi.on("input", (event) => {
     if (event.source !== "interactive") return;
     const text = event.text.trim();
-    if (text.startsWith("[herdr from:") || text === "continue") return;
+    if (text.startsWith("[tern from:") || text.startsWith("continue")) return;
     rmSync(AWAY_FILE, { force: true });
   });
 
