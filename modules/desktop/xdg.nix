@@ -41,8 +41,7 @@
           // videos
           // files
           // telegram
-          // browser
-          // {"x-scheme-handler/claude-cli" = "claude-code-url-handler.desktop";};
+          // browser;
         associations.added = images // videos // files // telegram;
       };
       configFile."mimeapps.list".force = true;
