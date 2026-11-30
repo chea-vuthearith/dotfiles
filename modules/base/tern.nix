@@ -1,0 +1,203 @@
+# Tern: Stencil's terminal. Closed source; every build.stencil.so download (the updater's too)
+# needs a Stencil login, so the tarball comes from requireFile. Every host pins it (below), so
+# garbage collection never drops it and rebuilds never need the network; the server's harmonia
+# cache serves it to the LAN. To bump: download the Linux x86_64 build from
+# https://build.stencil.so/tern, update version + sha256 below, run
+# `nix-store --add-fixed sha256 tern.tar.gz` on the server and `nsw` there first; the desktop
+# and laptop then fetch it from server.local on their `nsw`.
+# Tern's self-updater cannot write to the store; updates come through this file.
+#
+# Every host runs `tern remote serve` (UDP 8376, tailnet only: tailscale0 is the trusted
+# interface), so a Tern window on one host can attach to the sessions of the others. Logins are
+# by Tailscale identity; each host's key is pinned on the first connect (Trust in the window).
+{config, ...}: let
+  inherit (config) username;
+  hostNames = builtins.attrNames config.hosts;
+  # Who may log in through `tern remote serve`: this tailnet's owner, as the local user.
+  tailscaleLogin = "cheavuthearith0@gmail.com";
+  # herdr's prefix (base/herdr/config.toml), so its key table carries over
+  prefix = "alt+w";
+in {
+  flake.modules.nixos.base = {pkgs, ...}: {
+    # PAM service of `tern remote serve` logins (`tern remote install` writes /etc/pam.d/tern);
+    # without it PAM falls back to NixOS's `other`, which denies everything
+    security.pam.services.tern = {};
+    # keep the tarball in every host's system closure: never garbage-collected; the server serves it
+    system.extraDependencies = [pkgs.tern.src];
+    nixpkgs.overlays = [
+      (final: _prev: {
+        tern = final.stdenv.mkDerivation (finalAttrs: {
+          pname = "tern";
+          version = "0.9.28";
+          src = final.requireFile {
+            name = "tern.tar.gz";
+            sha256 = "1m4dsdiz1r62yk0p6ixxpzyyi3ik68jnzal0fad847fapyms68l3";
+            message = ''
+              Tern ${finalAttrs.version} is behind a Stencil login. Download the Linux x86_64
+              build from https://build.stencil.so/tern, then on the server run:
+                nix-store --add-fixed sha256 tern.tar.gz
+              and `nsw` it (the desktop and laptop substitute it from server.local).
+            '';
+          };
+          sourceRoot = "tern";
+          nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems final.makeBinaryWrapper];
+          buildInputs = [final.stdenv.cc.cc.lib];
+          # dlopen'd at runtime; put on RUNPATH, not LD_LIBRARY_PATH (which would leak into shells)
+          runtimeDependencies = with final; [
+            vulkan-loader
+            libGL
+            pam
+            libpulseaudio
+            wayland
+            libxcb
+            libxkbcommon
+            webkitgtk_4_1
+          ];
+
+          dontStrip = true;
+          # Tern picks OpenGL on Intel iGPUs, and on Hyprland its GL window stays fully transparent;
+          # Vulkan draws. --set-default keeps STENCIL_GPU_API=gl|vulkan overridable per launch.
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 tern $out/bin/tern
+            wrapProgram $out/bin/tern --set-default STENCIL_GPU_API vulkan
+            runHook postInstall
+          '';
+
+          desktopItems = [
+            (final.makeDesktopItem {
+              name = "tern";
+              desktopName = "Tern";
+              comment = "A multiplexing terminal";
+              exec = "tern %F";
+              icon = "utilities-terminal";
+              categories = ["System" "TerminalEmulator"];
+            })
+          ];
+          meta = {
+            description = "Stencil's multiplexing terminal";
+            homepage = "https://build.stencil.so/tern";
+            license = final.lib.licenses.unfree;
+            sourceProvenance = [final.lib.sourceTypes.binaryNativeCode];
+            platforms = ["x86_64-linux"];
+            mainProgram = "tern";
+          };
+        });
+      })
+    ];
+  };
+
+  flake.modules.nixos.desktop = {...}: {
+    # WebKitGTK in browser blocks needs glib-networking for TLS ("TLS support is not available").
+    services.gnome.glib-networking.enable = true;
+  };
+
+  flake.modules.homeManager.base = {
+    pkgs,
+    lib,
+    osConfig,
+    ...
+  }: {
+    home.packages = [pkgs.tern];
+
+    # `tern remote hosts` and the window's Hosts list: every other host (MagicDNS names)
+    xdg.configFile."tern/hosts".text =
+      lib.concatLines (lib.remove osConfig.networking.hostName hostNames);
+
+    systemd.user.services.tern-remote = {
+      Unit.Description = "Tern remote sessions";
+      Install.WantedBy = ["default.target"];
+      Service = {
+        # --relay none: clients come over the tailnet, never through Stencil's relay
+        ExecStart = lib.concatStringsSep " " [
+          (lib.getExe pkgs.tern)
+          "remote serve --user --relay none --access"
+          (pkgs.writeText "tern-access.toml" ''
+            tailscale = true
+
+            [[allow]]
+            method = "tailscale"
+            identity = "${tailscaleLogin}"
+            users = ["${username}"]
+          '')
+        ];
+        Restart = "on-failure";
+        RestartSec = 2;
+        # the session daemon it started keeps its panes when the service stops
+        KillMode = "process";
+      };
+    };
+  };
+
+  flake.modules.homeManager.desktop = {
+    pkgs,
+    lib,
+    config,
+    ...
+  }: let
+    italic = "VictorMono Nerd Font"; # as Ghostty (desktop/ghostty)
+    settings = {
+      theme = "Dark";
+      theme_dark = "dark-tokyo-night";
+      theme_light = "light-tokyo-night";
+      # fonts as Ghostty: stylix's monospace face, Victor Mono for italics
+      font_family = config.stylix.fonts.monospace.name;
+      font_family_italic = italic;
+      font_family_bold_italic = italic;
+      # programs may set the cursor shape (vim modes, the shell's bar at the prompt)
+      cursor.programs = true;
+      # the binary lives in the read-only store; new builds come through this file
+      auto_update = false;
+      keybinds =
+        {
+          # Ghostty's: keys it leaves to the programs in it, and its font-size keys
+          "ctrl+tab" = "unbind";
+          "ctrl+shift+tab" = "unbind";
+          "ctrl+page_up" = "unbind";
+          "ctrl+page_down" = "unbind";
+          "ctrl+shift+t" = "unbind";
+          "ctrl+shift+left" = "unbind";
+          "ctrl+shift+right" = "unbind";
+          "ctrl+alt+up" = "unbind";
+          "ctrl+alt+down" = "unbind";
+          "ctrl+alt+left" = "unbind";
+          "ctrl+alt+right" = "unbind";
+          "ctrl+=" = "increase_font_size";
+          "ctrl+-" = "decrease_font_size";
+          "ctrl+0" = "reset_font_size";
+          # herdr's: tabs on alt+h/l (alt+1..9 are Tern's defaults too)
+          "alt+h" = "previous_tab";
+          "alt+l" = "next_tab";
+          "alt+shift+h" = "move_tab_left";
+          "alt+shift+l" = "move_tab_right";
+        }
+        // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
+          i = "preferences";
+          e = "toggle_sidebar";
+          z = "zoom";
+          "|" = "split_right";
+          "-" = "split_down";
+          "ctrl+o" = "previous_pane";
+          "ctrl+i" = "next_pane";
+          "shift+w" = "switch_session";
+          "shift+s" = "palette";
+          # herdr's chord popups: tab (tabs), w (panes), s (workspaces = Tern sessions)
+          "tab>tab" = "new_tab";
+          "tab>d" = "close_tab";
+          "tab>r" = "rename_tab";
+          "w>w" = "split_right";
+          "w>d" = "close_pane";
+          "s>s" = "new_session";
+          "s>d" = "close_session";
+          "s>r" = "rename_session";
+        };
+    };
+  in {
+    # Tern saves its Settings page to this file, so it is a writable copy, reset on every switch
+    home.activation.ternSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
+      run mkdir -p "${config.xdg.configHome}/tern"
+      run install -m 644 ${(pkgs.formats.json {}).generate "tern-settings.json" settings} \
+        "${config.xdg.configHome}/tern/settings.json"
+    '';
+  };
+}
