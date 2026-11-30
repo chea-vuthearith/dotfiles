@@ -146,6 +146,9 @@ in {
       font_family_bold_italic = italic;
       # programs may set the cursor shape (vim modes, the shell's bar at the prompt)
       cursor.programs = true;
+      # the bottom bar: the Agents widget lists every agent (agent blocks, omp or Claude run in
+      # a shell) with what it does or waits on; a click opens its card
+      widgets = [{id = "agents";}];
       # the binary lives in the read-only store; new builds come through this file
       auto_update = false;
       keybinds =
