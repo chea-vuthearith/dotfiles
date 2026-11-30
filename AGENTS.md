@@ -32,7 +32,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
-- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/claude/opencode), `langs/*` (toolchains + LSPs).
+- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp/opencode), `langs/*` (toolchains + LSPs).
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
 - `scripts/maintain.sh` – manual helper; `wallpapers/` – stylix image.
@@ -88,7 +88,7 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
 - `modules/base/zsh/default.nix` – `nsw`/`nswu`.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
-- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp, Claude Code and opencode. `herdr-label` lives in `base/herdr/label.sh`.
+- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp and opencode. `herdr-label` lives in `base/herdr/label.sh`.
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.
