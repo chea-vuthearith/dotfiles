@@ -7,7 +7,7 @@ import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 // Runs detached after the tool returns: /move is refused while a turn is running, and it is a
 // slash command, so it is typed (the inbox socket behind tern-msg skips command handling).
@@ -17,6 +17,8 @@ p=$1; d=$2
 field() { tern inspect --json | jq -r --argjson p "$p" --arg f "$1" 'first(.panes[] | select(.pane == $p)) | .[$f]'; }
 working() { field working; }
 # Two idle reads in a row: \`working\` drops briefly between a tool run and the next model call.
+# omp keeps \`working\` true while an approval or ask dialog is open (tern inspect has no separate
+# blocked state), so no key is ever typed into a dialog: the job gives up instead.
 wait_idle() {
   local i=0 n=0
   while ((i < 2)); do
@@ -25,7 +27,7 @@ wait_idle() {
     sleep 1
   done
 }
-wait_idle 600 || { echo "turn never settled; /move not sent"; exit 1; }
+wait_idle 600 || { echo "still working after 10 minutes (busy, or waiting on a dialog); nothing typed, /move not sent"; exit 1; }
 before=$(field omp_session_file)
 tern send "$p" keys ctrl+c >/dev/null # clear any draft in the prompt (Up recalls it)
 # The leading ':' makes omp's path completion find nothing, so no popup swallows the Enter;
@@ -74,8 +76,11 @@ const factory: CustomToolFactory = (pi) => {
       if (!pane) throw new Error("not running inside Tern (TERN_PANE unset); nothing created");
       const step = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
 
-      const root = await run("git", ["-C", params.repo ?? process.cwd(), "rev-parse", "--show-toplevel"], signal);
-      const name = basename(root);
+      const cwd = params.repo ?? process.cwd();
+      const root = await run("git", ["-C", cwd, "rev-parse", "--show-toplevel"], signal);
+      // The main checkout's folder: --show-toplevel inside a linked worktree names the worktree.
+      const common = await run("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], signal);
+      const name = basename(dirname(common));
       const dest = join(homedir(), "worktrees", name, params.branch.replaceAll("/", "-"));
 
       step(`Creating worktree ${dest}…`);

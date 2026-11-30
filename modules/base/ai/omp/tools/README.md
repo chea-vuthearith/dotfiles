@@ -8,7 +8,8 @@ them at startup; restart omp (or start a new session) after `nixos-rebuild switc
 Moves the calling omp agent into a new git worktree, in one call. Tern only.
 
 1. `omp worktree add -C <repo root> -b <branch> ~/worktrees/<repo>/<branch-slug> <base>`
-   creates the worktree (`base` defaults to `HEAD`).
+   creates the worktree (`base` defaults to `HEAD`; `<repo>` is the main checkout's folder name,
+   also when called from a linked worktree).
 2. After the turn ends, `/move <worktree>` is typed into the agent's pane (`$TERN_PANE`),
    which moves the omp session (history and session folder) to the worktree.
 3. Once the move is confirmed, `continue` is delivered, so the agent resumes the task in
@@ -26,10 +27,10 @@ handling, so `/move` has to be typed. The tool starts a detached job:
 
 | Step | Why |
 |------|-----|
-| wait for `tern inspect --json` `.working == false` twice in a row (10 minutes max) | the turn has ended; `working` drops briefly between a tool run and the next model call |
+| wait for `tern inspect --json` `.working == false` twice in a row (10 minutes max) | the turn has ended; `working` drops briefly between a tool run and the next model call. omp stays `working` while an approval or ask dialog is open (tern exposes no separate blocked state), so the job gives up without typing anything into a dialog |
 | `tern send <pane> keys ctrl+c` | clears any draft in the prompt; `Up` recalls it |
 | `tern send <pane> paste "/move :<dir>"`, then `keys enter` | the leading `:` makes omp's path completion match nothing, so no popup takes the Enter (`/move` strips the `:`) |
-| `tern capture <pane>` until `Moved to <dir>` shows (30 s max) | confirms the move; newlines are dropped before matching, since a long path wraps. If the turn settled on an approval dialog, the keys go there, no "Moved to" appears, and the job stops without sending anything else |
+| poll `tern inspect --json` `.omp_session_file` until it changes (30 s max) | `/move` moved the session to the worktree's session folder; not seen: the job stops without sending anything else. Not read off the screen: `tern capture` of a pane no window shows is empty |
 | wait idle again (1 minute max) | omp settles after `/move` |
 | `tern-msg --raw <pane> "continue: …"` | resumes the agent through its inbox, never touching a draft |
 
