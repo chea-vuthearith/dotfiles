@@ -5,19 +5,6 @@
 }: let
   inherit (config) username;
 in {
-  # nixpkgs 1d06008 (2026-11-03): opencode 2.2.5 node_modules FOD hash is stale upstream.
-  # Drop once nixpkgs ships the fixed hash (build fails with a hash mismatch → remove this).
-  flake.modules.nixos.base = {
-    nixpkgs.overlays = [
-      (_final: prev: {
-        opencode = prev.opencode.overrideAttrs (o: {
-          node_modules = o.node_modules.overrideAttrs {
-            outputHash = "sha256-prx9dX7kUvs/E3zopkaPk5LXh3xJAy5sZeum/W8L7cA=";
-          };
-        });
-      })
-    ];
-  };
   flake.modules.homeManager.base = {
     pkgs,
     lib,
@@ -27,6 +14,7 @@ in {
     # Agent skills for omp, Claude Code and opencode.
     # herdr: upstream skill from the pinned herdr input; herdr-team: multi-agent protocol on top;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
+    # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
     skills =
       {
@@ -34,6 +22,7 @@ in {
         herdr-team = ./skills/herdr-team;
         orchestrator = ./skills/orchestrator;
         gh-stack = ./skills/gh-stack;
+        gh-attach = "${pkgs.gh-attach.src}/skills/gh-attach";
         writing = ./skills/writing;
         pr-description = ./skills/pr-description;
       }
@@ -94,16 +83,21 @@ in {
           # frequent, trivial outputs
           commit = "anthropic/claude-haiku-5-5:high";
           tiny = "anthropic/claude-haiku-5-5:high";
+          # opt-in only: grants fable to per-call task/eval model selection, never routed by default
+          fable = "anthropic/claude-fable-5-2";
         };
         # sessions and task subagents stay on opus-low; haiku only for commit/tiny/smol utility work
         prewalk.enabled = false;
         task.prewalk = false;
+        # task/eval calls may pick an exact operator-approved model (roles above) per spawn
+        task.perCallModel = "on";
         compaction = {
           enabled = true;
           # fixed triggers per model: opus compact at 327k, haiku at 475k
           modelThresholds = {
             "anthropic/claude-opus-5-5" = "f327000";
             "anthropic/claude-haiku-5-5" = "f475000";
+            "anthropic/claude-fable-5-2" = "f327000";
           };
           # keep each handoff summary on disk, so decisions lost in compaction can be looked up
           handoffSaveToDisk = true;
@@ -148,6 +142,8 @@ in {
         tools.artifactTailLines = 200;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
+        # github tool: issues, PRs, diffs, search, checkout, push and Actions through gh, instead of raw gh in bash
+        github.enabled = true;
       };
     };
 
