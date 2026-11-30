@@ -142,6 +142,8 @@ in {
         tools.artifactTailLines = 200;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
+        # github tool: issues, PRs, diffs, search, checkout, push and Actions through gh, instead of raw gh in bash
+        github.enabled = true;
       };
     };
 
