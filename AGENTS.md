@@ -76,6 +76,7 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - Files herdr/apps rewrite are copied by `home.activation`, not symlinked (`base/herdr/machines.nix`).
 - herdr is patched (`base/herdr/session-machines.patch`) so saved SSH machines are per local session: `default` uses `~/.local/state/herdr/client/endpoints.json`, others `client/sessions/<name>/endpoints.json`. Declare them in the `sessions` attrset of `base/herdr/machines.nix`; re-check the patch when bumping the `herdr` input.
 - `herdr-ship` (`base/herdr/ship.sh`, keys `prefix+m` / `prefix+shift+m`, agent rule in `ai/omp/APPEND_SYSTEM.md`) moves omp sessions to a saved herdr machine: rsync mirror of the cwd's repo + `--path`s, `omp session pack/unpack`, `omp --restore` in a pane on the target. Needs rsync on both ends (installed by the herdr module).
+- `tern-ship` (`base/tern/ship.sh`, packaged in `base/tern.nix`, same agent rule) does the same for omp panes in Tern: a tab in the target's Tern session of the same name, over ssh to a host from `~/.config/tern/hosts`. `tern-msg` (`base/tern/msg.sh`, agent rule in `ai/agent-rules.md`) sends agent-to-agent messages to a Tern pane, here or on another host; omp receives them through its inbox socket (`ai/omp/extensions/inbox.ts`), other programs get them pasted. Both need `tern-msg`, omp and rsync on the target's PATH.
 - Files prefixed `_` are not imported by import-tree (`_hardware-configuration.nix`).
 - zsh snippets (`base/zsh/{plugins,zshrc,keys}.sh`) are concatenated into `initContent`; guard optional tools: `if (( $+commands[wl-copy] )); then ... fi`.
 - Hyprland is configured in **Lua** (`modules/desktop/hyprland/conf/{general,keybinds,rules,auto}.lua`, tabs). API `hl.bind(keys, hl.dsp.*, opts)`; stubs at `${pkgs.hyprland}/share/hypr/stubs/hl.meta.lua` (wired via generated `.luarc.json`), but bind opts are whatever `hlBind` reads in Hyprland's `src/config/lua/bindings/LuaBindingsToplevel.cpp` (stubs omit `mouse`, `auto_consuming`). Feature-owned binds go in the feature's Nix file via `wayland.windowManager.hyprland.extraLuaFiles.<name>.content` (see `desktop/keep-awake.nix`). Gotchas: repeat flag is `repeating` (not `repeatable`); keyboard resize needs `relative = true`.
@@ -87,7 +88,7 @@ DMS suspends the desktop after 60 min without keyboard/mouse input, and SSH work
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
 - `modules/base/zsh/default.nix` – `nsw`/`nswu`.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
-- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, `APPEND_SYSTEM.md`, agent skills (`skills/`, upstream `herdr` + `herdr-team` with `herdr-label`/`herdr-name`/`herdr-msg` helpers) for omp, Claude Code and opencode.
+- `modules/base/ai/` – omp (`programs.omp` from the `omp` flake, package from nixpkgs), custom tools, extensions (`inbox.ts` for `tern-msg`), `APPEND_SYSTEM.md`, `agent-rules.md`, agent skills (`skills/`, upstream `herdr`) for omp, Claude Code and opencode. `herdr-label` lives in `base/herdr/label.sh`.
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.

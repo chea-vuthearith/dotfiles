@@ -10,12 +10,12 @@ To move an interactive (Herdr pane) session itself into a worktree, ALWAYS use t
 
 # Moving to another machine
 
-When asked to move yourself (your session or pane) to the server or another machine, or when a `[herdr-ship]` message asks you to, use `herdr-ship` with bash. It detaches and returns at once.
+When asked to move yourself (your session or pane) to the server or another machine, or when a `[tern-ship]` or `[herdr-ship]` message asks you to, use the ship command with bash: `tern-ship` inside Tern (`TERN_PANE` set), `herdr-ship` inside herdr. Both take the same arguments, detach and return at once.
 
 - First decide which files and folders the remaining work needs there. The git repo of your working directory (main checkout plus worktree, gitignored files included, dependency dirs like `node_modules`/`.venv` skipped) is mirrored automatically; pass everything else with `--path` (repeatable): other repos, data, notes, work that is not in a git repo. A dir is mirrored with deletion, so name specific folders, never broad ones like `~`, `~/.config`, or `~/code`.
-- Run `herdr-ship --to <machine> [--path <path>]...` (default machine `server`; list: `herdr machine list`) as the LAST action of the turn, then end the turn. It waits for your turn to end, stops this omp, mirrors the files, and resumes the session there.
+- Run `tern-ship --to <machine> [--path <path>]...` (or `herdr-ship …`; default machine `server`; machines: `~/.config/tern/hosts` for Tern, `herdr machine list` for herdr) as the LAST action of the turn, then end the turn. It waits for your turn to end, stops this omp, mirrors the files, and resumes the session there.
 - After the move you receive a "continue" prompt on the target machine; do the remaining work there. Running processes and anything you did not pass did not move.
-- Its log path is printed; if no "continue" arrives, the user reads that log. If not running inside herdr, say so and stop.
+- Its log path is printed; if no "continue" arrives, the user reads that log. If running in neither Tern nor herdr, say so and stop.
 
 # Generated artifacts
 

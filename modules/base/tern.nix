@@ -98,7 +98,26 @@ in {
     osConfig,
     ...
   }: {
-    home.packages = [pkgs.tern];
+    home.packages = let
+      # agent-to-agent messages between Tern panes, on this machine or another (tern/msg.sh)
+      tern-msg = pkgs.writeShellApplication {
+        name = "tern-msg";
+        runtimeInputs = [pkgs.tern pkgs.jq pkgs.socat pkgs.openssh pkgs.inetutils];
+        text = builtins.readFile ./tern/msg.sh;
+      };
+    in [
+      pkgs.tern
+      tern-msg
+      # move omp sessions to another machine's Tern (tern/ship.sh); omp comes from PATH
+      # (programs.omp); the target runs omp, rsync and tern-msg from its login PATH
+      (pkgs.writeShellApplication {
+        name = "tern-ship";
+        runtimeInputs = [pkgs.tern tern-msg pkgs.jq pkgs.git pkgs.rsync pkgs.openssh pkgs.procps pkgs.util-linux pkgs.inetutils];
+        text = builtins.readFile ./tern/ship.sh;
+      })
+      # tern-ship's receiving end runs rsync from the login PATH
+      pkgs.rsync
+    ];
 
     # `tern remote hosts` and the window's Hosts list: every other host (MagicDNS names)
     xdg.configFile."tern/hosts".text =
