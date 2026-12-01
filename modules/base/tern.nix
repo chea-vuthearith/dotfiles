@@ -10,11 +10,18 @@
 # Every host runs `tern remote serve` (UDP 8376, tailnet only: tailscale0 is the trusted
 # interface), so a Tern window on one host can attach to the sessions of the others. Logins are
 # by Tailscale identity; each host's key is pinned on the first connect (Trust in the window).
+# Tern mobile cannot read Tailscale's LocalAPI on Android, so it offers only its device SSH key:
+# those keys are listed in `mobileKeys` and allowed by fingerprint.
 {config, ...}: let
   inherit (config) username;
   hostNames = builtins.attrNames config.hosts;
   # Who may log in through `tern remote serve`: this tailnet's owner, as the local user.
   tailscaleLogin = "cheavuthearith0@gmail.com";
+  # Tern mobile device keys (the app's Add host › This device › Copy), with their fingerprints
+  # (`ssh-keygen -lf`)
+  mobileKeys = {
+    "SHA256:iKefY3iY9E1xh9cQ3vlpLbQKcHCkd6g8oWiAlcxyAoM" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA86xqlC03W1twcnwPVRgAkx9fFZSLbmiwGQgRZmD+CN poco-x8-pro-max";
+  };
   # herdr's prefix (base/herdr/config.toml), so its key table carries over
   prefix = "alt+w";
 in {
@@ -130,15 +137,25 @@ in {
         # --relay none: clients come over the tailnet, never through Stencil's relay
         ExecStart = lib.concatStringsSep " " [
           (lib.getExe pkgs.tern)
-          "remote serve --user --relay none --access"
-          (pkgs.writeText "tern-access.toml" ''
-            tailscale = true
+          "remote serve --user --relay none"
+          "--authorized-keys"
+          (pkgs.writeText "tern-authorized-keys" (lib.concatLines (builtins.attrValues mobileKeys)))
+          "--access"
+          (pkgs.writeText "tern-access.toml" (''
+              tailscale = true
 
-            [[allow]]
-            method = "tailscale"
-            identity = "${tailscaleLogin}"
-            users = ["${username}"]
-          '')
+              [[allow]]
+              method = "tailscale"
+              identity = "${tailscaleLogin}"
+              users = ["${username}"]
+            ''
+            + lib.concatMapStrings (fp: ''
+
+              [[allow]]
+              method = "ssh-key"
+              identity = "${fp}"
+              users = ["${username}"]
+            '') (builtins.attrNames mobileKeys)))
         ];
         Restart = "on-failure";
         RestartSec = 2;
