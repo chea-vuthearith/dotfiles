@@ -202,6 +202,9 @@ in {
           # scrollback: about half a page (base/tern/plugins/half-page)
           "ctrl+alt+u" = "plugin.half-page.up";
           "ctrl+alt+d" = "plugin.half-page.down";
+          # vim's jumplist over focused panes, across sessions (base/tern/plugins/last)
+          "ctrl+alt+o" = "plugin.last.back";
+          "ctrl+alt+i" = "plugin.last.forward";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -211,8 +214,6 @@ in {
           "-" = "split_down";
           # last focused pane, across sessions (base/tern/plugins/last)
           "shift+l" = "plugin.last.last";
-          "ctrl+o" = "previous_pane";
-          "ctrl+i" = "next_pane";
           s = "switch_session";
           "/" = "find";
           "shift+s" = "palette";
