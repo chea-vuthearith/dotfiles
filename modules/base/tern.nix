@@ -222,7 +222,8 @@ in {
           v = "open_scrollback";
           g = "new_git_block";
           h = "switch_host";
-          a = "inbox";
+          a = "plugin.agent-list.open";
+          "shift+a" = "inbox";
           # herdr's chord popups: tab (tabs), w (panes); new/close/rename session via the palette
           "tab>tab" = "new_tab";
           "tab>d" = "close_tab";
