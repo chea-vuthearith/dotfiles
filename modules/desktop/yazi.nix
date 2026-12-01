@@ -16,13 +16,14 @@
         }
         {
           on = "<C-n>";
-          run = ''shell -- dragon-drop -x -i -a -T "$@"'';
+          # yazi dropped `$@`: %s is the selection, %h the hovered file when nothing is selected
+          run = ''shell -- set -- %s; [ $# -gt 0 ] || set -- %h; dragon-drop -x -i -a -T "$@"'';
         }
         {
           on = "y";
           run = [
             ''
-              shell -- for path in "$@"; do echo "file://$path"; done | wl-copy -t text/uri-list''
+              shell -- set -- %s; [ $# -gt 0 ] || set -- %h; for path in "$@"; do echo "file://$path"; done | wl-copy -t text/uri-list''
             "yank"
           ];
         }
