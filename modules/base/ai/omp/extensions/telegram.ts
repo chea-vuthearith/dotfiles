@@ -73,27 +73,37 @@ export default function (pi: ExtensionAPI) {
     rmSync(AWAY_FILE, { force: true });
   });
 
-  // tool_result fires for every finished call, answered, cancelled or thrown, so it always clears the timer.
+  // The timer starts when the ask actually runs (tool_execution_start, after earlier tools in its batch)
+  // and tool_execution_end fires for every outcome (answered, cancelled, errored, aborted), so it is always cleared.
+  // An ask answered after its ping fired means kuro is back, so that also clears the away flag.
   const askTimers = new Map<string, NodeJS.Timeout>();
-  pi.on("tool_call", (event, ctx) => {
+  const askPinged = new Set<string>();
+  pi.on("tool_execution_start", (event, ctx) => {
     if (event.toolName !== "ask") return;
-    const html = "html" in event.input ? String(event.input.html) : "";
+    const args = event.args;
+    const html = typeof args === "object" && args !== null && "html" in args ? String(args.html) : "";
     const where = `${hostname()} · ${path.basename(ctx.cwd)}`;
     askTimers.set(
       event.toolCallId,
       setTimeout(() => {
         askTimers.delete(event.toolCallId);
+        askPinged.add(event.toolCallId);
         const question = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1500);
-        setAway("ask unanswered");
+        try {
+          setAway("ask unanswered");
+        } catch (e) {
+          console.error(`telegram: setting away flag failed: ${e}`);
+        }
         sendTelegram(`⏳ ${where}: waiting on your answer (${ASK_PING_MINUTES} min)\n\n${question}`)
           .catch((e: unknown) => String(e))
           .then((error) => error && console.error(`telegram: unanswered-ask ping failed: ${error}`));
       }, ASK_PING_MINUTES * 60_000),
     );
   });
-  pi.on("tool_result", (event) => {
+  pi.on("tool_execution_end", (event) => {
     clearTimeout(askTimers.get(event.toolCallId));
     askTimers.delete(event.toolCallId);
+    if (askPinged.delete(event.toolCallId) && !event.isError) rmSync(AWAY_FILE, { force: true });
   });
 
   pi.registerTool({
