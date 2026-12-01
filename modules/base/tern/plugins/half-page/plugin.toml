@@ -1,0 +1,6 @@
+schema = 1
+id = "half-page"
+name = "Half-page scroll"
+version = "0.1.0"
+description = "Scroll the scrollback by a fixed number of lines (about half a page)."
+window = "window.luau"

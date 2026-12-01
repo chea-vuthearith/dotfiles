@@ -1,0 +1,6 @@
+schema = 1
+id = "last"
+name = "Last pane"
+version = "0.1.0"
+description = "Focus the previously focused pane, switching sessions when needed."
+window = "window.luau"

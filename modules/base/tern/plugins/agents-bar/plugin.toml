@@ -1,0 +1,6 @@
+schema = 1
+id = "agents-bar"
+name = "Agents bar"
+version = "0.1.0"
+description = "Show or hide the Agents widget."
+window = "window.luau"
