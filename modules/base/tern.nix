@@ -202,8 +202,6 @@ in {
           # scrollback: about half a page (base/tern/plugins/half-page)
           "ctrl+alt+u" = "plugin.half-page.up";
           "ctrl+alt+d" = "plugin.half-page.down";
-          # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
-          "alt+s" = "plugin.agent-list.open";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -222,6 +220,7 @@ in {
           v = "open_scrollback";
           g = "new_git_block";
           h = "switch_host";
+          # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
           a = "plugin.agent-list.open";
           "shift+a" = "inbox";
           # herdr's chord popups: tab (tabs), w (panes); new/close/rename session via the palette
