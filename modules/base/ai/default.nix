@@ -134,6 +134,8 @@ in {
         task.enableLsp = true;
         # github tool: issues, PRs, diffs, search, checkout, push and Actions through gh, instead of raw gh in bash
         github.enabled = true;
+        # the "orchestrate" keyword's hidden notice says never stop until done; it fights the spec-cycle skill's wait for "go"
+        magicKeywords.orchestrate = false;
       };
     };
 
