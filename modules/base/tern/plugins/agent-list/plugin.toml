@@ -1,0 +1,6 @@
+schema = 1
+id = "agent-list"
+name = "Agent list"
+version = "0.1.0"
+description = "Pick an agent from a filterable list and jump to its pane."
+window = "window.luau"

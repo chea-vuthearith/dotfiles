@@ -202,6 +202,8 @@ in {
           # scrollback: about half a page (base/tern/plugins/half-page)
           "ctrl+alt+u" = "plugin.half-page.up";
           "ctrl+alt+d" = "plugin.half-page.down";
+          # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
+          "alt+s" = "plugin.agent-list.open";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -211,8 +213,6 @@ in {
           "-" = "split_down";
           # last focused pane, across sessions (base/tern/plugins/last)
           "shift+l" = "plugin.last.last";
-          # show/hide the Agents widget (base/tern/plugins/agents-bar)
-          "shift+a" = "plugin.agents-bar.toggle";
           "ctrl+o" = "previous_pane";
           "ctrl+i" = "next_pane";
           s = "switch_session";
@@ -233,7 +233,7 @@ in {
     };
   in {
     xdg.configFile."tern/plugins/last".source = ./tern/plugins/last;
-    xdg.configFile."tern/plugins/agents-bar".source = ./tern/plugins/agents-bar;
+    xdg.configFile."tern/plugins/agent-list".source = ./tern/plugins/agent-list;
     xdg.configFile."tern/plugins/half-page".source = ./tern/plugins/half-page;
     # Tern saves its Settings page to this file, so it is a writable copy, reset on every switch
     home.activation.ternSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
