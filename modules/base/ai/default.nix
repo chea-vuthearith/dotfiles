@@ -20,6 +20,7 @@ in {
       {
         herdr = "${inputs.herdr}/skills/herdr";
         orchestrator = ./skills/orchestrator;
+        spec-cycle = ./skills/spec-cycle;
         gh-stack = ./skills/gh-stack;
         gh-attach = "${pkgs.gh-attach.src}/skills/gh-attach";
         writing = ./skills/writing;
