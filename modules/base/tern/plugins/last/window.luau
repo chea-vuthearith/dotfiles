@@ -1,7 +1,7 @@
 --!strict
 -- Tern has no pane history: keep a vim-style jumplist of focused panes (with their sessions).
 -- `back`/`forward` walk it like vim's ctrl+o/ctrl+i, `last` toggles to the previous pane
--- (alt+w>ctrl+o, alt+w>ctrl+i and alt+w>shift+l in base/tern.nix).
+-- (ctrl+alt+o, ctrl+alt+i and alt+w>shift+l in base/tern.nix).
 
 type Spot = { session: number, pane: number }
 
