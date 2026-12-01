@@ -202,6 +202,8 @@ in {
           # scrollback: about half a page (base/tern/plugins/half-page)
           "ctrl+alt+u" = "plugin.half-page.up";
           "ctrl+alt+d" = "plugin.half-page.down";
+          # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
+          "alt+s" = "plugin.agent-list.open";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -211,8 +213,6 @@ in {
           "-" = "split_down";
           # last focused pane, across sessions (base/tern/plugins/last)
           "shift+l" = "plugin.last.last";
-          # open/close a j/k list of the agents (base/tern/plugins/agent-list)
-          "shift+a" = "plugin.agent-list.toggle";
           "ctrl+o" = "previous_pane";
           "ctrl+i" = "next_pane";
           s = "switch_session";

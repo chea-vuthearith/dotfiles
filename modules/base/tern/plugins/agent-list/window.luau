@@ -1,60 +1,57 @@
 --!strict
--- Tern can't open the Agents widget from a key, so this opens its own list of the same agents
--- (cx.agents) as a block over the tab, and closes it on a second press (alt+w>shift+a in
--- base/tern.nix). The block runs in the host half, which can't focus panes: it asks for the
--- jump through a `tern-agent-list:` link, which the route below takes.
+-- Tern can't open the Agents widget from a key and plugins can't add a tab to its search, so
+-- this lists the same agents (cx.agents) in Tern's picker: type to filter, arrows to move, enter
+-- jumps, esc closes (alt+s in base/tern.nix).
 
-local SCHEME = "tern-agent-list:"
+local LABEL = { working = "working", waiting_input = "waiting on you", idle = "idle" }
+local ICON = { working = "sparkle", waiting_input = "bell", idle = "circle" }
 
-local open: number? = nil
+local function base(path: string): string
+	return string.match(path, "([^/]+)/*$") or path
+end
 
-local function is_open(cx: WindowCx): boolean
-	if not open then
-		return false
-	end
-	for _, p in cx.session:panes() do
-		if p.pane == open then
-			return true
-		end
-	end
-	return false
+local function str(v: any): string?
+	return if type(v) == "string" then v else nil
 end
 
 tern.command({
-	id = "toggle",
+	id = "open",
 	title = "Agent list",
 	run = function(cx)
-		if is_open(cx) then
-			cx.layout:close(open :: number)
-			open = nil
-			return
-		end
-		local rows = tern.json.array()
+		local here = cx.session:focused()
+		local items = {}
 		for _, a in cx.agents:list() do
 			if a.state ~= "exited" then
-				table.insert(rows, {
+				local last = string.gsub(string.sub(str(a.last_message) or "", 1, 120), "%s+", " ")
+				table.insert(items, {
+					label = base(a.cwd) .. (if str(a.model) then "  " .. a.model else ""),
+					detail = last,
+					group = LABEL[a.state] or a.state,
+					icon = ICON[a.state] or "circle",
+					current = a.pane == here,
 					pane = a.pane,
-					state = a.state,
-					cwd = a.cwd,
-					model = if type(a.model) == "string" then a.model else nil,
-					last = if type(a.last_message) == "string" then a.last_message else nil,
 				})
 			end
 		end
-		if #rows == 0 then
+		if #items == 0 then
 			cx:toast("info", "No agents running")
 			return
 		end
-		open = cx:new_block("agent-list.list", { tern.json.encode(rows) }, "glimpse", { focus = true })
+		-- waiting first, then working, then idle, as the picker groups consecutive rows
+		local order = { waiting_input = 1, working = 2, idle = 3 }
+		local rank = {}
+		for k, v in LABEL do
+			rank[v] = order[k]
+		end
+		table.sort(items, function(x, y)
+			return (rank[x.group] or 9) < (rank[y.group] or 9)
+		end)
+		cx:pick({ items = items, placeholder = "Agents", icon = "sparkle", action = "jump" })
+			:next(function(item)
+				if item then
+					-- `tern focus` switches to the pane's session too
+					tern.process.run({ "tern", "focus", tostring(item.pane) }, function() end)
+				end
+			end)
 	end,
 })
-
-tern.route.link(function(link, cx)
-	if string.sub(link.url, 1, #SCHEME) ~= SCHEME then
-		return nil
-	end
-	open = nil
-	-- `tern focus` switches to the pane's session too
-	tern.process.run({ "tern", "focus", string.sub(link.url, #SCHEME + 1) }, function() end)
-	return { handled = true }
-end)
