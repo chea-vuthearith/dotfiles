@@ -173,6 +173,8 @@ in {
       widgets = [{id = "agents";}];
       # the binary lives in the read-only store; new builds come through this file
       auto_update = false;
+      # no prompt before pasting control codes or multi-line text into a shell
+      paste.confirm = false;
       keybinds =
         {
           # Ghostty's (desktop/ghostty): keys it leaves to the programs in it
@@ -207,6 +209,10 @@ in {
           z = "zoom";
           "|" = "split_right";
           "-" = "split_down";
+          # last focused pane, across sessions (base/tern/plugins/last)
+          "shift+l" = "plugin.last.last";
+          # show/hide the Agents widget (base/tern/plugins/agents-bar)
+          "shift+a" = "plugin.agents-bar.toggle";
           "ctrl+o" = "previous_pane";
           "ctrl+i" = "next_pane";
           s = "switch_session";
@@ -226,6 +232,8 @@ in {
         };
     };
   in {
+    xdg.configFile."tern/plugins/last".source = ./tern/plugins/last;
+    xdg.configFile."tern/plugins/agents-bar".source = ./tern/plugins/agents-bar;
     # Tern saves its Settings page to this file, so it is a writable copy, reset on every switch
     home.activation.ternSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
       run mkdir -p "${config.xdg.configHome}/tern"
