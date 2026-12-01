@@ -3,8 +3,8 @@
 -- this lists the same agents (cx.agents) in Tern's picker: type to filter, arrows to move, enter
 -- jumps, esc closes (alt+s in base/tern.nix).
 
-local LABEL = { working = "working", waiting_input = "waiting on you", idle = "idle" }
-local ICON = { working = "sparkle", waiting_input = "bell", idle = "circle" }
+local LABEL = { working = "Working", waiting_input = "Waiting on you", idle = "Idle" }
+local ICON = { working = "activity", waiting_input = "bell", idle = "moon" }
 
 local function base(path: string): string
 	return string.match(path, "([^/]+)/*$") or path
