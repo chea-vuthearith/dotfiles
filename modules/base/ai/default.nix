@@ -125,6 +125,8 @@ in {
         defaultThinkingLevel = "auto";
         checkpoint.enabled = true;
         retry.waitForUsageReset = true;
+        # never spend saved Claude resets on a weekly block ("unset" would prompt each time)
+        claudeResets.autoRedeemWeekly = "no";
         # deliver every queued steer/follow-up message in one turn instead of one turn each
         steeringMode = "all";
         followUpMode = "all";
