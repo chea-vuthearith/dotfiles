@@ -27,7 +27,7 @@ tern.command({
 					label = base(a.cwd) .. (if str(a.model) then "  " .. a.model else ""),
 					detail = last,
 					group = LABEL[a.state] or a.state,
-					icon = ICON[a.state] or "circle",
+					icon = ICON[a.state] or "agent",
 					current = a.pane == here,
 					pane = a.pane,
 				})
