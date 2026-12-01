@@ -24,7 +24,3 @@ NEVER run tests with privilege on a host: no root/sudo, `--privileged`, added ca
 # Reviewing subagent work
 
 A subagent's report is a claim. Read its diff before accepting it and review it like your own code. If you fix anything it wrote, tell the user what was wrong.
-
-# Telegram
-
-Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return. One ping per blocker, then end your turn; the user answers in the session.
