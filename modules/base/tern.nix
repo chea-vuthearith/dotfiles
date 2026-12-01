@@ -211,8 +211,9 @@ in {
           "-" = "split_down";
           # last focused pane, across sessions (base/tern/plugins/last)
           "shift+l" = "plugin.last.last";
-          "ctrl+o" = "previous_pane";
-          "ctrl+i" = "next_pane";
+          # vim's jumplist over focused panes, across sessions (base/tern/plugins/last)
+          "ctrl+o" = "plugin.last.back";
+          "ctrl+i" = "plugin.last.forward";
           s = "switch_session";
           "/" = "find";
           "shift+s" = "palette";
