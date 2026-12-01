@@ -13,7 +13,7 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
    - **Verification**: one check per AC (a command, or "user presses X" when only a person can check it).
    - **Open questions**: numbered.
 3. End your run (yield) with `SPEC READY <path>` plus the open questions.
-4. The user then opens you in omp's Agent Hub and talks to you directly. Answer, revise spec.md, and keep going until they say "go". Do not edit files before "go". The orchestrator stays out of this phase.
+4. The orchestrator then tells the user it is their turn (Agent Hub, Alt+A → Enter on you, and your open questions). The user talks to you directly there. Answer, revise spec.md, and keep going until they say "go". Do not edit files before "go".
 
 ## Phase 2: implement, verify, ship (after "go", unattended)
 - Do the tasks in order, with one commit per task where that makes sense (conventional subjects).
