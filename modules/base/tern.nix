@@ -199,9 +199,9 @@ in {
           "alt+l" = "next_tab";
           "alt+shift+h" = "move_tab_left";
           "alt+shift+l" = "move_tab_right";
-          # scrollback: Tern has no half-page scroll, so these page
-          "ctrl+alt+u" = "scroll_page_up";
-          "ctrl+alt+d" = "scroll_page_down";
+          # scrollback: about half a page (base/tern/plugins/half-page)
+          "ctrl+alt+u" = "plugin.half-page.up";
+          "ctrl+alt+d" = "plugin.half-page.down";
         }
         // lib.mapAttrs' (keys: lib.nameValuePair "${prefix}>${keys}") {
           i = "preferences";
@@ -234,6 +234,7 @@ in {
   in {
     xdg.configFile."tern/plugins/last".source = ./tern/plugins/last;
     xdg.configFile."tern/plugins/agents-bar".source = ./tern/plugins/agents-bar;
+    xdg.configFile."tern/plugins/half-page".source = ./tern/plugins/half-page;
     # Tern saves its Settings page to this file, so it is a writable copy, reset on every switch
     home.activation.ternSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
       run mkdir -p "${config.xdg.configHome}/tern"
