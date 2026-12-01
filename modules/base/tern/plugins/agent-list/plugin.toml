@@ -2,10 +2,5 @@ schema = 1
 id = "agent-list"
 name = "Agent list"
 version = "0.1.0"
-description = "A keyboard list of every agent: j/k to move, enter to jump, q or esc to close."
-host = "host.luau"
+description = "Pick an agent from a filterable list and jump to its pane."
 window = "window.luau"
-
-[[blocks]]
-id = "list"
-title = "Agents"
