@@ -47,11 +47,23 @@ tern.command({
 			return (rank[x.group] or 9) < (rank[y.group] or 9)
 		end)
 		cx:pick({ items = items, placeholder = "Agents", icon = "sparkle", action = "jump" })
-			:next(function(item)
-				if item then
-					-- `tern focus` switches to the pane's session too
-					tern.process.run({ "tern", "focus", tostring(item.pane) }, function() end)
+			:next(function(item, _err, cx2)
+				if not item then
+					return
 				end
+				-- `tern focus` reaches only the local daemon; agents on attached hosts need the
+				-- window's own switch: the pane's tab names its session
+				local c = cx2 or cx
+				for _, t in c.session:tabs() do
+					for _, p in c.session:panes() do
+						if p.pane == item.pane and p.tab == t.id then
+							if c.sessions:current().id ~= t.session then
+								c.sessions:switch(t.session)
+							end
+						end
+					end
+				end
+				c.layout:focus(item.pane)
 			end)
 	end,
 })
