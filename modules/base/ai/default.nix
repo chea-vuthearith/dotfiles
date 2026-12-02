@@ -102,6 +102,8 @@ in {
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
         secrets.enabled = true;
         lsp.diagnosticsOnEdit = true;
+        # the webkit browser backend on Tern's ABKit (base/tern.nix), not one omp installs into ~/.o2
+        browser.webkitPath = "${pkgs.abkit}";
         tui.vimMode = true;
         startup = {
           quiet = true;
