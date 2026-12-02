@@ -1,7 +1,8 @@
 --!strict
 -- Tern can't open the Agents widget from a key and plugins can't add a tab to its search, so
 -- this lists the same agents (cx.agents) in Tern's picker: type to filter, arrows to move, enter
--- jumps, esc closes (alt+s in base/tern.nix).
+-- jumps, esc closes (alt+s in base/tern.nix). Strings from agents go through `clip`: Tern
+-- rejects invalid UTF-8, so cut on character boundaries and drop anything past a bad byte.
 
 local LABEL = { working = "Working", waiting_input = "Waiting on you", idle = "Idle" }
 local ICON = { working = "activity", waiting_input = "bell", idle = "moon" }
@@ -14,6 +15,16 @@ local function str(v: any): string?
 	return if type(v) == "string" then v else nil
 end
 
+-- valid UTF-8 prefix of s, at most n characters
+local function clip(s: string, n: number?): string
+	local ok, bad = utf8.len(s)
+	if not ok and bad then
+		s = string.sub(s, 1, bad - 1)
+	end
+	local cut = if n then utf8.offset(s, n + 1) else nil
+	return if cut then string.sub(s, 1, cut - 1) else s
+end
+
 tern.command({
 	id = "open",
 	title = "Agent list",
@@ -22,9 +33,10 @@ tern.command({
 		local items = {}
 		for _, a in cx.agents:list() do
 			if a.state ~= "exited" then
-				local last = string.gsub(string.sub(str(a.last_message) or "", 1, 120), "%s+", " ")
+				local last = string.gsub(clip(str(a.last_message) or "", 120), "%s+", " ")
+				local model = str(a.model)
 				table.insert(items, {
-					label = base(a.cwd) .. (if str(a.model) then "  " .. a.model else ""),
+					label = clip(base(a.cwd)) .. (if model then "  " .. clip(model) else ""),
 					detail = last,
 					group = LABEL[a.state] or a.state,
 					icon = ICON[a.state] or "agent",
