@@ -25,6 +25,7 @@ in {
         gh-attach = "${pkgs.gh-attach.src}/skills/gh-attach";
         writing = ./skills/writing;
         pr-description = ./skills/pr-description;
+        pr-review = ./skills/pr-review;
       }
       // lib.genAttrs [
         "systematic-debugging"
