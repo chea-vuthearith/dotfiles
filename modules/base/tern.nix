@@ -35,10 +35,10 @@ in {
       (final: _prev: {
         tern = final.stdenv.mkDerivation (finalAttrs: {
           pname = "tern";
-          version = "0.9.28";
+          version = "0.9.41";
           src = final.requireFile {
             name = "tern.tar.gz";
-            sha256 = "1m4dsdiz1r62yk0p6ixxpzyyi3ik68jnzal0fad847fapyms68l3";
+            sha256 = "1i354j708wjj3wjqvdp1l3nwja97qvsa6br40291m9a38cp4bm2l";
             message = ''
               Tern ${finalAttrs.version} is behind a Stencil login. Download the Linux x86_64
               build from https://build.stencil.so/tern, then on the server run:
