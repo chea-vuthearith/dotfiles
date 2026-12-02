@@ -33,6 +33,38 @@ in {
     system.extraDependencies = [pkgs.tern.src];
     nixpkgs.overlays = [
       (final: _prev: {
+        # ABKit: Stencil's WPE WebKit engine for Tern's browser blocks (and omp's webkit browser).
+        # Its helpers (ABWebProcess, ABNetworkProcess) ask for /lib64/ld-linux-x86-64.so.2, NixOS's
+        # stub loader, so pages failed to start; patched here. Tern runs it without WebKit's
+        # bubblewrap sandbox (the release has none); the directory keeps its layout, as the
+        # engine finds its helpers and lib/ beside libWPEWebKit-2.0.so.1. To bump: take the URL
+        # https://build.stencil.so/d/abkit/latest/linux-x86_64 redirects to.
+        abkit = final.stdenv.mkDerivation (finalAttrs: {
+          pname = "abkit";
+          version = "0.2.6";
+          src = final.fetchurl {
+            url = "https://dl.stencil.so/builds/abkit/20261129-075008-f8f650a/abkit-${finalAttrs.version}-linux-x64.tar.gz";
+            hash = "sha256-9gykYJd0WWe0Tx0p3ukci+Pzp+VcF3W7y2MCgSb1Hkg=";
+          };
+          sourceRoot = "abkit";
+          nativeBuildInputs = [final.autoPatchelfHook];
+          buildInputs = [final.stdenv.cc.cc.lib];
+          dontStrip = true;
+          installPhase = ''
+            runHook preInstall
+            cp -r . $out
+            # the release version, as its installer writes it (omp keeps an engine it finds current)
+            echo ${finalAttrs.version} > $out/VERSION
+            runHook postInstall
+          '';
+          meta = {
+            description = "Stencil's WPE WebKit engine";
+            license = final.lib.licenses.unfree;
+            sourceProvenance = [final.lib.sourceTypes.binaryNativeCode];
+            platforms = ["x86_64-linux"];
+          };
+        });
+
         tern = final.stdenv.mkDerivation (finalAttrs: {
           pname = "tern";
           version = "0.9.41";
@@ -67,7 +99,9 @@ in {
           installPhase = ''
             runHook preInstall
             install -Dm755 tern $out/bin/tern
-            wrapProgram $out/bin/tern --set-default STENCIL_GPU_API vulkan
+            # STENCIL_WEBKIT_DIR: the ABKit above, in place of one Tern would install into ~/.o2
+            wrapProgram $out/bin/tern --set-default STENCIL_GPU_API vulkan \
+              --set-default STENCIL_WEBKIT_DIR ${final.abkit}
             runHook postInstall
           '';
 
