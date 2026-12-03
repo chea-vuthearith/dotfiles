@@ -28,3 +28,5 @@ A subagent's report is a claim. Read its diff before accepting it and review it 
 # Telegram
 
 Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return. One ping per blocker, then end your turn; the user answers in the session.
+
+Set `force: true` on a ping only when the user explicitly asked you to message them or send them something on Telegram; it sends even while they are at the computer. Attach a file with `file` (absolute path).
