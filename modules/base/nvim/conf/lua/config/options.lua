@@ -7,10 +7,12 @@ vim.g.lazyvim_blink_main = true
 vim.g.ai_cmp = false
 vim.g.lazyvim_picker = "snacks"
 
--- Over SSH, copy to the local clipboard via OSC 52 (herdr forwards it to ghostty).
--- Paste reads nvim's own register: OSC 52 reads make ghostty prompt every time.
+-- Over SSH or in a Tern pane (TERN_PANE; remote panes set no SSH_CONNECTION),
+-- copy to the local clipboard via OSC 52 (herdr/Tern forward it to the window).
+-- Paste reads nvim's own register: OSC 52 reads make ghostty prompt every time
+-- and Tern never lets programs read the clipboard.
 -- Paste the local clipboard with the terminal's paste key instead.
-if vim.env.SSH_CONNECTION then
+if vim.env.SSH_CONNECTION or vim.env.TERN_PANE then
   local osc52 = require("vim.ui.clipboard.osc52")
   local function paste()
     return { vim.fn.split(vim.fn.getreg(""), "\n"), vim.fn.getregtype("") }
