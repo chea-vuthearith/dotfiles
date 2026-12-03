@@ -1,5 +1,6 @@
 // omp extension: `telegram` tool. Agents ping kuro on Telegram (@cheaserverbot) only while he is away
-// from this machine. Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
+// from this machine, or with `force` when he asked for a message; a ping can carry a file (sendDocument).
+// Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
 // or the away flag set via `telegram away` after kuro says he is leaving.
@@ -9,7 +10,7 @@
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 
@@ -43,18 +44,31 @@ function awayReason(): string | undefined {
   }
 }
 
-async function sendTelegram(text: string, signal?: AbortSignal): Promise<string | undefined> {
+// With `file`, sends it as a document (caption = text, cut to Telegram's 1024-char caption limit).
+async function sendTelegram(text: string, signal?: AbortSignal, file?: string): Promise<string | undefined> {
   let token: string;
   try {
     token = readFileSync(TOKEN_FILE, "utf8").trim();
   } catch {
     return `token missing at ${TOKEN_FILE}`;
   }
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: CHAT_ID, text, disable_web_page_preview: true }),
-    signal: signal ?? AbortSignal.timeout(15_000),
+  let init: RequestInit;
+  if (file) {
+    const form = new FormData();
+    form.append("chat_id", CHAT_ID);
+    form.append("caption", text.slice(0, 1024));
+    form.append("document", new Blob([readFileSync(file)]), path.basename(file));
+    init = { method: "POST", body: form };
+  } else {
+    init = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: CHAT_ID, text, disable_web_page_preview: true }),
+    };
+  }
+  const res = await fetch(`https://api.telegram.org/bot${token}/${file ? "sendDocument" : "sendMessage"}`, {
+    ...init,
+    signal: signal ?? AbortSignal.timeout(file ? 60_000 : 15_000),
   });
   return res.ok ? undefined : `Telegram API ${res.status}: ${await res.text()}`;
 }
@@ -116,6 +130,8 @@ export default function (pi: ExtensionAPI) {
       "`ping`: send an urgent message ONLY when you are blocked and cannot continue without the user " +
       "(a decision, credentials, approval, a broken environment). Never for progress, results or anything you can decide yourself. " +
       "The tool refuses unless the user is away (laptop lid closed, or the away flag is set); then ask in the session instead. " +
+      "`force: true` sends a ping even while the user is at the computer: use it ONLY when the user explicitly asked to be messaged or sent something on Telegram. " +
+      "`file`: absolute path of a file to send with the ping (message becomes its caption, max 1024 chars). " +
       "`away`: call when the user says they are leaving you unattended. " +
       "`back`: call when the user says they are back. " +
       "`status`: check whether the user is away.",
@@ -125,8 +141,13 @@ export default function (pi: ExtensionAPI) {
         .string()
         .optional()
         .describe("ping: what blocks you and exactly what you need from the user, one or two lines; away: optional note"),
+      force: z
+        .boolean()
+        .optional()
+        .describe("ping: send even if the user is not away; only when the user explicitly asked for a Telegram message"),
+      file: z.string().optional().describe("ping: absolute path of a file to send as a document"),
     }),
-    async execute(_id, { action, message }, signal, _onUpdate, ctx) {
+    async execute(_id, { action, message, force, file }, signal, _onUpdate, ctx) {
       switch (action) {
         case "away":
           mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -138,11 +159,15 @@ export default function (pi: ExtensionAPI) {
         case "status":
           return result(awayReason() ?? "User is at the computer; Telegram pings are refused.");
         case "ping": {
-          const reason = awayReason();
+          const reason = awayReason() ?? (force ? "forced: user asked for it" : undefined);
           if (!reason) return result("Not sent: the user is at the computer. Ask in this session instead.");
           if (!message?.trim()) throw new Error("ping needs a message");
+          if (file) {
+            if (!path.isAbsolute(file)) throw new Error(`file must be an absolute path: ${file}`);
+            if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`file not found: ${file}`);
+          }
           const where = `${hostname()} · ${path.basename(ctx.cwd)}`;
-          const error = await sendTelegram(`🚨 ${where}\n\n${message.trim()}`, signal);
+          const error = await sendTelegram(`🚨 ${where}\n\n${message.trim()}`, signal, file);
           if (error) throw new Error(`Telegram ping failed: ${error}`);
           return result(`Sent (${reason}). Telegram is one-way: end your turn; the user answers in this session.`);
         }
