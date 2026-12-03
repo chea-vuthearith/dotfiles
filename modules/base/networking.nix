@@ -1,5 +1,5 @@
 {config, ...}: {
-  flake.modules.nixos.base = {...}: {
+  flake.modules.nixos.base = {lib, ...}: {
     users.users.${config.username}.extraGroups = ["networkmanager"];
     networking = {
       networkmanager = {
@@ -11,7 +11,7 @@
       wg-quick.interfaces = {
         wg0 = {
           configFile = "/etc/wireguard/wg0.conf";
-          autostart = false;
+          autostart = lib.mkDefault false; # host-server turns it on
         };
       };
     };
