@@ -1,5 +1,5 @@
 // omp extension: `telegram` tool. Agents ping kuro on Telegram (@cheaserverbot) only while he is away
-// from this machine, or with `force` when he asked for a message; a ping can carry a file (sendDocument).
+// from this machine, or with `force` whenever he explicitly told the agent to ping him; a ping can carry a file (sendDocument).
 // Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
@@ -126,11 +126,12 @@ export default function (pi: ExtensionAPI) {
     loadMode: "essential",
     approval: "write",
     description:
-      "Reach the user on Telegram while they are away from this machine. " +
-      "`ping`: send an urgent message ONLY when you are blocked and cannot continue without the user " +
+      "Reach the user on Telegram. " +
+      "`ping` with `force: true`: whenever the user explicitly told you to ping, message or send them something; " +
+      "it sends whether or not they are away, for any content they asked for. " +
+      "`ping` without `force`: your own initiative, ONLY when you are blocked and cannot continue without the user " +
       "(a decision, credentials, approval, a broken environment). Never for progress, results or anything you can decide yourself. " +
-      "The tool refuses unless the user is away (laptop lid closed, or the away flag is set); then ask in the session instead. " +
-      "`force: true` sends a ping even while the user is at the computer: use it ONLY when the user explicitly asked to be messaged or sent something on Telegram. " +
+      "It is refused unless the user is away (laptop lid closed, or the away flag is set); then ask in the session instead. " +
       "`file`: absolute path of a file to send with the ping (message becomes its caption, max 1024 chars). " +
       "`away`: call when the user says they are leaving you unattended. " +
       "`back`: call when the user says they are back. " +
@@ -140,11 +141,11 @@ export default function (pi: ExtensionAPI) {
       message: z
         .string()
         .optional()
-        .describe("ping: what blocks you and exactly what you need from the user, one or two lines; away: optional note"),
+        .describe("ping: the message; for an unforced ping, what blocks you and exactly what you need, one or two lines; away: optional note"),
       force: z
         .boolean()
         .optional()
-        .describe("ping: send even if the user is not away; only when the user explicitly asked for a Telegram message"),
+        .describe("ping: send even if the user is not away; set it whenever the user explicitly told you to ping or message them"),
       file: z.string().optional().describe("ping: absolute path of a file to send as a document"),
     }),
     async execute(_id, { action, message, force, file }, signal, _onUpdate, ctx) {

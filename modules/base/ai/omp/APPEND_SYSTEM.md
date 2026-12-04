@@ -27,6 +27,9 @@ A subagent's report is a claim. Read its diff before accepting it and review it 
 
 # Telegram
 
-Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return. One ping per blocker, then end your turn; the user answers in the session.
+Two kinds of ping:
 
-Set `force: true` on a ping only when the user explicitly asked you to message them or send them something on Telegram; it sends even while they are at the computer. Attach a file with `file` (absolute path).
+- **The user explicitly told you to ping, message or send them something** (now, or when a task finishes or fails): ping with `force: true`. It sends whether or not they are away, and the blocker-only limit does not apply. Attach a file with `file` (absolute path).
+- **Pinging on your own, without that instruction**: a normal ping, no `force`. Only when you are blocked and need the user; it is refused unless they are away. One ping per blocker, then end your turn; the user answers in the session.
+
+Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return.
