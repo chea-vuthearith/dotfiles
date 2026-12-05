@@ -45,6 +45,11 @@ hl.config({
 	},
 
 	cursor = {
+		-- Software cursors only. The hw cursor falls back to software for a frame at times
+		-- (gamma updates from DMS night mode, tearing games) and that copy is never erased:
+		-- Hyprland clears it only when the cursor leaves the monitor, and hypr-dynamic-cursors
+		-- never records it. Each blip leaves a phantom cursor; a run of them, a trail.
+		no_hardware_cursors = true,
 		hide_on_key_press = true,
 		inactive_timeout = 3,
 	},
