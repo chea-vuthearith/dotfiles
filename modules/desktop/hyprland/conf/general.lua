@@ -45,7 +45,6 @@ hl.config({
 	},
 
 	cursor = {
-		no_hardware_cursors = false,
 		hide_on_key_press = true,
 		inactive_timeout = 3,
 	},
