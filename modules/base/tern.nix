@@ -29,6 +29,8 @@ in {
     # PAM service of `tern remote serve` logins (`tern remote install` writes /etc/pam.d/tern);
     # without it PAM falls back to NixOS's `other`, which denies everything
     security.pam.services.tern = {};
+    # the user manager from boot, so tern-daemon (below) runs before any login
+    users.users.${username}.linger = true;
     # keep the tarball in every host's system closure: never garbage-collected; the server serves it
     system.extraDependencies = [pkgs.tern.src];
     nixpkgs.overlays = [
@@ -194,6 +196,22 @@ in {
         Restart = "on-failure";
         RestartSec = 2;
         # the session daemon it started keeps its panes when the service stops
+        KillMode = "process";
+      };
+    };
+
+    # the session daemon from boot, before any login or window: `tern-ship`, `tern-msg` and
+    # `tern ls` need its socket, and a woken desktop sits at the greeter. Like a daemon
+    # `tern-remote` starts, its panes see the systemd user environment of the moment it starts.
+    systemd.user.services.tern-daemon = {
+      Unit.Description = "Tern session daemon";
+      Install.WantedBy = ["default.target"];
+      Service = {
+        # --login backgrounds it unless one already runs
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${lib.getExe pkgs.tern} daemon --login";
+        # its main process exits at once: stopping or restarting the unit leaves the daemon
         KillMode = "process";
       };
     };
