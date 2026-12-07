@@ -40,7 +40,7 @@
           enable = true;
           configurationLimit = 3;
           device = "nodev";
-          default = "saved";
+          default = 0; # always boot the newest NixOS generation
           useOSProber = true;
           efiSupport = true;
           timeoutStyle = "hidden";
