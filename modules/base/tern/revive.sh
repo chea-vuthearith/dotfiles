@@ -1,34 +1,40 @@
-# tern-omp-revive: resume omp in Tern blocks whose omp crashed back to the shell prompt.
-# Types `omp --restore <newest transcript for the block's cwd>` (else `omp --continue`) into
-# each BLOCK with `tern run`. Which blocks crashed is the caller's call: crash detection is
-# still open (a crash leaves the block live at its prompt, not "exited").
-# Usage: tern-omp-revive [--dry-run] BLOCK...
+# tern-omp-revive: resume omp in Tern blocks where it crashed. A crashed omp leaves the block at
+# its shell prompt, having printed
+#   [Recovery]
+#     Main: omp --resume <session>
+# so each live block's screen is checked for that line, and `omp --restore <session>` (resume,
+# then go on with what the crashed process was doing) is typed into the same block. Each session
+# is revived once (recorded in $XDG_STATE_HOME/tern-omp-revive), as the line stays on screen.
+# Usage: tern-omp-revive [--dry-run] [BLOCK...]   (no BLOCK: every block)
 dry=
 if [[ ${1-} == --dry-run ]]; then
   dry=1
   shift
 fi
-(($#)) || {
-  echo "usage: tern-omp-revive [--dry-run] BLOCK..." >&2
-  exit 2
-}
+state="${XDG_STATE_HOME:-$HOME/.local/state}/tern-omp-revive"
+mkdir -p "$(dirname "$state")"
+touch "$state"
 
-blocks=$(tern ls --json | jq -c '[.sessions[].tabs[].blocks[]]')
-for id in "$@"; do
-  cwd=$(jq -r --arg id "$id" '.[] | select((.id | tostring) == $id) | .cwd' <<<"$blocks")
-  if [[ -z $cwd ]]; then
-    echo "no block $id" >&2
+if (($#)); then
+  ids=("$@")
+else
+  mapfile -t ids < <(tern ls --json | jq -r '.sessions[].tabs[].blocks[] | select(.live and .exited == null) | .id')
+fi
+
+for id in "${ids[@]}"; do
+  # only a block whose shell is back in the foreground: omp running again (resumed by hand, say)
+  # can still show an old recovery line, and typing into it would send a prompt
+  proc=$(tern process "$id" --json 2>/dev/null) || continue
+  jq -e '.foreground == null or .foreground.pid == .child.pid' <<<"$proc" >/dev/null || continue
+  # the last recovery line on screen
+  screen=$(tern capture "$id" 2>/dev/null) || continue
+  session=$(grep -oE 'Main: omp --resume [^[:space:]]+' <<<"$screen" | tail -n 1 | awk '{print $4}' || true)
+  [[ -n $session ]] || continue
+  grep -qxF "$id $session" "$state" && continue
+  if [[ -n $dry ]]; then
+    echo "would run in block $id: omp --restore $session"
     continue
   fi
-  rel=${cwd#"$HOME"}
-  dir="$HOME/.omp/agent/sessions/${rel//\//-}"
-  # newest transcript (names start with an ISO timestamp)
-  newest=$(find "$dir" -maxdepth 1 -name '*.jsonl' 2>/dev/null | sort | tail -n 1 || true)
-  if [[ -n $newest ]]; then cmd=(omp --restore "$newest"); else cmd=(omp --continue); fi
-  if [[ -n $dry ]]; then
-    echo "would run in block $id ($cwd): ${cmd[*]}"
-  else
-    # the block's shell is already in $cwd; run types the command line there
-    tern run "$id" "$(printf '%q ' "${cmd[@]}")"
-  fi
+  echo "$id $session" >>"$state"
+  tern run "$id" "omp --restore $(printf '%q' "$session")"
 done
