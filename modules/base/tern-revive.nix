@@ -23,8 +23,8 @@
       Install.WantedBy = ["timers.target"];
       Timer = {
         OnBootSec = "1min";
-        OnUnitActiveSec = "15s";
-        AccuracySec = "5s";
+        OnUnitActiveSec = "5min";
+        AccuracySec = "30s";
       };
     };
   };
