@@ -1,18 +1,21 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # Commitment tracker: reads Gmail + Google Chat, asks the local Ollama (ollama.nix)
-  # what kuro owes people and what people owe him, adds Calendar reminders linking the
-  # source message and posts a digest to a Chat space (./commitments.py). Mail never
-  # leaves the server.
+  # What waits on kuro (./commitments.py): Gmail + Google Chat (daily, local Ollama digests them
+  # into Calendar/Tasks reminders), Gemini meeting notes and GitHub notifications (every 10 min)
+  # go into a triage queue; a Telegram bot posts each with Do / Skip / Snooze, and Do hands it to
+  # the repo's orchestrator agent in Tern (tab orch-<repo>, spawned with omp if missing).
+  # `commitments run` (also over ssh) starts a scan now. Mail never leaves the server.
   #
-  # Google side: project chea-commitments (Gmail, Chat, Calendar, Tasks, People APIs on),
-  # Internal OAuth consent screen, Desktop OAuth client commitments-cli, and the Chat
-  # API "Configuration" page filled in (required even for user-auth calls).
+  # Google side: project chea-commitments (Gmail, Chat, Calendar, Tasks, People, Drive APIs on),
+  # Internal OAuth consent screen, Desktop OAuth client commitments-cli, and the Chat API
+  # "Configuration" page filled in (required even for user-auth calls).
   #
   # sops secret commitments-google (owned by kuro): authorized-user JSON (client_id,
-  # client_secret, refresh_token) merged with {calendarId, taskListId} of the
-  # "Commitments" secondary calendar and task list the items are filed into.
+  # client_secret, refresh_token; scopes include drive.readonly for the meeting notes) merged
+  # with {calendarId, taskListId} of the "Commitments" calendar and task list.
+  # GitHub uses the server's `gh` login (kuro is a groundup-ai collaborator without admin, so
+  # notifications are polled; webhooks need repo admin).
   flake.modules.nixos.host-server = {
     sops.secrets.commitments-google.owner = username;
   };
@@ -24,35 +27,63 @@ in {
   }: let
     secrets = osConfig.sops.secrets;
     commitments = pkgs.writers.writePython3Bin "commitments" {
-      flakeIgnore = ["E501" "W503"];
+      flakeIgnore = ["E501" "W503" "E203"];
     } (builtins.readFile ./commitments.py);
-  in {
-    home.packages = [commitments];
-
-    systemd.user.services.commitments = {
+    env = [
+      "CREDENTIALS=${secrets.commitments-google.path}"
+      "MODEL=qwen2.5:3b"
+      "GH=${pkgs.gh}/bin/gh"
+      "TELEGRAM_TOKEN_FILE=${secrets.telegram-bot-token.path}"
+      "TELEGRAM_CHAT_ID=1176935257" # as in base/ai/telegram.nix
+      # dispatch runs tern, tern-msg (socat, jq) and omp from the user profile
+      "PATH=/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
+    ];
+    # One StateDirectory for all three: queue.json is shared (flock'd).
+    service = description: mode: extra: {
       Unit = {
-        Description = "File owed replies from Gmail and Google Chat as Calendar events and Tasks";
+        Description = description;
         # Skip until the host can decrypt the Google credentials.
         ConditionPathExists = secrets.commitments-google.path;
       };
-      Service = {
-        Type = "oneshot";
-        ExecStart = "${commitments}/bin/commitments";
-        StateDirectory = "commitments";
-        Environment = [
-          "CREDENTIALS=${secrets.commitments-google.path}"
-          "MODEL=qwen2.5:3b"
-        ];
-      };
+      Service =
+        {
+          ExecStart = "${commitments}/bin/commitments ${mode}";
+          StateDirectory = "commitments";
+          Environment = env;
+        }
+        // extra;
+    };
+  in {
+    home.packages = [commitments];
+
+    systemd.user.services = {
+      commitments = service "Digest Gmail and Google Chat into reminders and the triage queue" "scan" {Type = "oneshot";};
+      commitments-watch = service "Queue new Gemini meeting notes and GitHub notifications" "watch" {Type = "oneshot";};
+      commitments-bot =
+        service "Telegram triage of the commitments queue" "bot" {
+          Restart = "always";
+          RestartSec = "30s";
+        }
+        // {Install.WantedBy = ["default.target"];};
     };
 
-    systemd.user.timers.commitments = {
-      Unit.Description = "Check for owed replies every two hours during the day";
-      Timer = {
-        OnCalendar = "*-*-* 08..20/2:00:00";
-        Persistent = true;
+    systemd.user.timers = {
+      commitments = {
+        Unit.Description = "Scan Gmail and Google Chat daily at midnight";
+        Timer = {
+          OnCalendar = "*-*-* 00:00:00";
+          Persistent = true;
+        };
+        Install.WantedBy = ["timers.target"];
       };
-      Install.WantedBy = ["timers.target"];
+      commitments-watch = {
+        Unit.Description = "Check for new meeting notes and GitHub notifications every 10 minutes";
+        Timer = {
+          OnCalendar = "*:0/10";
+          Persistent = true;
+        };
+        Install.WantedBy = ["timers.target"];
+      };
     };
   };
 }
