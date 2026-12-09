@@ -1,7 +1,8 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # One bot (@cheaserverbot) shared by every host: it only sends, so no getUpdates conflict.
+  # One bot (@cheaserverbot) shared by every host. omp only sends; the server's commitments-bot
+  # (hosts/server/commitments.nix) is the sole getUpdates consumer.
   flake.modules.nixos.base = {
     sops.secrets.telegram-bot-token.owner = username;
   };
