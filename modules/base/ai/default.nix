@@ -26,6 +26,7 @@ in {
         writing = ./skills/writing;
         pr-description = ./skills/pr-description;
         pr-review = ./skills/pr-review;
+        no-workarounds = ./skills/no-workarounds;
       }
       // lib.genAttrs [
         "systematic-debugging"
