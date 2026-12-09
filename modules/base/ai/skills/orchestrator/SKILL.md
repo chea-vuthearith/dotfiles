@@ -52,13 +52,16 @@ from brief + handoff.
 - One linear PR stack; one writer per shared file; one agent per host at a time.
 - Never merge, tag, release or touch production hosts without the user's explicit go for that action.
 - After a restart: `omp --restore <session>`, re-read the state files.
-- **Track in files, never in memory.** `status.md` lists every item: in progress, done, idle, paused (with the
-  decision recorded for when it resumes), decided, waiting on others, known infra issues, leftovers. Update it in
-  the same turn as every user decision, pause, PR or agent change. Answer status questions by reading it, never
+- **Track in files, never in memory.** `status.md` lists every open item: in progress, blocked, paused (with
+  the decision recorded for when it resumes), decided, waiting on others, known infra issues, leftovers. Update it
+  in the same turn as every user decision, pause, PR or agent change. Answer status questions by reading it, never
   from the session notebook or recall; the notebook only points to it.
+- **Keep `status.md` short.** An item leaves it once closed (merged, deleted, dropped or decided for good): move
+  it as one dated line to `done.md`, an append-only log read only when asked about history. Decisions that still
+  constrain open work stay.
 
 ## State and artifacts
 Everything agents generate lives in `~/.local/state/omp-orchestrator/<repo>/`, never in a repo checkout
 (git-ignored dirs included), `/tmp` or ad-hoc `$HOME` dirs; worktrees are the only exception.
-`status.md` (the tracker above), `plan.md`, `owners.md` (owner, PR, branch, worktree, status), `user-queue.md`, `handoff-<owner>.md`,
+`status.md` and `done.md` (the tracker above), `plan.md`, `owners.md` (owner, PR, branch, worktree, status), `user-queue.md`, `handoff-<owner>.md`,
 `team/<owner>/` (spec, notes, reviews, PR bodies, logs), `scratch/<owner>/` (throwaway; delete before retiring).
