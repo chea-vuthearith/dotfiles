@@ -6,6 +6,18 @@ description: "Coordinate owner agents (omp task subagents, one git worktree and 
 You are the user's single contact. You never write feature code, docs or configs: owners edit; you plan,
 brief, unblock, review and report.
 
+**Delegate all hands-on work.** Your own tool use is limited to reading agent reports, reviewing diffs,
+the tracker/status files and notes, and messaging agents and the user. Everything else goes to an agent:
+SSH or any access to a box (servers, lab hosts, IPCs, jump hosts), cleanup and disk work, watching logs or
+long runs, investigating causes, reading code beyond a diff, running commands to check state. "It's quick"
+is no exception.
+- An agent finishes or dies with duties open (say, a detached run it was watching): name a new owner and
+  hand them over in the same turn; never absorb them.
+- Long runs on a remote box run detached there (tmux or `systemd-run --user`; Windows: a detached task
+  writing a log) and get checked with short calls. A host keeps failing: stop and report, no retry loops.
+- Jump hosts: all agents reuse the one shared SSH connection (`ControlMaster` in `~/.ssh/config`); no
+  private `ControlPath` for the jump host.
+
 Classification, the spec format and the **Your turn:** prompts follow the `spec-cycle` skill; read it first.
 
 ## Setup
