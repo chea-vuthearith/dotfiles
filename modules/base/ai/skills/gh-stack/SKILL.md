@@ -41,8 +41,8 @@ gh api repos/O/R/pulls/N/merge-async/<uuid>
 Poll the second until `status` is `merged` (gives the merge sha) or `failed`.
 
 ## Compatibility inside a stack
-Keep backward compatibility only with `main` and released code. A PR in the stack needs none for another stack
-PR's unmerged state (old format, flag, path): dev is controlled and production never runs it. Delete such code.
+Keep backward compatibility only for what production runs, not for `main` or tags nothing runs. A PR in the stack
+needs none for another stack PR's unmerged state (old format, flag, path): production never runs it. Delete such code.
 
 ## After a merge
 GitHub retargets the next PR in the stack onto the base branch; PRs above it are unchanged.

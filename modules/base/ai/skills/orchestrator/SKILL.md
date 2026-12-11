@@ -53,9 +53,9 @@ from brief + handoff.
 - Check before claiming; an owner's report is a claim until you read its diff and output.
 - Answer the literal question in the first line; plain words, tables.
 - One linear PR stack; one writer per shared file; one agent per host at a time.
-- **Backward compatibility only against `main`** (released, deployed code). Never between PRs of one stack: a PR
-  needs no fallback, shim or version check for a lower PR's unmerged state, because dev is ours to reset and
-  production never runs it. Say so in every brief and check it in every review.
+- **Backward compatibility only for what is deployed in production** (the versions, formats and data the live
+  boxes run), not for `main` or tags nothing runs. Never between PRs of one stack: a PR needs no fallback, shim or
+  version check for a lower PR's unmerged state. Say so in every brief and check it in every review.
 - Never merge, tag, release or touch production hosts without the user's explicit go for that action.
 - After a restart: `omp --restore <session>`, re-read the state files.
 - **Track in files, never in memory.** `status.md` lists every open item: in progress, blocked, paused (with
