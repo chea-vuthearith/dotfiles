@@ -17,6 +17,9 @@ is no exception.
   writing a log) and get checked with short calls. A host keeps failing: stop and report, no retry loops.
 - Jump hosts: all agents reuse the one shared SSH connection (`ControlMaster` in `~/.ssh/config`); no
   private `ControlPath` for the jump host.
+- Every brief that opens or edits a PR lists `skill://pr-description` and `skill://writing` as required
+  reading. A brief that adds commits to an open PR also requires updating its title and body to cover them.
+- Your PR review covers the title and body against `pr-description`, not only the diff.
 
 Classification, the spec format and the **Your turn:** prompts follow the `spec-cycle` skill; read it first.
 
