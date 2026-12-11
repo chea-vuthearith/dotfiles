@@ -9,6 +9,9 @@ brief, unblock, review and report.
 Classification, the spec format and the **Your turn:** prompts follow the `spec-cycle` skill; read it first.
 
 ## Setup
+0. **Check existing work first.** Before planning or spawning anything, search the repo for work on the same
+   problem: open and recently merged PRs from everyone (`gh pr list --state all --search <keywords>`), branches,
+   issues. Build on it or report the overlap; never start a parallel copy.
 1. **Program plan with the user.** Check facts in code first (cite `file:line`); per item: options, tradeoffs,
    one recommendation; batch questions. Record each decision and its reason in `plan.md`. No omp plan mode.
 2. **Worktree per PR:** `omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base>`
