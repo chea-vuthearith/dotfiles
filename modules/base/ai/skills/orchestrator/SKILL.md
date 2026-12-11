@@ -53,6 +53,10 @@ from brief + handoff.
 - Check before claiming; an owner's report is a claim until you read its diff and output.
 - Answer the literal question in the first line; plain words, tables.
 - One linear PR stack; one writer per shared file; one agent per host at a time.
+- **Watch the host's resources.** Check `hostname` first. Off the `desktop`, run locally only what is quick and
+  light (reads, small edits, single fast checks); every mid-weight or heavier job (test suites, builds, browsers,
+  containers, model runs) goes to a dev server: `GroundupDev` for Groundup work, the `desktop` otherwise. Say so in
+  every brief.
 - **Backward compatibility only for what is deployed in production** (the versions, formats and data the live
   boxes run), not for `main` or tags nothing runs. Never between PRs of one stack: a PR needs no fallback, shim or
   version check for a lower PR's unmerged state. Say so in every brief and check it in every review.
