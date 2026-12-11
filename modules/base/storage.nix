@@ -39,8 +39,9 @@
       enableNotifications = true;
       # Never kill the server's always-on services (frigate.nix, hindsight.nix): Frigate's
       # processes, its go2rtc/ffmpeg camera feed and hindsight-api; nor omp agents (comm `omp`,
-      # `omp daemon …`), whose sessions a kill cuts mid-turn. Matched against comm.
-      extraArgs = ["--avoid" "^(frigate\\..*|go2rtc|ffmpeg|hindsight-api|omp( .*)?)$"];
+      # `omp daemon …`), whose sessions a kill cuts mid-turn, nor Tern (comm `.tern-wrapped`), whose
+      # daemon holds every pane. Matched against comm.
+      extraArgs = ["--avoid" "^(frigate\\..*|go2rtc|ffmpeg|hindsight-api|omp( .*)?|\\.?tern(-wrapped)?)$"];
     };
     systemd.oomd.enable = false;
   };
