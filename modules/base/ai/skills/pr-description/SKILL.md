@@ -8,6 +8,17 @@ description: "How to write or rewrite a PR description, and how to add before/af
 A PR body says what changed, why, and shows proof when the change is visible. Keep it simple.
 Follow the `writing` skill for prose.
 
+## Reader
+
+Write for a reviewer outside the team that planned the work: another developer, QA, a later
+maintainer. They have the repo and the PR, nothing else.
+
+- No internal planning labels: audit item numbers (item 1b, H4, M-o), spec AC ids (AC1.2),
+  open-question ids (Q1), agent or owner names, tracker or spec file paths.
+- Say the problem and the decision in plain words instead ("VAs with no allowed companies saw
+  every company's locations", "owner analytics now refuses VAs").
+- Cite only what the reader can open: files, tests, other PRs and issues.
+
 ## Sections, in this order
 
 1. `## What`: 1–3 sentences on what the PR changes.
@@ -41,6 +52,7 @@ them to the repo or put them in a gist.
 - gist link lines and skipped-shot notes
 - stack-order prose: GitHub shows the base
 - agent wording
+- internal planning labels (see Reader)
 
 ## Tone
 
