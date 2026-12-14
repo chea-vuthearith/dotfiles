@@ -41,6 +41,7 @@
       jq
       xh
       magic-wormhole
+      google-cloud-sdk
     ];
   };
 }
