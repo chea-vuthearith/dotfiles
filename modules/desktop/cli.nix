@@ -27,7 +27,6 @@
     };
     home.packages = with pkgs; [
       terraform
-      google-cloud-sdk
       swappy
       playerctl
       wf-recorder
