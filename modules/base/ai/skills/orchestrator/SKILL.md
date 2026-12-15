@@ -29,7 +29,7 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
    issues. Build on it or report the overlap; never start a parallel copy.
 1. **Program plan with the user.** Check facts in code first (cite `file:line`); per item: options, tradeoffs,
    one recommendation; batch questions. Record each decision and its reason in `plan.md`. No omp plan mode.
-2. **Worktree per PR:** `omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base>`
+2. **Worktree per PR:** `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for "<PR or item>"`
    (`<base>` = top of the linear PR stack). No Tern tab; the user opens the path to look.
 3. **Spawn** one owner per PR as an omp `task` subagent (isolation off: the worktree is the isolation), with
    a brief from the template below. The owner follows `owner-protocol.md` in this skill.
@@ -53,13 +53,13 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
 
 Retire an owner when its PR merges, parks or idles: it writes `handoff-<owner>.md`; once the branch is
-pushed, `git -C <repo> worktree remove <path>` (`--force` only if the user agreed to drop changes). Revive
-from brief + handoff.
+pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revive from brief + handoff.
 
 ## Brief template
 ```
 # Goal / Mode: SPEC-ONLY | CODE
 # Worktree: ~/worktrees/<repo>/<slug>; team dir: <state>/team/<owner>/
+# Worktrees: only via `wt add/rm` (never `git worktree add`); `wt rm` extras before finishing
 # Base / branch / draft PR (never merge)
 # Protocol: skill://orchestrator/owner-protocol.md
 # Decisions already made; start from: files / symbols; out of scope
@@ -85,6 +85,11 @@ from brief + handoff.
 - **Keep `status.md` short.** An item leaves it once closed (merged, deleted, dropped or decided for good): move
   it as one dated line to `done.md`, an append-only log read only when asked about history. Decisions that still
   constrain open work stay.
+- **Worktrees only through `wt`.** `wt add` / `wt rm` / `wt adopt`, never `git worktree add` or `omp worktree`
+  directly, on any host; `wt` keeps the one registry of every worktree. Every brief repeats this rule. Run
+  `wt ls --all-hosts` before reporting status or cleaning up: `LEAK` (unregistered) and `STALE` (registered but
+  missing) rows need a fix in the same turn; find a leak's purpose from team notes and agent history before
+  asking the user.
 
 ## State and artifacts
 Everything agents generate lives in `~/.local/state/omp-orchestrator/<repo>/`, never in a repo checkout

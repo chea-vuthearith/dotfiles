@@ -32,4 +32,5 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
 - Never run anything on the laptop and never open windows there. The session lives on the desktop; do not power it off.
 - No privileged tests: no sudo/root, no `docker --privileged`, nothing that mounts or changes network or system config. If a test needs privilege, leave it out and say so.
 - Generated files follow the "State and artifacts" rule in this skill's `SKILL.md`: notes, the spec and logs in your team dir (`~/.local/state/omp-orchestrator/<repo>/team/<owner>/`), scratch in `~/.local/state/omp-orchestrator/<repo>/scratch/<owner>/`. Delete scratch before you finish.
+- Worktrees only through `wt` (`wt add ... --for "<purpose>"`, `wt rm`), never `git worktree add` or `omp worktree`, on any host. A host without `wt` gets it with `wt install-remote <host>`. Remove each extra worktree (tests, proofs, comparisons) with `wt rm` before you finish unless your brief says to keep it; name every one you leave behind in your DONE report.
 - dotfiles: new files must be `git add`ed before nix sees them. Format with `alejandra -q modules`.
