@@ -43,11 +43,11 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
    (DONE / BLOCKED / QUESTION). You wake only on those and on task results: no timers, polling or watchers.
 3. **Implement.** Tasks in order, one commit per task where sensible. Unblock from the plan and spec; route
    between owners; only a real gap (decision, credentials, approval, broken environment) reaches the user, batched.
-4. **Verify.** Owner records evidence per AC in spec.md, plus baseline checks, opens the draft PR (body: goal
-   and each AC with evidence) and reports DONE.
-5. **Review.** On the draft PR: read the diff and the PR title/body yourself; a `reviewer` subagent checks the
-   diff against the spec's ACs, not taste (strict for destructive code). Wrong: fix the brief and send it back;
-   never fix the code.
+4. **Verify.** Owner records evidence per AC in spec.md, plus baseline checks, opens the draft PR (body per
+   `pr-description`; evidence stays in spec.md) and reports DONE.
+5. **Review.** On the draft PR: read the diff, and read the title/body (`gh pr view`) against `pr-description`'s
+   Reader and Banned lists; a `reviewer` subagent checks the diff against the spec's ACs, not taste (strict
+   for destructive code). Wrong: fix the brief and send it back; never fix the code.
 6. **Ship.** Review passed: report to the user as one milestone table (done, evidence), then what waits on them.
 7. **Deploy and accept.** The user merges, runs `nsw` and checks the "needs user" ACs.
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
