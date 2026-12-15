@@ -29,9 +29,8 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
    issues. Build on it or report the overlap; never start a parallel copy.
 1. **Program plan with the user.** Check facts in code first (cite `file:line`); per item: options, tradeoffs,
    one recommendation; batch questions. Record each decision and its reason in `plan.md`. No omp plan mode.
-2. **Worktree per PR:** `omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base>`
-   (`<base>` = top of the linear PR stack). No Tern tab; the user opens the path to look. Register it in
-   `worktrees.md` (see the rule below) in the same turn.
+2. **Worktree per PR:** `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for "<PR or item>"`
+   (`<base>` = top of the linear PR stack). No Tern tab; the user opens the path to look.
 3. **Spawn** one owner per PR as an omp `task` subagent (isolation off: the worktree is the isolation), with
    a brief from the template below. The owner follows `owner-protocol.md` in this skill.
 
@@ -54,13 +53,13 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
 
 Retire an owner when its PR merges, parks or idles: it writes `handoff-<owner>.md`; once the branch is
-pushed, `git -C <repo> worktree remove <path>` (`--force` only if the user agreed to drop changes) and drop its
-row from `worktrees.md`. Revive from brief + handoff.
+pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revive from brief + handoff.
 
 ## Brief template
 ```
 # Goal / Mode: SPEC-ONLY | CODE
 # Worktree: ~/worktrees/<repo>/<slug>; team dir: <state>/team/<owner>/
+# Worktrees: only via `wt add/rm` (never `git worktree add`); `wt rm` extras before finishing
 # Base / branch / draft PR (never merge)
 # Protocol: skill://orchestrator/owner-protocol.md
 # Decisions already made; start from: files / symbols; out of scope
@@ -86,16 +85,14 @@ row from `worktrees.md`. Revive from brief + handoff.
 - **Keep `status.md` short.** An item leaves it once closed (merged, deleted, dropped or decided for good): move
   it as one dated line to `done.md`, an append-only log read only when asked about history. Decisions that still
   constrain open work stay.
-- **Register every worktree.** `worktrees.md` has one row per live worktree on any host, including those
-  subagents create for tests or proofs on dev servers: host, path, branch, base, purpose (the `status.md` item
-  or PR it serves), creating agent, created date, state (active / parked / done). Every brief that lets an agent
-  create a worktree tells it to report the path so you add the row, and to remove it when finished unless told
-  to keep it. When an item closes, remove its worktrees in the same turn (uncommitted changes: save
-  `git diff HEAD` to `team/<owner>/` first). A worktree found on a host without a row is a leak: find its
-  purpose from the team notes and agent history before asking the user.
+- **Worktrees only through `wt`.** `wt add` / `wt rm` / `wt adopt`, never `git worktree add` or `omp worktree`
+  directly, on any host; `wt` keeps the one registry of every worktree. Every brief repeats this rule. Run
+  `wt ls --all-hosts` before reporting status or cleaning up: `LEAK` (unregistered) and `STALE` (registered but
+  missing) rows need a fix in the same turn; find a leak's purpose from team notes and agent history before
+  asking the user.
 
 ## State and artifacts
 Everything agents generate lives in `~/.local/state/omp-orchestrator/<repo>/`, never in a repo checkout
 (git-ignored dirs included), `/tmp` or ad-hoc `$HOME` dirs; worktrees are the only exception.
-`status.md` and `done.md` (the tracker above), `plan.md`, `owners.md` (owner, PR, branch, worktree, status), `worktrees.md` (the registry above), `user-queue.md`, `handoff-<owner>.md`,
+`status.md` and `done.md` (the tracker above), `plan.md`, `owners.md` (owner, PR, branch, worktree, status), `user-queue.md`, `handoff-<owner>.md`,
 `team/<owner>/` (spec, notes, reviews, PR bodies, logs), `scratch/<owner>/` (throwaway; delete before retiring).
