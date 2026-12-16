@@ -244,6 +244,9 @@ in {
       auto_update = false;
       # no prompt before pasting control codes or multi-line text into a shell
       paste.confirm = false;
+      # web links open in the system's default browser, not a browser block;
+      # alt+click still opens one in Tern (Settings › General › Links › Open web links in)
+      link_target = "browser";
       keybinds =
         {
           # Ghostty's (desktop/ghostty): keys it leaves to the programs in it
