@@ -1,11 +1,12 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # One bot (@cheaserverbot) shared by every host: it only sends, so no getUpdates conflict.
+  # One bot (@cheaserverbot) shared by every host. `telegram read` calls getUpdates, and the update queue is
+  # per bot: whichever host reads first gets (and downloads) the messages; the others never see them.
   flake.modules.nixos.base = {
     sops.secrets.telegram-bot-token.owner = username;
   };
-  # omp `telegram` tool: urgent blocking pings, only while kuro is away (see the .ts header).
+  # omp `telegram` tool: urgent blocking pings while kuro is away, and reading what he sends the bot (see the .ts header).
   flake.modules.homeManager.base = {
     pkgs,
     lib,

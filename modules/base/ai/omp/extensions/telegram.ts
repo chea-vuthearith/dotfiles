@@ -9,6 +9,11 @@
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
+//
+// `telegram read` fetches what kuro sent the bot (text, photos, documents) via getUpdates, downloads the
+// files into INBOX_DIR/<date>/ on this machine and then acknowledges the updates. The bot is shared by
+// every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
+// all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -20,6 +25,8 @@ const CHECK_LID = "@checkLid@" === "true";
 const LID_DIR = "/proc/acpi/button/lid";
 const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "omp/away");
 const ASK_PING_MINUTES = 5;
+const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -44,13 +51,96 @@ function awayReason(): string | undefined {
   }
 }
 
+function readToken(): string {
+  try {
+    return readFileSync(TOKEN_FILE, "utf8").trim();
+  } catch {
+    throw new Error(`token missing at ${TOKEN_FILE}`);
+  }
+}
+
+async function botCall<T>(token: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+    signal: signal ?? AbortSignal.timeout(30_000),
+  });
+  const body = (await res.json()) as { ok: boolean; result: T; description?: string };
+  if (!body.ok) throw new Error(`Telegram ${method} ${res.status}: ${body.description ?? "failed"}`);
+  return body.result;
+}
+
+interface TgFile {
+  file_id: string;
+  file_unique_id: string;
+  file_size?: number;
+  file_name?: string;
+}
+interface TgMessage {
+  message_id: number;
+  date: number;
+  chat: { id: number };
+  text?: string;
+  caption?: string;
+  photo?: TgFile[];
+  document?: TgFile;
+}
+interface TgUpdate {
+  update_id: number;
+  message?: TgMessage;
+}
+
+// Downloads every file first and acknowledges only after all succeeded, so a failure loses nothing.
+async function readTelegram(signal?: AbortSignal): Promise<string> {
+  const token = readToken();
+  const updates = await botCall<TgUpdate[]>(token, "getUpdates", { timeout: 0, allowed_updates: ["message"] }, signal);
+  if (updates.length === 0) return "No new Telegram messages.";
+  const lines: string[] = [];
+  for (const { message: msg } of updates) {
+    if (!msg || String(msg.chat.id) !== CHAT_ID) continue; // other chats: dropped, acknowledged below
+    const when = new Date(msg.date * 1000);
+    const dir = path.join(INBOX_DIR, when.toISOString().slice(0, 10));
+    const files: { file: TgFile; name: string }[] = [];
+    if (msg.photo?.length) {
+      const largest = msg.photo.reduce((a, b) => ((b.file_size ?? 0) > (a.file_size ?? 0) ? b : a));
+      files.push({ file: largest, name: `photo-${msg.message_id}-${largest.file_unique_id}.jpg` });
+    }
+    if (msg.document) {
+      const base = path.basename(msg.document.file_name ?? msg.document.file_unique_id);
+      files.push({ file: msg.document, name: `${msg.message_id}-${base}` });
+    }
+    const out = [`- ${when.toISOString()}: ${msg.text ?? msg.caption ?? "(no text)"}`];
+    for (const { file, name } of files) {
+      if ((file.file_size ?? 0) > MAX_DOWNLOAD_BYTES) {
+        out.push(`  skipped ${name}: ${file.file_size} bytes, over the Bot API's 20 MB download limit`);
+        continue;
+      }
+      const info = await botCall<{ file_path?: string }>(token, "getFile", { file_id: file.file_id }, signal);
+      if (!info.file_path) throw new Error(`getFile returned no path for ${name}`);
+      const res = await fetch(`https://api.telegram.org/file/bot${token}/${info.file_path}`, {
+        signal: signal ?? AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`downloading ${name} failed: ${res.status}`);
+      mkdirSync(dir, { recursive: true });
+      const dest = path.join(dir, name);
+      writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+      out.push(`  file: ${dest}`);
+    }
+    lines.push(...out);
+  }
+  const offset = updates[updates.length - 1].update_id + 1;
+  await botCall(token, "getUpdates", { offset, limit: 1, timeout: 0 }, signal);
+  return lines.length ? lines.join("\n") : "No new Telegram messages from the user.";
+}
+
 // With `file`, sends it as a document (caption = text, cut to Telegram's 1024-char caption limit).
 async function sendTelegram(text: string, signal?: AbortSignal, file?: string): Promise<string | undefined> {
   let token: string;
   try {
-    token = readFileSync(TOKEN_FILE, "utf8").trim();
-  } catch {
-    return `token missing at ${TOKEN_FILE}`;
+    token = readToken();
+  } catch (e) {
+    return String((e as Error).message);
   }
   let init: RequestInit;
   if (file) {
@@ -135,9 +225,12 @@ export default function (pi: ExtensionAPI) {
       "`file`: absolute path of a file to send with the ping (message becomes its caption, max 1024 chars). " +
       "`away`: call when the user says they are leaving you unattended. " +
       "`back`: call when the user says they are back. " +
-      "`status`: check whether the user is away.",
+      "`status`: check whether the user is away. " +
+      "`read`: fetch messages the user sent the bot (text, photos, documents); files are downloaded and their absolute paths returned. " +
+      "Use it when the user says they sent you something on Telegram. Always allowed. Each message is returned once, " +
+      "on whichever machine reads first.",
     parameters: z.object({
-      action: z.enum(["ping", "away", "back", "status"]),
+      action: z.enum(["ping", "away", "back", "status", "read"]),
       message: z
         .string()
         .optional()
@@ -159,6 +252,8 @@ export default function (pi: ExtensionAPI) {
           return result("Away flag cleared; no Telegram pings.");
         case "status":
           return result(awayReason() ?? "User is at the computer; Telegram pings are refused.");
+        case "read":
+          return result(await readTelegram(signal));
         case "ping": {
           const reason = awayReason() ?? (force ? "forced: user asked for it" : undefined);
           if (!reason) return result("Not sent: the user is at the computer. Ask in this session instead.");

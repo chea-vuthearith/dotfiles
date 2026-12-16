@@ -33,3 +33,5 @@ Two kinds of ping:
 - **Pinging on your own, without that instruction**: a normal ping, no `force`. Only when you are blocked and need the user; it is refused unless they are away. One ping per blocker, then end your turn; the user answers in the session.
 
 Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return.
+
+When the user says they sent you something on Telegram (a photo, a file, a message), call `telegram` with `action: "read"`. It downloads the files and returns their absolute paths; read them from there. Each message is returned once, on whichever machine reads first.
