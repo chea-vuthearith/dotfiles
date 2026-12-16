@@ -107,11 +107,15 @@ del_row() {
   send "$(jq -cn --arg host "$HOST" --arg path "$1" '{op: "del", host: $host, path: $path}')" || true
 }
 
-# main checkout of the repo that <dir> belongs to
+# main checkout of the repo that <dir> belongs to; for a bare repo, the bare git dir itself
 main_repo() {
   local common
   common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)
-  dirname "$common"
+  if [[ $(git --git-dir="$common" rev-parse --is-bare-repository) == true ]]; then
+    echo "$common"
+  else
+    dirname "$common"
+  fi
 }
 
 path_status() {
@@ -221,7 +225,8 @@ cmd_rm() {
 registry() { on "$REG_HOST" _dump; }
 
 # _scan <json {paths, repos}>: on the scanned host, print JSONL facts:
-# status of each registered path, every linked worktree of each repo, and queued outbox ops.
+# status of each registered path, every linked worktree of each repo (or an error for a repo
+# git cannot list), and queued outbox ops.
 remote_scan() {
   local req=$1 p r
   while IFS= read -r p; do
@@ -229,11 +234,16 @@ remote_scan() {
   done < <(jq -r '.paths[]' <<<"$req")
   while IFS= read -r r; do
     [[ -d $r ]] || continue
-    git -C "$r" worktree list --porcelain 2>/dev/null | awk -v repo="$r" '
+    local list
+    if ! list=$(git -C "$r" worktree list --porcelain 2>/dev/null); then
+      jq -cn --arg repo "$r" '{type: "error", repo: $repo}'
+      continue
+    fi
+    awk -v repo="$r" '
       /^worktree / { path = substr($0, 10); branch = ""; n++ }
       /^branch / { branch = substr($0, 8); sub("^refs/heads/", "", branch) }
       /^$/ { if (n > 1) print path "\t" branch }
-      END { if (n > 1 && path != "") print path "\t" branch }' | sort -u |
+      END { if (n > 1 && path != "") print path "\t" branch }' <<<"$list" | sort -u |
       while IFS=$'\t' read -r p b; do
         jq -cn --arg repo "$r" --arg path "$p" --arg branch "$b" '{type: "wt", repo: $repo, path: $path, branch: $branch}'
       done
@@ -297,7 +307,9 @@ cmd_ls() {
     | ($r | map("\(.host)\t\(.path)")) as $known
     | ($f | map(select(.type == "wt" and ("\(.host)\t\(.path)" as $k | any($known[]; . == $k) | not)))
         | map({host, path, repo, branch, status: "LEAK"})) as $leaks
-    | $rows + $leaks + ($down | map({host: ., status: "UNREACHABLE"}))')
+    | $rows + $leaks
+    + ($f | map(select(.type == "error")) | map({host, repo, path: "(repo \(.repo))", status: "REPO-ERROR"}))
+    + ($down | map({host: ., status: "UNREACHABLE"}))')
   if ((json)); then
     jq . <<<"$report"
   else
