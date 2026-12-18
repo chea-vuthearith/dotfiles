@@ -41,11 +41,18 @@ in {
       runtimeInputs = [config.programs.omp.package pkgs.curl pkgs.coreutils];
       text = builtins.readFile ./warm-claude.sh;
     };
+    # Backs the pr_publish tool (./omp/tools/pr-publish.ts): checks, uploads and publishes a PR body.
+    prPublish = pkgs.writeShellApplication {
+      name = "pr-publish";
+      runtimeInputs = [pkgs.gh pkgs.jq pkgs.vale pkgs.gnugrep pkgs.gawk pkgs.diffutils pkgs.coreutils];
+      runtimeEnv.PR_PUBLISH_PATTERNS = ./skills/pr-description/banned.tsv;
+      text = builtins.readFile ./omp/tools/pr-publish.sh;
+    };
   in {
     imports = [inputs.omp.homeManagerModules.default];
 
     # trafilatura: HTML-to-text CLI that omp can use (previously a `uv tool` install).
-    home.packages = [pkgs.python3Packages.trafilatura warmClaude pkgs.vale];
+    home.packages = [pkgs.python3Packages.trafilatura warmClaude pkgs.vale prPublish];
     # global vale config for the writing skill; styles live in ./vale
     xdg.configFile."vale/.vale.ini".text = ''
       StylesPath = ${./vale}
@@ -154,6 +161,7 @@ in {
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
+          "tools/pr-publish.ts".source = ./omp/tools/pr-publish.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
