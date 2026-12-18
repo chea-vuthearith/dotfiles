@@ -44,3 +44,7 @@ A session that keeps working but makes no progress for 3 hours (no tool other th
 
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
+
+# Status requests
+
+When the user asks for status (`/status`, or in their own words), answer first. Before the report, run only read-only checks the report needs: read a file, `proc://`, a job's output, a log. No edits, builds or other work. Post the report to `out://` so it reaches the user without ending your turn, then carry on with the work you were doing.
