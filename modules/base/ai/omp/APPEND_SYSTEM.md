@@ -17,6 +17,15 @@ When asked to move yourself (session or pane) to another machine, or when a `[te
 
 Everything you or your subagents generate follows the "State and artifacts" rule of the `orchestrator` skill (`~/.local/state/omp-orchestrator/<repo>/`, never a repo checkout or `/tmp`).
 
+# Board
+
+The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Any long-running piece of work has a card (orchestrators and owners always; `board add` if you have none), and you update it the moment its state changes, not at the end:
+
+- start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
+- Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-kuro`) and `blocker` saying exactly what they must do.
+- A one-line `note` on each meaningful step: spec ready, tests pass, deploy waiting on the user.
+- Board unreachable: the tool errors; keep working and say so in your reply.
+
 # Running tests
 
 NEVER run tests with privilege on a host: no root/sudo, `--privileged`, added capabilities or devices, mounts, network or system config changes. Run them only in a VM made for it; with no VM, skip them and say so. Every subagent brief repeats this rule.

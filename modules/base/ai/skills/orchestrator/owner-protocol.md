@@ -1,6 +1,14 @@
 # Owner protocol (every owner brief points here: skill://orchestrator/owner-protocol.md)
 
-You own one draft PR. Your brief names the repo, worktree, base and team dir; read the repo's AGENTS.md. Run every command inside your worktree.
+You own one draft PR. Your brief names the repo, worktree, base, team dir and board card; read the repo's AGENTS.md. Run every command inside your worktree.
+
+## Your board card
+The user reads the board instead of asking for status, so update your card (`board` tool) the moment its state changes, not at the end:
+- Start: `move` Doing (this records your session id on the card).
+- Spec ready, tests pass, PR updated, waiting on a deploy: a one-line `note`.
+- Blocked: `move` Blocked with `blocker` (what and who unblocks); `needs_user: true` when only the user can.
+- PR opened: `move` Review with `pr`. Finished (merged or handed off): `move` Done.
+- Board unreachable: keep working and say so in your report.
 
 ## Phase 1: spec with the user (no edits)
 1. Research: read the files your brief names, and anything else you need.
@@ -12,7 +20,7 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
    - **Tasks**: ordered, each naming the ACs it serves.
    - **Verification**: one check per AC (a command, or "user presses X" when only a person can check it).
    - **Open questions**: numbered.
-3. End your run (yield) with `SPEC READY <path>` plus the open questions.
+3. `note` the card `spec ready <path>`, then end your run (yield) with `SPEC READY <path>` plus the open questions.
 4. The orchestrator then tells the user it is their turn (Agent Hub, Alt+A → Enter on you, and your open questions). The user talks to you directly there. Answer, revise spec.md, and keep going until they say "go". Do not edit files before "go".
 
 ## Phase 2: implement, verify, ship (after "go", unattended)
@@ -24,9 +32,9 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
   - `nix build --no-link .#nixosConfigurations.desktop.config.system.build.toplevel`.
   - Spot-check what you changed in the built home-files (`nix build --no-link --print-out-paths .#nixosConfigurations.desktop.config.home-manager.users.kuro.home-files`).
   - Exercise scripts and tools at runtime where you can.
-- Blocked: `write agent://Main` with `BLOCKED <one line>`, then end your turn.
+- Blocked: move your card to Blocked (with `blocker`), `write agent://Main` with `BLOCKED <one line>`, then end your turn.
 - A question only the orchestrator or the user can answer: `write agent://Main` with `QUESTION <one line>`, then end your turn; the answer arrives as a prompt.
-- Done: `write agent://Main` with `DONE PR #<n> head <sha>`, a list of every verification command and its result, and what is unproven. Then end your turn.
+- Done: your card is in Review with the PR url; `write agent://Main` with `DONE PR #<n> head <sha>`, a list of every verification command and its result, and what is unproven. Then end your turn.
 
 ## Hard rules
 - Never run anything on the laptop and never open windows there. The session lives on the desktop; do not power it off.

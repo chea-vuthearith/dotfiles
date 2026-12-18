@@ -200,8 +200,12 @@ in {
           };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
-          # orchestrator: worktree + brief + owners.md row per owner; see ./omp/tools/README.md
-          "tools/spawn-owner.ts".source = ./omp/tools/spawn-owner.ts;
+          # Tools importing ../lib/board.ts come from one store copy of ./omp: Bun resolves a module's
+          # imports from its real path, so a separate store file per tool could not reach lib/.
+          # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
+          "tools/spawn-owner.ts".source = "${./omp}/tools/spawn-owner.ts";
+          # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
+          "tools/board.ts".source = "${./omp}/tools/board.ts";
         };
       under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;
     in
