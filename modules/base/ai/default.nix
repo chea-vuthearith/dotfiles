@@ -194,6 +194,8 @@ in {
           };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
+          # orchestrator: worktree + brief + owners.md row per owner; see ./omp/tools/README.md
+          "tools/spawn-owner.ts".source = ./omp/tools/spawn-owner.ts;
         };
       under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;
     in
