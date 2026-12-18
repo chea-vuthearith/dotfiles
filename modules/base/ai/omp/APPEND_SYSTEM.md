@@ -51,4 +51,4 @@ A session that keeps working but makes no progress for 3 hours (no tool other th
 
 # Status requests
 
-When the user asks for status (`/status`, or in their own words), answer first. Before the report, run only read-only checks the report needs: read a file, `proc://`, a job's output, a log. No edits, builds or other work. Post the report to `out://` so it reaches the user without ending your turn, then carry on with the work you were doing.
+When the user asks for status in their own words, answer first. Before the report, run only read-only checks the report needs: read a file, `proc://`, a job's output, a log. No edits, builds or other work. Post the report to `out://` so it reaches the user without ending your turn, then carry on with the work you were doing.
