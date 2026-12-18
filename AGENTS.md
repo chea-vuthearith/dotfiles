@@ -6,7 +6,7 @@
 - Owner spawned as an omp `task` subagent: works in the worktree the orchestrator created (see the `orchestrator` skill).
 - Interactive session: move itself into a worktree only with the omp `tern_worktree` tool, as the last action of the turn. Never `/move` by hand.
 - `~/dotfiles` is the deploy checkout: it stays on `main`, clean, and only ever moves by `git pull` (via `nsw`). Hot-reload symlinks point into it, so a branch checked out there goes live immediately.
-- Read-only inspection (`git log`, `git show`, `nix eval`) from `~/dotfiles` is fine. Rewriting remote PR branches needs no checkout: `git replay --ref-action=print --onto <base> <range>`, then push the printed SHAs with `--force-with-lease`.
+- Read-only inspection (`git log`, `git show`, `nix eval`) from `~/dotfiles` is fine. Rebase stacked PR branches with the omp `stack` tool (`rebase`/`sync`) from a worktree on one of the stack's branches.
 - If you find yourself in `~/dotfiles` with changes or off `main`, stop and move the work to a worktree before continuing.
 
 ## Project Overview

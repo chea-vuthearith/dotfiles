@@ -52,7 +52,18 @@ in {
     imports = [inputs.omp.homeManagerModules.default];
 
     # trafilatura: HTML-to-text CLI that omp can use (previously a `uv tool` install).
-    home.packages = [pkgs.python3Packages.trafilatura warmClaude pkgs.vale prPublish];
+    home.packages = [
+      pkgs.python3Packages.trafilatura
+      warmClaude
+      pkgs.vale
+      prPublish
+      # shell side of the omp `stack` tool (./omp/tools/stack.ts)
+      (pkgs.writeShellApplication {
+        name = "omp-stack";
+        runtimeInputs = [pkgs.gh pkgs.git pkgs.jq];
+        text = builtins.readFile ./omp/tools/stack.sh;
+      })
+    ];
     # global vale config for the writing skill; styles live in ./vale
     xdg.configFile."vale/.vale.ini".text = ''
       StylesPath = ${./vale}
@@ -162,6 +173,7 @@ in {
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
           "tools/pr-publish.ts".source = ./omp/tools/pr-publish.ts;
+          "tools/stack.ts".source = ./omp/tools/stack.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
