@@ -90,7 +90,9 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 - Never merge, tag, release or touch production hosts without the user's explicit go for that action.
 - After a restart: `omp --restore <session>`, then `board list` and `plan.md`.
 - **Track on the board, never in memory or files.** The `board` tool (Vikunja, one project per repo; buckets
-  Backlog, Doing, Blocked, Review, Done) is the only tracker; the user reads it instead of asking for status.
+  Backlog, Tasked, Doing, Blocked, Review, Done) is the only tracker; the user reads it instead of asking for status.
+  The user moves a card to Tasked to hand it to the repo's orchestrator; a card you are tasked with: move it to
+  Doing when you start.
   One card per PR/owner (`spawn_owner` creates it) and one for your own program (`board add` at setup). Owners
   move their own cards; you move yours and record every user decision, pause or agent change as a `note` in the
   same turn. Every user instruction is triaged at once as "Ending a turn" in the system prompt says: `todo` for

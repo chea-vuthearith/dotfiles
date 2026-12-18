@@ -22,6 +22,7 @@ Everything you or your subagents generate follows the "State and artifacts" rule
 The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Any long-running piece of work has a card (orchestrators and owners always; `board add` if you have none), and you update it the moment its state changes, not at the end:
 
 - start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
+- A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
 - Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
 - A one-line `note` on each meaningful step: spec ready, tests pass, deploy waiting on the user.
 - Board unreachable: the tool errors; keep working and say so in your reply.

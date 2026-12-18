@@ -6,9 +6,10 @@
 import { closeSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
 
-export const STATES = ["Backlog", "Doing", "Blocked", "Review", "Done"] as const;
+export const STATES = ["Backlog", "Tasked", "Doing", "Blocked", "Review", "Done"] as const;
 export type State = (typeof STATES)[number];
 /** Label on cards that wait for the user; always paired with state Blocked. */
 export const NEEDS_USER = "needs-you";
@@ -61,6 +62,27 @@ function loadConfig(): Config {
   return { url: url.replace(/\/+$/, ""), token };
 }
 
+function parseProjectInfo(html: string): { repo?: string; path?: string } {
+  const out: { repo?: string; path?: string } = {};
+  for (const line of htmlToText(html).split("\n")) {
+    const m = /^(repo|path): (\S+)$/.exec(line.trim());
+    if (m) out[m[1] as "repo" | "path"] = m[2];
+  }
+  return out;
+}
+
+/** owner/name of origin and the main checkout (not a linked worktree) of the repo at `cwd`. */
+function gitRepo(cwd: string): { repo: string; path: string } | undefined {
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : undefined;
+  };
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const url = git("remote", "get-url", "origin");
+  const repo = url && /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url)?.[1];
+  return common && repo ? { repo, path: dirname(common) } : undefined;
+}
+
 interface Project {
   id: number;
   view: number;
@@ -94,13 +116,18 @@ function parseDescription(html: string): { fields: Fields; text: string } {
 }
 
 function renderDescription(fields: Fields, text: string): string {
-  const head = FIELDS.filter((k) => fields[k]).map((k) => `<p>${k}: ${escapeHtml(fields[k]!)}</p>`).join("");
+  const head = FIELDS.filter((k) => fields[k]).map((k) => `<p>${k}: ${linkify(escapeHtml(fields[k]!))}</p>`).join("");
   const body = text
     .split("\n")
     .filter((l) => l.trim())
-    .map((l) => `<p>${escapeHtml(l)}</p>`)
+    .map((l) => `<p>${linkify(escapeHtml(l))}</p>`)
     .join("");
   return `${head}<hr>${body}`;
+}
+
+/** URLs in already-escaped text become clickable in the web UI; htmlToText drops the tags again. */
+function linkify(escaped: string): string {
+  return escaped.replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replaceAll('"', "&quot;")}">${u}</a>`);
 }
 
 function htmlToText(html: string): string {
@@ -189,9 +216,11 @@ export class Board {
   }
 
   async #findOrCreateProject(name: string): Promise<Project> {
-    const all = await this.#all<{ id: number; title: string }>(`/projects?s=${encodeURIComponent(name)}`);
-    let id = all.find((p) => p.title === name)?.id;
+    const all = await this.#all<{ id: number; title: string; description: string }>(`/projects?s=${encodeURIComponent(name)}`);
+    const found = all.find((p) => p.title === name);
+    let id = found?.id;
     if (id === undefined) id = (await this.#api<{ id: number }>("PUT", "/projects", { title: name })).id;
+    await this.#recordRepo(id, name, found?.description ?? "");
     const views = await this.#api<{ id: number; view_kind: string; done_bucket_id: number }[]>("GET", `/projects/${id}/views`);
     const view = views.find((v) => v.view_kind === "kanban");
     if (!view) throw new BoardError(`board: project ${name} has no kanban view`);
@@ -206,7 +235,7 @@ export class Board {
     for (const s of missing) await this.#api("PUT", base, { title: s });
     if (todo || missing.length) {
       buckets = await this.#api("GET", base);
-      // Order: Backlog, Doing, Blocked, Review, Done
+      // Order: Backlog, Tasked, Doing, Blocked, Review, Done (existing projects get new states inserted in place)
       for (const [i, s] of STATES.entries()) {
         const b = buckets.find((x) => x.title === s);
         if (b) await this.#api("POST", `${base}/${b.id}`, { title: s, position: (i + 1) * 100, project_view_id: view.id });
@@ -219,6 +248,26 @@ export class Board {
     const map = new Map<State, number>();
     for (const b of buckets) if ((STATES as readonly string[]).includes(b.title)) map.set(b.title as State, b.id);
     return { id, view: view.id, buckets: map };
+  }
+
+  // Projects carry "repo: <owner/name>" and "path: <main checkout>" lines in their description, so
+  // dispatch knows where the repo lives. Written when the caller runs inside that repo (main
+  // checkout folder named after the project) and the description lacks them.
+  async #recordRepo(id: number, name: string, description: string): Promise<void> {
+    const have = parseProjectInfo(description);
+    if (have.repo && have.path) return;
+    const here = gitRepo(process.cwd());
+    if (!here || basename(here.path) !== name) return;
+    const text = htmlToText(description).trim();
+    const lines = [`repo: ${here.repo}`, `path: ${here.path}`, ...(text ? [text] : [])];
+    const project = await this.#api<Record<string, unknown>>("GET", `/projects/${id}`);
+    await this.#api("POST", `/projects/${id}`, { ...project, description: lines.map((l) => `<p>${escapeHtml(l)}</p>`).join("") });
+  }
+
+  /** `repo` (owner/name) and `path` (main checkout) recorded on a project, if any. */
+  async projectInfo(name: string): Promise<{ repo?: string; path?: string }> {
+    const p = await this.project(name);
+    return parseProjectInfo((await this.#api<{ description: string }>("GET", `/projects/${p.id}`)).description ?? "");
   }
 
   #card(t: VTask, state: string): Card {
@@ -277,13 +326,23 @@ export class Board {
     return { ...this.#card(t, await this.#state(t)), notes };
   }
 
-  async add(project: string, title: string, fields: Fields, text = "", labels: string[] = []): Promise<Card> {
+  /** New card in Backlog; `due` is an ISO date-time (Vikunja due_date). */
+  async add(project: string, title: string, fields: Fields, text = "", labels: string[] = [], due?: string): Promise<Card> {
     const p = await this.project(project);
     const f = { ...fields, checkin: now() };
-    const t = await this.#api<VTask>("PUT", `/projects/${p.id}/tasks`, { title, description: renderDescription(f, text) });
+    const t = await this.#api<VTask>("PUT", `/projects/${p.id}/tasks`, {
+      title,
+      description: renderDescription(f, text),
+      ...(due ? { due_date: new Date(due).toISOString() } : {}),
+    });
     await this.#moveBucket(p, t.id, "Backlog");
     for (const l of labels) await this.#label(t.id, l, true);
     return this.#card(await this.#task(t.id), "Backlog");
+  }
+
+  /** Names of all existing projects (none is created). */
+  async projects(): Promise<string[]> {
+    return (await this.#all<{ title: string }>("/projects")).map((p) => p.title);
   }
 
   async #moveBucket(p: Project, id: number, state: State): Promise<void> {
@@ -371,4 +430,33 @@ export function formatCard(c: Card): string {
   const f = FIELDS.filter((k) => c.fields[k]).map((k) => `${k}=${c.fields[k]}`);
   const l = c.labels.length ? ` [${c.labels.join(", ")}]` : "";
   return `#${c.id} ${c.state}: ${c.title}${l}${f.length ? `\n  ${f.join(" · ")}` : ""}`;
+}
+
+// CLI for non-TS callers (the server's commitments service): `bun board.ts <action> '<json args>'` prints the
+// result as JSON. Actions: projects {}, list {project, state?}, get {task}, add {project, title, fields?, text?,
+// labels?, due?}, note {task, text}, move {task, state, blocker?, needs_user?}, project {name} (its repo and path;
+// run inside the repo's checkout to record them on a project that lacks them).
+if (import.meta.main) {
+  const [action, raw = "{}"] = process.argv.slice(2);
+  const a = JSON.parse(raw);
+  const board = new Board();
+  const run: Record<string, () => Promise<unknown>> = {
+    projects: () => board.projects(),
+    list: () => board.list(a.project, a.state),
+    get: () => board.get(a.task),
+    add: () => board.add(a.project, a.title, a.fields ?? {}, a.text ?? "", a.labels ?? [], a.due),
+    note: () => board.note(a.task, a.text),
+    project: () => board.projectInfo(a.name),
+    move: () => board.move(a.task, a.state, { blocker: a.blocker, needsUser: a.needs_user }),
+  };
+  if (!run[action]) {
+    console.error(`usage: bun board.ts <${Object.keys(run).join("|")}> '<json>'`);
+    process.exit(2);
+  }
+  try {
+    console.log(JSON.stringify((await run[action]()) ?? null));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(1);
+  }
 }

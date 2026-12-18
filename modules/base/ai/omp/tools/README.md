@@ -123,7 +123,9 @@ Parameters: `repo`, `owner`, `branch`, `base`, `purpose`, `mode` (`SPEC-ONLY` | 
 ## `board`
 
 The agents' kanban board: one Vikunja project per repo (named after the main checkout's folder), created on
-first use with the buckets Backlog, Doing, Blocked, Review, Done (Done is Vikunja's done bucket). The user
+first use with the buckets Backlog, Tasked, Doing, Blocked, Review, Done (Done is Vikunja's done bucket; missing
+buckets are inserted in order into existing projects). The user moves a card to Tasked to hand it to the repo's
+orchestrator; a card you are tasked with: move it to Doing when you start. The user
 reads it in Vikunja's web UI; agents only go through this tool, so the backend can change.
 
 | Action | Parameters | Effect |
