@@ -1208,11 +1208,11 @@
     },
     "secrets": {
       "locked": {
-        "lastModified": 1797603678,
-        "narHash": "sha256-Ke7t2OVxdw1W6zh8DC0lUCTF9rQlF0S96m+4KGn8sAU=",
+        "lastModified": 1797618010,
+        "narHash": "sha256-Ev/CWkWjiE7dJr7gnkDg0luXpQEjVz314EnpPdQIg68=",
         "ref": "refs/heads/main",
-        "rev": "bbd6ad3bcdf791ea484e767058f910ad4fcf4d0e",
-        "revCount": 24,
+        "rev": "dd48be38c617284216702a701f76c96ef60d2312",
+        "revCount": 25,
         "type": "git",
         "url": "ssh://git@github.com/chea-vuthearith/secrets.git"
       },
