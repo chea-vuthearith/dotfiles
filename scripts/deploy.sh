@@ -2,9 +2,9 @@
 # Deploy `main` to the hosts with `nsw`: the desktop first, then the others, which
 # substitute from the desktop's harmonia cache instead of building.
 # Wakes the desktop only if it is down and powers it off afterwards only if this script
-# woke it from off (a desktop DMS suspended with the user logged in is left on); holds it
-# awake (DMS suspends after 60 min without input, SSH does not count) unless the user
-# already turned keep-awake on.
+# woke it from off, i.e. it booted after the wake was sent (a desktop resumed from suspend
+# is left on); holds it awake (DMS suspends after 60 min without input, SSH does not
+# count) unless the user already turned keep-awake on.
 # Not systemd-inhibit (polkit wants interactive auth over SSH) nor `keep-awake toggle`
 # (it also mutes the speakers).
 set -euo pipefail
@@ -91,11 +91,16 @@ if desktop true >/dev/null 2>&1; then
 else
   echo "desktop is down; waking it"
   woke=1
+  wake_at=$(date +%s)
   run wake-desktop
-  # A suspended desktop answers like a powered-off one. If kuro still has a graphical
-  # session after the wake, it was suspended: leave it on and let DMS suspend it again.
-  if [[ -n $(desktop "loginctl show-user $USER -p Display --value" 2>/dev/null || true) ]]; then
-    echo "desktop was suspended with $USER logged in; will leave it on"
+  # A suspended desktop answers like a powered-off one. If it booted after the wake was
+  # sent, it was off; an older boot means it resumed from suspend: leave it on and let
+  # DMS suspend it again. 120 s of slack covers clock skew between the hosts. An unknown
+  # boot time (e.g. --dry-run) keeps woke=1.
+  # shellcheck disable=SC2016 # expanded on the desktop
+  booted_at=$(desktop 'read -r up _ </proc/uptime; echo $(($(date +%s) - ${up%.*}))' 2>/dev/null || true)
+  if [[ $booted_at =~ ^[0-9]+$ ]] && ((booted_at < wake_at - 120)); then
+    echo "desktop booted before the wake (was suspended); will leave it on"
     woke=0
   fi
 fi
