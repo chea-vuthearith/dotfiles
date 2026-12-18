@@ -48,6 +48,21 @@ local_stack() {
   stack_json "$pr"
 }
 
+# gh stack rebase/sync fast-forward the local trunk branch when it is behind the remote, inside the
+# worktree that has it checked out (resolveTrunkTarget in gh-stack's cmd/utils.go); no flag turns
+# that off short of --no-trunk, which skips rebasing onto trunk. In dotfiles that checkout is
+# ~/dotfiles, the hot-reload deploy checkout that moves only by nsw. Prints the checkout gh stack
+# would move; needs origin/$1 fetched.
+trunk_checkout_moved() {
+  local trunk=$1 wt l r
+  wt=$(git worktree list --porcelain |
+    awk -v b="branch refs/heads/$trunk" '/^worktree /{p=substr($0, 10)} $0 == b {print p}')
+  [[ -n $wt ]] || return 0
+  l=$(git rev-parse "refs/heads/$trunk")
+  r=$(git rev-parse "origin/$trunk")
+  if [[ $l != "$r" ]] && git merge-base --is-ancestor "$l" "$r"; then echo "$wt"; fi
+}
+
 plan() {
   local s base tip parent rewritten=false pr branch head cur_base needs new_base
   local -a branches
@@ -74,7 +89,9 @@ plan() {
     tip=$head
     parent=$branch
   done < <(jq -r '.prs[] | select(.state == "open") | "\(.number) \(.branch)"' <<<"$s") |
-    jq -s --argjson stack "$(jq .number <<<"$s")" --arg trunk "$base" '{stack: $stack, trunk: $trunk, branches: .}'
+    jq -s --argjson stack "$(jq .number <<<"$s")" --arg trunk "$base" --arg moved "$(trunk_checkout_moved "$base")" \
+      '{stack: $stack, trunk: $trunk, branches: .}
+      + if $moved == "" then {} else {refused: "gh stack would fast-forward \($trunk) in \($moved); update that checkout first (nsw for ~/dotfiles)"} end'
 }
 
 heads() {
@@ -88,16 +105,18 @@ view)
 link)
   (($# >= 2)) || die "link needs at least two PRs, bottom to top"
   want=$(printf '%s\n' "$@" | jq -sc .)
-  # The requested PRs in the order a stack holds them.
-  order() { jq -c --argjson want "$want" '[.[0].pull_requests[]?.number | select(. as $n | $want | index($n))]'; }
-  # Checked first: on a wrong order gh stack link retargets PR bases before it fails.
+  # Each PR must already be based on the one below it (the bottom one on the default branch):
+  # gh stack link retargets bases to force its order, and on a wrong order it changes bases
+  # and then fails.
+  below=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
   for pr in "$@"; do
-    got=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$pr" | order)
-    exp=$(jq -c --argjson got "$got" '[.[] | select(. as $n | $got | index($n))]' <<<"$want")
-    [[ $got == "$exp" ]] || die "PR #$pr's stack holds these PRs in the order $got, the request says $exp; nothing linked"
+    read -r base head < <(gh pr view "$pr" --json baseRefName,headRefName --jq '"\(.baseRefName) \(.headRefName)"')
+    [[ $base == "$below" ]] || die "PR #$pr is based on $base, not $below; in the order $want its base must be $below. Nothing linked"
+    below=$head
   done
   gh stack link "$@" >&2
-  got=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$1" | order)
+  got=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$1" |
+    jq -c --argjson want "$want" '[.[0].pull_requests[]?.number | select(. as $n | $want | index($n))]')
   [[ $got == "$want" ]] || die "after linking, the stack order is $got, wanted $want (bottom to top)"
   stack_json "$1"
   ;;
@@ -105,6 +124,10 @@ plan)
   plan
   ;;
 rebase | sync)
+  trunk=$(stack_json "$(current_pr)" | jq -r .base)
+  git fetch -q origin "$trunk"
+  moved=$(trunk_checkout_moved "$trunk")
+  [[ -z $moved ]] || die "refused: gh stack $cmd would fast-forward $trunk in $moved (it moves the trunk checkout with no opt-out); update that checkout first (nsw for ~/dotfiles), then retry. Nothing changed"
   before=$(local_stack | heads)
   if [[ $cmd == rebase ]]; then
     gh stack rebase >&2

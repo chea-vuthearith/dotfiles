@@ -8,9 +8,10 @@ const factory: CustomToolFactory = (pi) => ({
   label: "Stack",
   description:
     "GitHub stacked PRs (gh stack). view: the stack as JSON (default: the stack of the repo's current branch). " +
-    "link: link prs bottom to top, then checks the stack's order and fails on a mismatch. " +
+    "link: link prs bottom to top; refuses unless each PR is already based on the one below (bottom on the default branch), " +
+    "then checks the stack's order. " +
     "rebase / sync: cascade rebase (sync also fetches and syncs) the current branch's stack and force-push; " +
-    "without confirm returns the plan (branches to force-push, current vs new base). " +
+    "without confirm returns the plan (branches to force-push, current vs new base); refused while the trunk's checkout is behind the remote. " +
     "merge: merges prs[0] and every open PR below it, all or nothing; without confirm returns the PRs that would merge. " +
     "Set confirm=true only after the user approved that exact rebase/sync/merge.",
   parameters: pi.zod.object({

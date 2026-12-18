@@ -27,7 +27,8 @@ A PR belongs to a GitHub stack (chain of PRs, each based on the one below). Sign
 2. `merge` merges the chosen PR AND every open PR below it, atomically. Pick the PR deliberately.
 3. rebase/sync force-push (with lease): only when no other agent is pushing to those branches.
 4. Branch protection is checked only when the merge runs (a failure merges nothing) and cannot be bypassed for stacks.
-5. rebase/sync also fast-forward the local trunk branch where it is checked out (`~/dotfiles` for `main`), and skip it when that checkout has changes.
+5. rebase/sync are refused while the trunk branch's checkout (`~/dotfiles` for `main`) is behind the remote: `gh stack` would
+   fast-forward it, and `~/dotfiles` moves only by `nsw`. Ask the user to run `nsw` there, then retry.
 
 ## Compatibility inside a stack
 Keep backward compatibility only for what production runs, not for `main` or tags nothing runs. A PR in the stack
