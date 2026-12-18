@@ -47,7 +47,12 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Ending a turn
 
-Track every step you still mean to do in `todo`. A turn that stops with open todos is resumed automatically, unless it ends on a question to the user, so when you need an answer make the question the last sentence of your reply, ending with `?`; a **Your turn:** line (spec-cycle) ends with `?` too. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it. A turn that ends after a `QUESTION` to another agent or a Telegram ping closes the reply with the question it waits on.
+Triage every user instruction the moment it arrives, mid-task interjections included, before any other work. This overrides "skip trivial requests": a message carrying two or more instructions, or arriving while other work is open, always gets its `todo` call first.
+
+- Worked on now: one checkable `todo` item per instruction (or the goal objective, when the user set one with `/goal`). `todo` holds only work in progress in this session; track every further step you mean to do there too.
+- Later, deferred or waiting on something: a board card at once (Backlog, or Blocked with the `blocker`), never an open todo. Pausing work moves its todo items to a card whose note names the step to resume with.
+
+Never end a turn or report done while a todo or goal is open or an instruction is untriaged, unless the turn ends on a question to the user: then make the question the last sentence of your reply, ending with `?`; a **Your turn:** line (spec-cycle) ends with `?` too. A turn that stops with open todos is resumed automatically, and todo survives compaction. Call `goal` `complete` only when every todo is closed. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it. A turn that ends after a `QUESTION` to another agent or a Telegram ping closes the reply with the question it waits on.
 
 # Unattended
 
