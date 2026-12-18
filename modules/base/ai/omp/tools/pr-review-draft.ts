@@ -3,6 +3,9 @@
 // It never submits: the create call has no `event`, and no events endpoint is ever called.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type * as Zod from "@oh-my-pi/omptype/zod";
 
 type Side = "RIGHT" | "LEFT";
@@ -31,9 +34,8 @@ const factory: CustomToolFactory = (pi) => {
   type PrFile = { filename: string; patch?: string };
   const Review = z.object({ id: z.number(), state: z.string(), html_url: z.string(), user: z.object({ login: z.string() }).nullable() });
   const Pages = <T extends Zod.ZodType>(item: T) => z.array(z.array(item)).transform((p) => p.flat());
-  async function gh<T extends Zod.ZodType>(schema: T, args: string[], signal?: AbortSignal, input?: string): Promise<Zod.infer<T>> {
-    const r = await pi.exec(input === undefined ? "gh" : "bash",
-      input === undefined ? args : ["-c", 'printf %s "$1" | gh "${@:2}"', "_", input, ...args], { signal });
+  async function gh<T extends Zod.ZodType>(schema: T, args: string[], signal?: AbortSignal): Promise<Zod.infer<T>> {
+    const r = await pi.exec("gh", args, { signal });
     if (r.killed) throw new Error("cancelled");
     if (r.code !== 0) throw new Error(`gh ${args.join(" ")} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);
     const s = r.stdout.trim();
@@ -111,7 +113,15 @@ const factory: CustomToolFactory = (pi) => {
           ...(f.start_line !== undefined ? { start_line: f.start_line, start_side: f.side ?? "RIGHT" } : {}),
         })),
       });
-      const created = await gh(Review, ["api", "-X", "POST", `${base}/reviews`, "--input", "-"], signal, payload);
+      const dir = await mkdtemp(join(tmpdir(), "pr-review-draft-"));
+      const file = join(dir, "review.json");
+      let created: Zod.infer<typeof Review>;
+      try {
+        await writeFile(file, payload);
+        created = await gh(Review, ["api", "-X", "POST", `${base}/reviews`, "--input", file], signal);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
 
       const [check, comments] = await Promise.all([
         gh(Review, ["api", `${base}/reviews/${created.id}`], signal),
