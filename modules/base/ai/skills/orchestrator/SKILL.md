@@ -55,7 +55,8 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
 
 Retire an owner when its PR merges, parks or idles: it writes `handoff-<owner>.md`; once the branch is
-pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revive from brief + handoff.
+pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Merged or dropped: move its card
+to Done; parked: Blocked with the decision to resume on. Revive from brief + handoff.
 
 ## Brief template
 ```

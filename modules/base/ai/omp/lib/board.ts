@@ -1,11 +1,12 @@
 // Kanban board client over the Vikunja REST API, shared by the `board` tool (tools/board.ts) and
 // the away `checkin` tool (extensions/telegram.ts). Nothing else talks to Vikunja, so the backend
 // can be swapped by rewriting this file.
-// Both importers are deployed from one store copy of modules/base/ai/omp (see ai/default.nix): Bun
+// Both importers are linked from one store dir holding all of modules/base/ai/omp (see ai/default.nix): Bun
 // resolves imports from a module's real path, so a relative import across separate store files fails.
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const STATES = ["Backlog", "Doing", "Blocked", "Review", "Done"] as const;
 export type State = (typeof STATES)[number];
@@ -35,6 +36,8 @@ interface Config {
 }
 
 const CONFIG_FILE = join(homedir(), ".config/board/config.json");
+const LOCK_FILE = join(homedir(), ".local/state/omp/board.lock");
+const LOCK_STALE_MS = 60_000;
 
 // ~/.config/board/config.json: {"url": "http://server:3456", "tokenFile": "/run/secrets/vikunja-token"}
 // (written by the vikunja module); BOARD_URL / BOARD_TOKEN override it.
@@ -80,33 +83,34 @@ function parseDescription(html: string): { fields: Fields; text: string } {
   const cut = html.indexOf("<hr>");
   const head = cut < 0 ? html : html.slice(0, cut);
   const fields: Fields = {};
-  const plain = (s: string) =>
-    s
-      .replace(/<br\s*\/?>|<\/p>/g, "\n")
-      .replace(/<[^>]+>/g, "")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&quot;", '"')
-      .replaceAll("&amp;", "&");
   let rest = "";
-  for (const line of plain(head).split("\n")) {
+  for (const line of htmlToText(head).split("\n")) {
     const m = /^(\w+): (.*)$/.exec(line.trim());
     if (m && (FIELDS as readonly string[]).includes(m[1])) fields[m[1] as Field] = m[2];
     else if (line.trim()) rest += `${line.trim()}\n`;
   }
-  const text = (rest + (cut < 0 ? "" : plain(html.slice(cut + 4)))).trim();
+  const text = (rest + (cut < 0 ? "" : htmlToText(html.slice(cut + 4)))).trim();
   return { fields, text };
 }
 
 function renderDescription(fields: Fields, text: string): string {
-  const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  const head = FIELDS.filter((k) => fields[k]).map((k) => `<p>${k}: ${esc(fields[k]!)}</p>`).join("");
+  const head = FIELDS.filter((k) => fields[k]).map((k) => `<p>${k}: ${escapeHtml(fields[k]!)}</p>`).join("");
   const body = text
     .split("\n")
     .filter((l) => l.trim())
-    .map((l) => `<p>${esc(l)}</p>`)
+    .map((l) => `<p>${escapeHtml(l)}</p>`)
     .join("");
   return `${head}<hr>${body}`;
+}
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>|<\/p>/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&");
 }
 
 export class Board {
@@ -124,7 +128,7 @@ export class Board {
         method,
         headers: { authorization: `Bearer ${this.#cfg.token}`, "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: this.signal ?? AbortSignal.timeout(15_000),
+        signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
       });
     } catch (e) {
       throw new BoardError(`board unreachable (${this.#cfg.url}): ${e instanceof Error ? e.message : e}`);
@@ -150,10 +154,41 @@ export class Board {
     }
   }
 
+  // Find-or-create (project, buckets, label) runs under an exclusive lockfile, so concurrent agents on this
+  // machine do not create duplicates. A lock older than LOCK_STALE_MS is left by a dead process and is taken over.
+  async #locked<T>(fn: () => Promise<T>): Promise<T> {
+    await mkdir(dirname(LOCK_FILE), { recursive: true });
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        closeSync(openSync(LOCK_FILE, "wx"));
+        break;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        try {
+          if (Date.now() - statSync(LOCK_FILE).mtimeMs > LOCK_STALE_MS) unlinkSync(LOCK_FILE);
+        } catch {} // released meanwhile
+        if (Date.now() > deadline) throw new BoardError(`board: ${LOCK_FILE} held for 30 s`);
+        await Bun.sleep(100);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      unlinkSync(LOCK_FILE);
+    }
+  }
+
   /** The project named `name` (one per repo), created with the standard buckets on first use. */
   async project(name: string): Promise<Project> {
     const cached = this.#projects.get(name);
     if (cached) return cached;
+    const p = await this.#locked(() => this.#findOrCreateProject(name));
+    this.#projects.set(name, p);
+    return p;
+  }
+
+  async #findOrCreateProject(name: string): Promise<Project> {
     const all = await this.#all<{ id: number; title: string }>(`/projects?s=${encodeURIComponent(name)}`);
     let id = all.find((p) => p.title === name)?.id;
     if (id === undefined) id = (await this.#api<{ id: number }>("PUT", "/projects", { title: name })).id;
@@ -183,9 +218,7 @@ export class Board {
     }
     const map = new Map<State, number>();
     for (const b of buckets) if ((STATES as readonly string[]).includes(b.title)) map.set(b.title as State, b.id);
-    const p = { id, view: view.id, buckets: map };
-    this.#projects.set(name, p);
-    return p;
+    return { id, view: view.id, buckets: map };
   }
 
   #card(t: VTask, state: string): Card {
@@ -203,8 +236,8 @@ export class Board {
     };
   }
 
-  /** Cards of `project`, by kanban bucket. */
-  async list(project: string, state?: State): Promise<Card[]> {
+  /** Cards of `project`, by kanban bucket: open ones (all but Done) unless `state` names a bucket or is "all". */
+  async list(project: string, state?: State | "all"): Promise<Card[]> {
     const p = await this.project(project);
     // The kanban view lists every bucket; `page` pages each bucket's tasks at once.
     const byBucket = new Map<number, VTask[]>();
@@ -218,7 +251,7 @@ export class Board {
     }
     const cards: Card[] = [];
     for (const [s, bucket] of p.buckets) {
-      if (state && s !== state) continue;
+      if (state ? state !== "all" && s !== state : s === "Done") continue;
       for (const t of byBucket.get(bucket) ?? []) cards.push(this.#card(t, s));
     }
     return cards;
@@ -233,14 +266,14 @@ export class Board {
   }
 
   async #state(t: VTask): Promise<string> {
-    const cards = await this.list(await this.#projectName(t.project_id));
+    const cards = await this.list(await this.#projectName(t.project_id), "all");
     return cards.find((c) => c.id === t.id)?.state ?? "?";
   }
 
   async get(id: number): Promise<Card & { notes: { time: string; text: string }[] }> {
     const t = await this.#task(id);
     const comments = await this.#all<{ comment: string; created: string }>(`/tasks/${id}/comments`);
-    const notes = comments.map((c) => ({ time: c.created, text: c.comment.replace(/<[^>]+>/g, " ").trim() }));
+    const notes = comments.map((c) => ({ time: c.created, text: htmlToText(c.comment).trim() }));
     return { ...this.#card(t, await this.#state(t)), notes };
   }
 
@@ -267,8 +300,10 @@ export class Board {
       await this.#api("DELETE", `/tasks/${id}/labels/${has!.id}`);
       return;
     }
-    const found = (await this.#all<{ id: number; title: string }>(`/labels?s=${encodeURIComponent(title)}`)).find((l) => l.title === title);
-    const label = found ?? (await this.#api<{ id: number }>("PUT", "/labels", { title }));
+    const label = await this.#locked(async () => {
+      const found = (await this.#all<{ id: number; title: string }>(`/labels?s=${encodeURIComponent(title)}`)).find((l) => l.title === title);
+      return found ?? (await this.#api<{ id: number }>("PUT", "/labels", { title }));
+    });
     await this.#api("PUT", `/tasks/${id}/labels`, { label_id: label.id });
   }
 
@@ -302,26 +337,34 @@ export class Board {
   }
 
   async note(id: number, text: string): Promise<void> {
-    await this.#api("PUT", `/tasks/${id}/comments`, { comment: text });
+    await this.#api("PUT", `/tasks/${id}/comments`, { comment: escapeHtml(text) });
     await this.update(id, {});
   }
 
-  /** Open cards (not Done) whose last check-in is older than `hours`. */
+  /** Cards that should be moving but have had no check-in for `hours`: Doing, and Blocked not waiting on the user. */
   async stale(project: string, hours: number): Promise<Card[]> {
     const limit = Date.now() - hours * 3_600_000;
     const cards = await this.list(project);
-    return cards.filter((c) => c.state !== "Done" && Date.parse(c.fields.checkin ?? c.updated) < limit);
+    return cards.filter(
+      (c) =>
+        (c.state === "Doing" || (c.state === "Blocked" && !c.labels.includes(NEEDS_USER))) &&
+        Date.parse(c.fields.checkin ?? c.updated) < limit,
+    );
   }
 
   /** The open card whose `session` field is this omp session id, if any (newest first). */
   async bySession(project: string, session: string): Promise<Card | undefined> {
     const cards = await this.list(project);
-    return cards.filter((c) => c.state !== "Done" && c.fields.session === session).sort((a, b) => b.id - a.id)[0];
+    return cards.filter((c) => c.fields.session === session).sort((a, b) => b.id - a.id)[0];
   }
 }
 
 function now(): string {
   return new Date().toISOString().replace(/\.\d+Z$/, "Z");
+}
+
+function escapeHtml(s: string): string {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 export function formatCard(c: Card): string {

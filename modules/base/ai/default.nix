@@ -9,6 +9,7 @@ in {
     pkgs,
     lib,
     config,
+    osConfig,
     ...
   }: let
     # Agent skills for omp and opencode.
@@ -172,6 +173,17 @@ in {
     # Everything under ~/.omp/agent is mirrored into the `personal` profile
     # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
+      # ./omp as one store dir, telegram's placeholders filled in: the files importing ../lib/board.ts
+      # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
+      # a module's imports from its real path and a file in its own store path could not reach lib/.
+      # chatId: kuro's user id (= private chat id), not secret; checkLid: lid closed = away, laptop only.
+      omp = pkgs.runCommand "omp-agent-files" {} ''
+        cp -r --no-preserve=mode ${./omp} $out
+        substituteInPlace $out/extensions/telegram.ts \
+          --replace-fail @tokenFile@ ${osConfig.sops.secrets.telegram-bot-token.path} \
+          --replace-fail @chatId@ 1176935257 \
+          --replace-fail @checkLid@ ${lib.boolToString (osConfig.networking.hostName == "laptop")}
+      '';
       agentFiles =
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
@@ -200,12 +212,12 @@ in {
           };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
-          # Tools importing ../lib/board.ts come from one store copy of ./omp: Bun resolves a module's
-          # imports from its real path, so a separate store file per tool could not reach lib/.
           # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
-          "tools/spawn-owner.ts".source = "${./omp}/tools/spawn-owner.ts";
+          "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
-          "tools/board.ts".source = "${./omp}/tools/board.ts";
+          "tools/board.ts".source = "${omp}/tools/board.ts";
+          # `telegram` (urgent pings, reading what kuro sends the bot) and `checkin`; bot and chat in ./telegram.nix
+          "extensions/telegram.ts".source = "${omp}/extensions/telegram.ts";
         };
       under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;
     in
