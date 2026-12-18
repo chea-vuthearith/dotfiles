@@ -80,3 +80,20 @@ Steps: PR guard (draft, author) → banned patterns from `skills/pr-description/
 each file → image table, videos as bare URLs below it → `gh pr edit --body-file` → re-fetch,
 `gh attach download` every URL (non-empty), diff intended vs fetched. A broken pattern or a vale
 that fails to run (exit > 1, no JSON) stops the run with exit 2.
+
+## `stack`
+
+GitHub stacked PRs through the `gh stack` extension (`github/gh-stack`). `stack.ts` checks the
+parameters and the confirm gate; the work is in `omp-stack` (`stack.sh`, on PATH).
+Usage and rules for agents: the `gh-stack` skill.
+
+| Action | Without `confirm` | With `confirm: true` |
+|--------|-------------------|----------------------|
+| `view` | stack of `prs[0]` or of the repo's branch, from `GET repos/O/R/stacks?pull_request=N` | same |
+| `link` | refuses an order that contradicts an existing stack (gh would retarget bases, then fail), runs `gh stack link`, re-reads the order | same |
+| `rebase` | plan: `git fetch`, then per open branch bottom to top: force-push if the parent's tip is not an ancestor or a branch below is rewritten | `gh stack rebase` + `gh stack push`; before/after heads |
+| `sync` | same plan | `gh stack sync`; before/after heads |
+| `merge` | open PRs up to `prs[0]` | `gh stack merge <pr> --yes`; refuses drafts |
+
+rebase/sync first import the remote stack into gh-stack's local tracking (`gh stack checkout <branch>`, the
+branch stays checked out) when it is not tracked yet.
