@@ -7,7 +7,7 @@
   url = "http://server:${toString port}";
 in {
   flake.modules.nixos.host-server = {pkgs, ...}: let
-    jwtSecret = "/var/lib/vikunja/jwt-secret";
+    secretFile = "/var/lib/vikunja/secret";
   in {
     services.vikunja = {
       enable = true;
@@ -23,9 +23,10 @@ in {
       };
       settings.service = {
         enableregistration = false; # accounts only via `vikunja-admin user create`
-        # Persistent so browser logins survive restarts; generated once below. Kept in the
-        # state dir rather than sops: only this service reads it, and it lives and dies with the DB.
-        jwtsecret.file = jwtSecret;
+        # Signing secret (replaces the deprecated jwtsecret), persistent so browser logins
+        # survive restarts; generated once below. Kept in the state dir rather than sops: only
+        # this service reads it, and it lives and dies with the DB.
+        secret.file = secretFile;
       };
     };
     services.postgresql = {
@@ -41,8 +42,8 @@ in {
     systemd.services.vikunja.requires = ["postgresql.target"];
     systemd.services.vikunja.serviceConfig = {
       MemoryMax = "512M";
-      ExecStartPre = pkgs.writeShellScript "vikunja-jwt-secret" ''
-        [ -s ${jwtSecret} ] || (umask 077; head -c 48 /dev/urandom | base64 -w0 > ${jwtSecret})
+      ExecStartPre = pkgs.writeShellScript "vikunja-secret" ''
+        [ -s ${secretFile} ] || (umask 077; head -c 48 /dev/urandom | base64 -w0 > ${secretFile})
       '';
     };
 
