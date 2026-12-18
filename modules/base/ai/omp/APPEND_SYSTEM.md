@@ -35,3 +35,13 @@ Two kinds of ping:
 Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return.
 
 When the user says they sent you something on Telegram (a photo, a file, a message), call `telegram` with `action: "read"`. It downloads the files and returns their absolute paths; read them from there. Each message is returned once, on whichever machine reads first.
+
+# Unattended
+
+While the user is away (`telegram` away set), check on yourself every 30 minutes:
+
+- Keep one timer running: a bash job `sleep 1800` with `timeout: 0`. Its completion wakes you. Start it when the user leaves, and start a new one at every wake-up. Stop it when they are back.
+- At each wake-up, check every piece of work in flight (subagents, jobs, services, runs on other hosts). Each one needs a live owner that will report its result: a running agent, or one of your own jobs. A parked agent's "background watcher" is gone; so is any wait it had.
+- Revive or restart the owner of any work that has none, act on finished results, then end the turn with the next timer running.
+- `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
+- Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
