@@ -69,7 +69,9 @@ block=$(jq -r .pane <<<"$proc")
 if [[ $(jq -r '.foreground.name' <<<"$proc") == omp ]]; then
   sock=$XDG_RUNTIME_DIR/omp-inbox/$(jq -r '.foreground.pid' <<<"$proc").sock
   if [[ -S $sock ]]; then
-    printf '%s' "$text" | socat -u - "UNIX-CONNECT:$sock" || die "inbox $sock refused the message"
+    # A refused connect means a stale socket (its omp died, or nothing listens): never report "sent".
+    printf '%s' "$text" | socat -u - "UNIX-CONNECT:$sock" ||
+      die "nothing listens on $sock (stale omp inbox); message NOT delivered to $host:$block"
     echo "sent to $host:$block (inbox)"
     exit 0
   fi
