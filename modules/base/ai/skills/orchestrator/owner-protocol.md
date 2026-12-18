@@ -4,7 +4,7 @@ You own one draft PR. Your brief names the repo, worktree, base, team dir and bo
 
 ## Your board card
 The user reads the board instead of asking for status, so update your card (`board` tool) the moment its state changes, not at the end:
-- Start: `move` Doing (this records your session id on the card).
+- Start: `move` Doing (this records your session id on the card). A card you are tasked with (in Tasked): move it to Doing when you start.
 - Spec ready, tests pass, PR updated, waiting on a deploy: a one-line `note`.
 - Blocked: `move` Blocked with `blocker` (what and who unblocks); `needs_user: true` when only the user can.
 - PR opened: `move` Review with `pr`. Finished (merged or handed off): `move` Done.

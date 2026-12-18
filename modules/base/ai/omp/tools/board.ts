@@ -14,7 +14,7 @@ const factory: CustomToolFactory = (pi) => {
     label: "Board",
     description:
       "The kanban board that tracks agent work (one project per repo; the user reads it instead of asking for status). " +
-      "Update your card the moment its state changes: start → move Doing; blocked → move Blocked with `blocker` " +
+      "Update your card the moment its state changes: start (or a card you are tasked with, in Tasked) → move Doing; blocked → move Blocked with `blocker` " +
       `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); PR opened → ` +
       "move Review with `pr`; finished → move Done. Add a short `note` at each meaningful step (spec ready, tests pass, " +
       "deploy waiting on the user). Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
