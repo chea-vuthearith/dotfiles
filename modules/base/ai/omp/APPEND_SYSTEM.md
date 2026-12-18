@@ -38,7 +38,9 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Unattended
 
-While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until a self-check reply ends with a line reading exactly `IDLE-OK`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Write `IDLE-OK` only when every task you were given is complete. Ending your turn to wait for something is not idle: stay in a blocking wait instead, so the session shows as running.
+While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until it calls `checkin` with state `done`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Check in `done` only when every task you were given is complete. Ending your turn to wait for something is not done: stay in a blocking wait instead, so the session shows as running.
+
+When you take on a long-running assignment (a deploy, a multi-hour run, a set of subagents you own), register it right away with `checkin` state `assigned`. While the user is away you then get a self-check whenever you are idle, until you check in `done`.
 
 A session that keeps working but makes no progress for 3 hours (no tool other than `wait` finishes) gets a `[stuck-check]` naming what it waits on. Check that the thing you wait on is alive and moving; fix or restart it if it is broken, otherwise keep waiting.
 

@@ -6,7 +6,8 @@
 // or the away flag, which kuro sets with /away and clears with /back in any omp session. The flag is per machine
 // (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
 // While it is set, each top-level session that went idle is on a checklist: every SELF_CHECK_MINUTES it gets a
-// [self-check] turn until it confirms it is meant to be idle (IDLE_OK). Working sessions get no message.
+// [self-check] turn until it calls the `checkin` tool with state "done". Working sessions get no message.
+// Every check-in is appended to CHECKINS_FILE (per machine) as an audit trail.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
@@ -16,7 +17,7 @@
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 
@@ -28,16 +29,16 @@ const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.
 const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
+const CHECKINS_FILE = path.join(path.dirname(AWAY_FILE), "checkins.jsonl");
 const SELF_CHECK_MINUTES = 30;
-const IDLE_OK = "IDLE-OK";
 const SELF_CHECK_PROMPT =
   "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
   "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
-  "agent's watcher and waits are gone. Revive or restart any owner that is missing, act on finished results, then " +
-  "end your turn. This is not the user: they stay away. Only if every task you were given is complete (results " +
-  `delivered, nothing left to run or wait for), end your reply with a line reading exactly ${IDLE_OK}. Waiting is ` +
-  "not idle: if you still wait on something, stay in a blocking wait (the session then shows as running) instead " +
-  "of ending your turn. Without the line you are asked again in 30 minutes.";
+  "agent's watcher and waits are gone. Revive or restart any owner that is missing and act on finished results. " +
+  "This is not the user: they stay away. Then call the `checkin` tool once and end your turn: state \"done\" only " +
+  "if every task you were given is complete (results delivered, nothing left to run or wait for), otherwise " +
+  "\"working\". Waiting is not done: if you still wait on something, stay in a blocking wait (the session then " +
+  "shows as running) instead of ending your turn. Until you check in \"done\" you are asked again every 30 minutes.";
 const STUCK_HOURS = 3;
 const STUCK_PROMPT =
   `[stuck-check] The user is away. This session has made no progress for over ${STUCK_HOURS} hours: it has been ` +
@@ -190,14 +191,40 @@ async function sendTelegram(text: string, signal?: AbortSignal, file?: string): 
 
 const result = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
+// The assignment a session registered and has not checked in "done" since, from CHECKINS_FILE.
+function lastAssignment(session: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(CHECKINS_FILE, "utf8");
+  } catch {
+    return undefined;
+  }
+  let found: string | undefined;
+  for (const line of text.split("\n")) {
+    if (!line.includes(session)) continue;
+    try {
+      const entry = JSON.parse(line) as { session?: string; state?: string; summary?: string };
+      if (entry.session !== session) continue;
+      if (entry.state === "assigned") found = entry.summary;
+      if (entry.state === "done") found = undefined;
+    } catch {
+      // a torn line from a crash: skip it
+    }
+  }
+  return found;
+}
+
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
   // kuro's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it.
   // While it is set, a session that finishes a turn and goes idle joins the checklist. Every SELF_CHECK_MINUTES an
   // idle session on the checklist gets a [self-check] turn, so work in flight with no live owner (a parked
-  // subagent's "watcher", a detached run) is noticed. It leaves the checklist only when a self-check reply ends
-  // with IDLE_OK; any later turn puts it back. Working sessions, and sessions idle since /away, get no message.
+  // subagent's "watcher", a detached run) is noticed. A turn that ends after a `checkin` with state "done" takes it
+  // off the checklist; any other turn end puts it back. Working sessions, and sessions idle since /away, get no message.
+  // A session can also register a long-running assignment (`checkin` state "assigned"): it then stays on the
+  // checklist whenever it is idle, even across /away and /back, until it checks in "done". The assignment is
+  // restored from CHECKINS_FILE when the session is resumed in a new omp process.
   // A working session gets no message, except when it has made no progress for STUCK_HOURS: no tool other than
   // `wait` finished, so it has been waiting on the same thing (a wait, a long bash, a background resume) that long.
   // Then it gets a [stuck-check] naming what it waits on.
@@ -205,8 +232,10 @@ export default function (pi: ExtensionAPI) {
   // after one finished revives it.
   let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
   let busy = false;
-  let selfChecking = false; // the current turn is our self-check
+  let checkedInDone = false; // this turn called `checkin` with state "done"
   let onChecklist = false;
+  let assignment: string | undefined; // registered with `checkin` state "assigned", cleared by "done"
+  let restored = false;
   let progressAt = Date.now(); // last turn start or finished tool other than `wait`
   let waitingOn = "nothing yet"; // the latest tool started, or the latest wait result
   const describe = (name: string, args: unknown, intent?: string) =>
@@ -215,7 +244,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_start", (_event, ctx) => {
     main = ctx.agent.kind === "main";
     busy = true;
+    checkedInDone = false;
     progressAt = Date.now();
+    if (!restored) {
+      restored = true;
+      assignment = lastAssignment(ctx.sessionManager.getSessionId());
+    }
   });
   pi.on("tool_execution_start", (event) => {
     waitingOn = describe(event.toolName, event.args, event.intent);
@@ -236,16 +270,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     busy = false;
-    if (selfChecking) {
-      const last = event.messages.findLast((m) => m.role === "assistant");
-      const text = last && Array.isArray(last.content)
-        ? last.content.map((c) => (c.type === "text" ? c.text : "")).join("")
-        : "";
-      onChecklist = text.trimEnd().split("\n").pop()?.trim() !== IDLE_OK;
-    } else {
-      onChecklist = true;
-    }
-    selfChecking = false;
+    onChecklist = !checkedInDone;
   });
   let nextCheck: number | undefined;
   const poll = setInterval(() => {
@@ -264,22 +289,19 @@ export default function (pi: ExtensionAPI) {
       onChecklist = false; // only turns that end while away count
     } else if (Date.now() >= nextCheck) {
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
-      if (busy || !onChecklist) return;
-      selfChecking = true;
-      pi.sendUserMessage(SELF_CHECK_PROMPT).catch((e: unknown) => {
-        selfChecking = false;
-        console.error(`telegram: self-check not sent: ${e}`);
-      });
+      if (busy || !(onChecklist || assignment)) return;
+      const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
+      pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
     }
   }, 60_000);
   poll.unref();
   pi.on("session_shutdown", () => clearInterval(poll));
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed; omp sessions that go idle self-check every 30 min until they confirm",
+    description: "You are leaving: Telegram pings allowed; omp sessions that go idle self-check every 30 min until they check in done",
     handler: async (args, ctx) => {
       setAway(args.trim() || "left unattended");
-      ctx.ui.notify(`Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they confirm, until /back.`, "info");
+      ctx.ui.notify(`Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`, "info");
     },
   });
   pi.registerCommand("back", {
@@ -293,6 +315,50 @@ export default function (pi: ExtensionAPI) {
     description: "Ask this session for a status report: working, blocked, pending",
     handler: async (args) => {
       await pi.sendUserMessage(STATUS_PROMPT + (args.trim() ? `\n\nFocus: ${args.trim()}` : ""));
+    },
+  });
+
+  pi.registerTool({
+    name: "checkin",
+    label: "Check in",
+    loadMode: "essential",
+    description:
+      "Away-mode check-ins (the user is away and self-checks run). `assigned`: register a long-running assignment " +
+      "you own (a deploy, a multi-hour run, a set of subagents) right when you take it on; while the user is away " +
+      "you then get a [self-check] every 30 minutes whenever you are idle, until you check in `done`. At the end " +
+      "of every [self-check], call it once, then end your turn: `done` only when all assigned work is finished and " +
+      "its results delivered, with nothing left to run or wait for (this also clears a registered assignment); " +
+      "waiting on something is `working`, and you are asked again in 30 minutes.",
+    parameters: z.object({
+      state: z.enum(["assigned", "working", "done"]),
+      summary: z
+        .string()
+        .describe("One line: the assignment (assigned), what is finished (done), or what is still open and who owns it (working)"),
+    }),
+    async execute(_id, { state, summary }, _signal, _onUpdate, ctx) {
+      if (state === "assigned") assignment = summary.trim();
+      if (state === "done") assignment = undefined;
+      checkedInDone = state === "done";
+      const entry = {
+        time: new Date().toISOString(),
+        host: hostname(),
+        session: ctx.sessionManager.getSessionId(),
+        cwd: ctx.cwd,
+        state,
+        summary: summary.trim(),
+      };
+      try {
+        mkdirSync(path.dirname(CHECKINS_FILE), { recursive: true });
+        appendFileSync(CHECKINS_FILE, `${JSON.stringify(entry)}\n`);
+      } catch (e) {
+        console.error(`telegram: check-in not logged: ${e}`);
+      }
+      const reply = {
+        assigned: "Assignment registered: while the user is away you are checked whenever you are idle, until you check in done.",
+        working: "Checked in working. End your turn or keep working.",
+        done: "Checked in done. End your turn.",
+      };
+      return result(reply[state]);
     },
   });
 
