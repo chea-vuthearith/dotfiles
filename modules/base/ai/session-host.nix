@@ -11,8 +11,8 @@
       role =
         {
           laptop = "kuro's laptop: no builds here, build on desktop or server";
-          desktop = "workstation, builds OK";
-          server = "headless server, builds OK, no GUI";
+          desktop = "workstation, builds and heavy jobs OK";
+          server = "headless server, no GUI, low on RAM: nix builds OK, heavy jobs (test suites, browsers, containers, model runs) go to desktop";
         }
         .${
           hostName

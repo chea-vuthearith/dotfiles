@@ -69,10 +69,10 @@ pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revi
 - Check before claiming; an owner's report is a claim until you read its diff and output.
 - Answer the literal question in the first line; plain words, tables.
 - One linear PR stack; one writer per shared file; one agent per host at a time.
-- **Watch the host's resources.** The `Host:` line in your system prompt names the machine. Unless it is `desktop`, run locally only what is quick
-  and light (reads, small edits, single fast checks); send every mid-weight or heavier job (test suites, builds,
-  browsers, containers, model runs) to a dev server: `GroundupDev` for Groundup work, `desktop` for everything
-  else. Say so in every brief.
+- **Watch the host's resources.** Read the `Host:` line in your system prompt. Never build on the laptop; nix builds
+  are fine on the server and desktop. Unless you are on `desktop`, send every heavy job (test suites, browsers,
+  containers, model runs) to a dev server: `GroundupDev` for Groundup work, `desktop` for everything else. Say so
+  in every brief.
 - **Backward compatibility only for what is deployed in production** (the versions, formats and data the live
   boxes run), not for `main` or tags nothing runs. Never between PRs of one stack: a PR needs no fallback, shim or
   version check for a lower PR's unmerged state. Say so in every brief and check it in every review.
