@@ -172,6 +172,8 @@ in {
               ''
             }/.omp/agent/extensions/herdr-omp-agent-state.ts";
           };
+          # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
+          "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
         };
       under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;
     in
