@@ -128,13 +128,13 @@ reads it in Vikunja's web UI; agents only go through this tool, so the backend c
 
 | Action | Parameters | Effect |
 |---|---|---|
-| `list` | `project?`, `state?` | cards with state, labels and fields |
+| `list` | `project?`, `state?` | open cards (all but Done) with state, labels and fields; `state: Done` for the history |
 | `get` | `task` | one card, its text, notes and URL |
 | `add` | `project?`, `title`, `fields?`, `text?`, `labels?` | new card in Backlog; `session` defaults to the caller's |
 | `move` | `task`, `state`, `blocker?`, `needs_user?`, `pr?` | Blocked needs `blocker`; `needs_user` adds the `needs-kuro` label; leaving Blocked clears both; Doing records the caller's session |
 | `update` | `task`, `fields?`, `title?`, `text?` | set fields (empty string clears one) |
 | `note` | `task`, `text` | comment on the card |
-| `stale` | `project?`, `hours` | open cards with no check-in for `hours` |
+| `stale` | `project?`, `hours` | Doing cards, and Blocked ones without `needs-kuro`, with no check-in for `hours` |
 
 Card fields (`owner`, `session`, `branch`, `worktree`, `pr`, `blocker`, `checkin`) are `key: value` lines at the
 top of the Vikunja description, above a rule; the free text sits below it. Every write stamps `checkin`.
@@ -143,6 +143,8 @@ Filter for work waiting on the user with the `needs-kuro` label.
 Config: `~/.config/board/config.json` `{"url": "http://server:3456", "tokenFile": "/run/secrets/vikunja-token"}`
 (written by the Vikunja module); `BOARD_URL` and `BOARD_TOKEN` override it.
 
-The client is `../lib/board.ts`, shared with `spawn_owner` (and the away `checkin`). Both tools are deployed
-from one store copy of `modules/base/ai/omp` (`"${./omp}/tools/…"` in `ai/default.nix`): Bun resolves a
-module's imports from its real path, so a tool linked as its own store file could not import `../lib/`.
+The client is `../lib/board.ts`, shared with `spawn_owner` and the away `checkin` (`extensions/telegram.ts`).
+All three are linked from one derivation, `omp` in `ai/default.nix`: a copy of `modules/base/ai/omp` with
+telegram's placeholders filled in. Bun resolves a module's imports from its real path, so a file linked as its
+own store path could not import `../lib/`. Find-or-create of a project, its buckets or a label runs under
+`~/.local/state/omp/board.lock`, so concurrent agents on one machine do not create duplicates.

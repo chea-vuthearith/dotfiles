@@ -17,9 +17,10 @@ const factory: CustomToolFactory = (pi) => {
       "Update your card the moment its state changes: start → move Doing; blocked → move Blocked with `blocker` " +
       `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); PR opened → ` +
       "move Review with `pr`; finished → move Done. Add a short `note` at each meaningful step (spec ready, tests pass, " +
-      "deploy waiting on the user). Actions: list {project?, state?}, get {task}, add {project?, title, fields?, text?, " +
-      "labels?}, move {task, state, blocker?, needs_user?, pr?}, update {task, fields?, title?, text?}, note {task, text}, " +
-      "stale {project?, hours}. `project` defaults to the current repo's name. Card fields: " +
+      "deploy waiting on the user). Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
+      "add {project?, title, fields?, text?, labels?}, move {task, state, blocker?, needs_user?, pr?}, update {task, fields?, " +
+      `title?, text?}, note {task, text}, stale {project?, hours} (Doing, and Blocked without ${NEEDS_USER}, with no ` +
+      "check-in for `hours`). `project` defaults to the current repo's name. Card fields: " +
       `${FIELDS.join(", ")} (checkin is stamped on every write; session defaults to this session on add). ` +
       "If the board is unreachable the tool errors: keep working and say so in your reply.",
     parameters: z.object({

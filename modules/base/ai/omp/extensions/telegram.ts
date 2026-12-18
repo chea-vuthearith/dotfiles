@@ -388,15 +388,24 @@ export default function (pi: ExtensionAPI) {
       // The check-in also goes on this session's board card as a note (which keeps the card off `board stale`);
       // moves stay explicit `board move` calls: done here means this turn's work, not the PR.
       let boardLine: string;
+      let common: string | undefined;
       try {
-        const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: ctx.cwd, encoding: "utf8" });
-        const board = new Board();
-        const card = await board.bySession(path.basename(path.dirname(common.trim())), entry.session);
-        if (card) await board.note(card.id, `checkin ${state}: ${entry.summary}`);
-        boardLine = card ? `Noted on board card #${card.id}.` : "No open board card has this session.";
-      } catch (e) {
-        boardLine = `board not updated: ${e instanceof Error ? e.message.trim() : e}`;
-      }
+        common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+          cwd: ctx.cwd,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      } catch {}
+      if (common === undefined) boardLine = "Not in a repo: no board card.";
+      else
+        try {
+          const board = new Board();
+          const card = await board.bySession(path.basename(path.dirname(common.trim())), entry.session);
+          if (card) await board.note(card.id, `checkin ${state}: ${entry.summary}`);
+          boardLine = card ? `Noted on board card #${card.id}.` : "No open board card has this session.";
+        } catch (e) {
+          boardLine = `board not updated: ${e instanceof Error ? e.message.trim() : e}`;
+        }
       return result(`${reply[state]} ${boardLine}`);
     },
   });
