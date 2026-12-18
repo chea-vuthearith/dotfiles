@@ -86,7 +86,8 @@ pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revi
   it as one dated line to `done.md`, an append-only log read only when asked about history. Decisions that still
   constrain open work stay.
 - **Worktrees only through `wt`.** `wt add` / `wt rm` / `wt adopt`, never `git worktree add` or `omp worktree`
-  directly, on any host; `wt` keeps the one registry of every worktree. Every brief repeats this rule. Run
+  directly, on any host; `wt` keeps the one registry of every worktree. The `worktree-guard` omp extension refuses
+  those raw commands in bash calls (`git worktree list` stays allowed). Every brief repeats this rule. Run
   `wt ls --all-hosts` before reporting status or cleaning up: `LEAK` (unregistered) and `STALE` (registered but
   missing) rows need a fix in the same turn; find a leak's purpose from team notes and agent history before
   asking the user.

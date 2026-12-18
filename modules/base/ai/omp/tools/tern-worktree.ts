@@ -1,5 +1,5 @@
 // omp custom tool: tern_worktree
-// Creates a git worktree with `omp worktree add`, moves this omp session there with /move once
+// Creates a git worktree with `wt add` (registered), moves this omp session there with /move once
 // the current turn ends, then delivers "continue" so the agent resumes without user input.
 // Tern only: /move has to be typed into this agent's pane.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
@@ -84,7 +84,11 @@ const factory: CustomToolFactory = (pi) => {
       const dest = join(homedir(), "worktrees", name, params.branch.replaceAll("/", "-"));
 
       step(`Creating worktree ${dest}…`);
-      await run("omp", ["worktree", "add", "-q", "-C", root, "-b", params.branch, dest, params.base ?? "HEAD"], signal);
+      await run(
+        "wt",
+        ["add", "-C", root, "-b", params.branch, dest, params.base ?? "HEAD", "--for", `tern_worktree session move: ${params.branch}`],
+        signal,
+      );
 
       const logDir = join(homedir(), ".local/state/omp-orchestrator", name, "team/tern-worktree");
       mkdirSync(logDir, { recursive: true });

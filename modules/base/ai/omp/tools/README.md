@@ -7,7 +7,7 @@ them at startup; restart omp (or start a new session) after `nixos-rebuild switc
 
 Moves the calling omp agent into a new git worktree, in one call. Tern only.
 
-1. `omp worktree add -C <repo root> -b <branch> ~/worktrees/<repo>/<branch-slug> <base>`
+1. `wt add -C <repo root> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for "tern_worktree session move: <branch>"`
    creates the worktree (`base` defaults to `HEAD`; `<repo>` is the main checkout's folder name,
    also when called from a linked worktree).
 2. After the turn ends, `/move <worktree>` is typed into the agent's pane (`$TERN_PANE`),
@@ -39,7 +39,7 @@ Log: `~/.local/state/omp-orchestrator/<repo>/team/tern-worktree/<time>.log`.
 ### Manual fallback
 
 ```bash
-omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> HEAD
+wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> HEAD --for "<purpose>"
 ```
 
 Then type `/move <worktree>` in omp while it is idle, then `continue`.
