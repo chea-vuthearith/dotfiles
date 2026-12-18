@@ -1,21 +1,18 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # What waits on kuro (./commitments.py): Gmail + Google Chat (daily, local Ollama digests them
-  # into Calendar/Tasks reminders), Gemini meeting notes and GitHub notifications (every 10 min)
-  # go into a triage queue; a Telegram bot posts each with Do / Skip / Snooze, and Do hands it to
-  # the repo's orchestrator agent in Tern (tab orch-<repo>, spawned with omp if missing).
-  # `commitments run` (also over ssh) starts a scan now. Mail never leaves the server.
+  # What waits on kuro (./commitments.py): Google Chat (read-only), Gemini meeting notes and
+  # GitHub notifications become cards on the Vikunja board (repo project, else "Inbox"), every
+  # 10 min; a card kuro moves to Tasked goes to the repo's orchestrator agent in Tern (tab
+  # orch-<repo>, revived or spawned with omp if dead or missing). `commitments run` polls now.
   #
-  # Google side: project chea-commitments (Gmail, Chat, Calendar, Tasks, People, Drive APIs on),
-  # Internal OAuth consent screen, Desktop OAuth client commitments-cli, and the Chat API
-  # "Configuration" page filled in (required even for user-auth calls).
-  #
-  # sops secret commitments-google (owned by kuro): authorized-user JSON (client_id,
-  # client_secret, refresh_token; scopes include drive.readonly for the meeting notes) merged
-  # with {calendarId, taskListId} of the "Commitments" calendar and task list.
-  # GitHub uses the server's `gh` login (kuro is a groundup-ai collaborator without admin, so
-  # notifications are polled; webhooks need repo admin).
+  # Google side: project chea-commitments (Chat, People, Drive APIs on), Internal OAuth consent
+  # screen, Desktop OAuth client commitments-cli, Chat API "Configuration" page filled in.
+  # sops secret commitments-google (owned by kuro): authorized-user JSON from `commitments auth`
+  # (scopes: drive.readonly, chat.messages.readonly, chat.spaces.readonly, directory.readonly,
+  # openid email profile). Refresh tokens of this custom client survive Workspace session
+  # control (the Nov 6 token still refreshed on Dec 19); gcloud's own client would not.
+  # GitHub uses the server's `gh` login (no repo admin, so notifications are polled).
   flake.modules.nixos.host-server = {
     sops.secrets.commitments-google.owner = username;
   };
@@ -25,65 +22,50 @@ in {
     pkgs,
     ...
   }: let
-    secrets = osConfig.sops.secrets;
-    commitments = pkgs.writers.writePython3Bin "commitments" {
+    script = pkgs.writers.writePython3Bin "commitments" {
       flakeIgnore = ["E501" "W503" "E203"];
     } (builtins.readFile ./commitments.py);
+    # The build fails unless the Chat read-only guard refuses writes.
+    commitments = pkgs.runCommand "commitments-checked" {} ''
+      ${script}/bin/commitments selftest
+      ln -s ${script} $out
+    '';
     env = [
-      "CREDENTIALS=${secrets.commitments-google.path}"
+      "CREDENTIALS=${osConfig.sops.secrets.commitments-google.path}"
       "MODEL=qwen2.5:3b"
       "GH=${pkgs.gh}/bin/gh"
-      "TELEGRAM_TOKEN_FILE=${secrets.telegram-bot-token.path}"
-      "TELEGRAM_CHAT_ID=1176935257" # as in base/ai/telegram.nix
+      # The board lib is the only Vikunja client; it imports only node builtins, so the lone file runs.
+      "BOARD=${pkgs.bun}/bin/bun ${../../base/ai/omp/lib/board.ts}"
       # dispatch runs tern, tern-msg (socat, jq) and omp from the user profile
       "PATH=/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
     ];
-    # One StateDirectory for all three: queue.json is shared (flock'd).
-    service = description: mode: extra: {
-      Unit = {
-        Description = description;
-        # Skip until the host can decrypt the Google credentials.
-        ConditionPathExists = secrets.commitments-google.path;
+    service = description: mode: {
+      Unit.Description = description;
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${commitments}/bin/commitments ${mode}";
+        StateDirectory = "commitments";
+        Environment = env;
       };
-      Service =
-        {
-          ExecStart = "${commitments}/bin/commitments ${mode}";
-          StateDirectory = "commitments";
-          Environment = env;
-        }
-        // extra;
+    };
+    timer = description: calendar: {
+      Unit.Description = description;
+      Timer = {
+        OnCalendar = calendar;
+        Persistent = true;
+      };
+      Install.WantedBy = ["timers.target"];
     };
   in {
     home.packages = [commitments];
 
     systemd.user.services = {
-      commitments = service "Digest Gmail and Google Chat into reminders and the triage queue" "scan" {Type = "oneshot";};
-      commitments-watch = service "Queue new Gemini meeting notes and GitHub notifications" "watch" {Type = "oneshot";};
-      commitments-bot =
-        service "Telegram triage of the commitments queue" "bot" {
-          Restart = "always";
-          RestartSec = "30s";
-        }
-        // {Install.WantedBy = ["default.target"];};
+      commitments = service "File Chat, meeting and GitHub commitments as board cards" "poll";
+      commitments-dispatch = service "Send board cards moved to Tasked to repo orchestrators" "dispatch";
     };
-
     systemd.user.timers = {
-      commitments = {
-        Unit.Description = "Scan Gmail and Google Chat daily at midnight";
-        Timer = {
-          OnCalendar = "*-*-* 00:00:00";
-          Persistent = true;
-        };
-        Install.WantedBy = ["timers.target"];
-      };
-      commitments-watch = {
-        Unit.Description = "Check for new meeting notes and GitHub notifications every 10 minutes";
-        Timer = {
-          OnCalendar = "*:0/10";
-          Persistent = true;
-        };
-        Install.WantedBy = ["timers.target"];
-      };
+      commitments = timer "Poll commitments every 10 minutes" "*:0/10";
+      commitments-dispatch = timer "Dispatch Tasked board cards every minute" "*:*";
     };
   };
 }
