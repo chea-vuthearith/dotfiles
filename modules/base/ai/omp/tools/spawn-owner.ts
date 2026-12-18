@@ -100,7 +100,7 @@ const factory: CustomToolFactory = (pi) => {
             {
               name: p.owner,
               task: `Read your brief ${brief} first and follow it. Work only in ${worktree}.`,
-              solutionSpace: p.purpose,
+              solutionSpace: p.mode === "SPEC-ONLY" ? "design open; spec with the user before any edit" : "design fixed by the approved spec",
             },
           ],
         },
