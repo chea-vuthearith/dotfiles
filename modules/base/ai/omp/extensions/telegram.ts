@@ -181,13 +181,16 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }] }
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every session polls it: while it is
-  // set, a session that is working or worked in the last ACTIVE_MINUTES gets a [self-check] turn (or a steer while
-  // busy) every SELF_CHECK_MINUTES, so work in flight with no live owner (a parked subagent's "watcher", a detached
-  // run) is noticed. Sessions left idle longer than that are not woken.
+  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it:
+  // while it is set, a session that is working or worked in the last ACTIVE_MINUTES gets a [self-check] turn (or a
+  // steer while busy) every SELF_CHECK_MINUTES, so work in flight with no live owner (a parked subagent's "watcher",
+  // a detached run) is noticed. Sessions left idle longer than that are not woken. Subagent sessions load this
+  // extension too but are skipped: their owner checks them, and a self-check sent after one finished revives it.
+  let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
   let busy = false;
-  let lastActive = Date.now();
-  pi.on("agent_start", () => {
+  let lastActive = 0;
+  pi.on("agent_start", (_event, ctx) => {
+    main = ctx.agent.kind === "main";
     busy = true;
     lastActive = Date.now();
   });
@@ -197,6 +200,7 @@ export default function (pi: ExtensionAPI) {
   });
   let nextCheck: number | undefined;
   const poll = setInterval(() => {
+    if (!main) return;
     if (!existsSync(AWAY_FILE)) {
       nextCheck = undefined;
       return;
@@ -210,6 +214,7 @@ export default function (pi: ExtensionAPI) {
     }
   }, 60_000);
   poll.unref();
+  pi.on("session_shutdown", () => clearInterval(poll));
 
   pi.registerCommand("away", {
     description: "You are leaving: Telegram pings allowed, every active omp session on this machine self-checks every 30 min",
