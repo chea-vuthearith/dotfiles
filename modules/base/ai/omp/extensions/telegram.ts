@@ -16,7 +16,7 @@
 // files into INBOX_DIR/<date>/ on this machine and then acknowledges the updates. The bot is shared by
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -33,6 +33,7 @@ const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const CHECKINS_FILE = path.join(path.dirname(AWAY_FILE), "checkins.jsonl");
+const CHECKS_FILE = path.join(path.dirname(AWAY_FILE), "checks.jsonl"); // every self- and stuck-check, with its outcome
 const SELF_CHECK_MINUTES = 30;
 const SELF_CHECK_PROMPT =
   "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
@@ -49,6 +50,40 @@ const STUCK_PROMPT =
   "waiting on the same thing. Check that what you wait on is still alive and moving (its process, job, agent, " +
   "remote run, logs); if it is broken or hung, fix or restart it, otherwise keep waiting. This is not the user: " +
   "they stay away. No report: reply in at most one line.\n\nWaiting on: ";
+// Away goals: /away reaches every main session on this machine through the shared flag. A working session (mid-turn,
+// or with running background jobs or subagents) is told to refresh its todo list; at that turn's end, open todos put
+// it in omp goal mode with this objective, so goal continuation keeps it working until the todos are done. Idle
+// sessions get nothing. A session with a goal of its own keeps it; /back leaves away goals running until they complete.
+const AWAY_TODO_PROMPT =
+  "[away] kuro is away. Update your todo list now: put back every unfinished step of what kuro assigned this " +
+  "session, including work delegated to your subagents and background jobs, each item checkable. Pull it from the " +
+  "conversation, your notes and your board cards. Then keep working.";
+const AWAY_GOAL_OBJECTIVE =
+  "kuro is away. Complete every item in your todo list: everything kuro assigned this session. Complete the goal " +
+  "only when each item is done with direct evidence; items blocked on kuro go to Blocked with needs_user and count " +
+  "as handled.";
+const AWAY_GOAL_KICK = "[away-goal] kuro is away and goal mode is on for this session's open todos. Work toward the goal.";
+
+interface TodoPhase {
+  name: string;
+  tasks: { content: string; status: string }[];
+}
+
+// The latest todo list on the branch, read the way omp's tools/todo.ts does (a todo tool result or a /todo edit).
+function latestTodos(entries: { type: string; customType?: string; data?: unknown; message?: unknown }[]): TodoPhase[] {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    let phases: unknown;
+    if (e.type === "custom" && e.customType === "user_todo_edit") phases = (e.data as { phases?: unknown } | undefined)?.phases;
+    else if (e.type === "message") {
+      const m = e.message as { role?: string; toolName?: string; isError?: boolean; details?: { op?: unknown; phases?: unknown } };
+      if (m.role !== "toolResult" || m.toolName !== "todo" || m.isError || m.details?.op === "view") continue;
+      phases = m.details?.phases;
+    } else continue;
+    if (Array.isArray(phases)) return phases as TodoPhase[];
+  }
+  return [];
+}
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -234,10 +269,46 @@ export default function (pi: ExtensionAPI) {
   let restored = false;
   let progressAt = Date.now(); // last turn start or finished tool other than `wait`
   let waitingOn = "nothing yet"; // the latest tool started, or the latest wait result
+  let sessionCtx: ExtensionContext | undefined; // latest context, for the timers
+  let goalPending = false; // the todo refresh went out: decide on the away goal at the next turn end
+  const goalActive = () => sessionCtx?.sessionModes?.getState().goal.status === "active";
+  // `sessionModes` exists in interactive sessions only (undefined in RPC/print modes and subagents).
+  const awayBegan = () => {
+    const modes = sessionCtx?.sessionModes;
+    if (goalPending || !modes || modes.getState().goal.status !== "inactive") return;
+    if (!busy && !sessionCtx?.getAsyncJobSnapshot()?.running.length) return;
+    goalPending = true;
+    // steers a streaming turn; starts one in a session idle on its background work
+    pi.sendUserMessage(AWAY_TODO_PROMPT).catch((e: unknown) => console.error(`telegram: away todo refresh not sent: ${e}`));
+  };
+  const decideGoal = async (tries = 0) => {
+    goalPending = false;
+    const ctx = sessionCtx;
+    const modes = ctx?.sessionModes;
+    if (!ctx || !modes || !existsSync(AWAY_FILE) || modes.getState().goal.status !== "inactive") return;
+    const todos = latestTodos(ctx.sessionManager.getBranch() as Parameters<typeof latestTodos>[0]);
+    if (!todos.some((p) => p.tasks.some((t) => t.status === "pending" || t.status === "in_progress"))) return;
+    const marker: Record<string, string> = { completed: "x", in_progress: "/", abandoned: "-" };
+    const list = todos
+      .map((p) => [`# ${p.name}`, ...p.tasks.map((t) => `- [${marker[t.status] ?? " "}] ${t.content}`)].join("\n"))
+      .join("\n\n");
+    const res = await modes.set({ mode: "goal", action: "enter", objective: `${AWAY_GOAL_OBJECTIVE}\n\nTodo list now:\n${list}` });
+    if (!res.ok) {
+      if (res.code === "busy" && tries < 60) setTimeout(() => decideGoal(tries + 1), 5_000).unref();
+      else console.error(`telegram: away goal not set: ${res.code}: ${res.message}`);
+      return;
+    }
+    // omp schedules goal continuation only when it next waits for input; kick a session that went idle meanwhile
+    setTimeout(() => {
+      if (!busy && goalActive())
+        pi.sendUserMessage(AWAY_GOAL_KICK).catch((e: unknown) => console.error(`telegram: away-goal kick not sent: ${e}`));
+    }, 3_000).unref();
+  };
   const describe = (name: string, args: unknown, intent?: string) =>
     `${name}${intent ? ` (${intent})` : ""}: ${JSON.stringify(args ?? {}).slice(0, 300)}`;
   const waitingFor = () => `${waitingOn}; no progress for ${Math.round((Date.now() - progressAt) / 60_000)} min`;
   pi.on("agent_start", (_event, ctx) => {
+    sessionCtx = ctx;
     main = ctx.agent.kind === "main";
     busy = true;
     checkedInDone = false;
@@ -253,21 +324,71 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_execution_end", (event) => {
     if (event.toolName !== "wait") {
       progressAt = Date.now();
+      if (check) {
+        if (event.toolName !== "checkin") check.tools++;
+        const details = (event.result as { details?: { op?: unknown } } | undefined)?.details;
+        if (event.toolName === "todo" && !event.isError && details?.op !== "view") check.todo = true;
+      }
       return;
     }
     const content = (event.result as { content?: { type: string; text?: string }[] } | undefined)?.content;
     const text = content?.map((c) => c.text ?? "").join("").replace(/\s+/g, " ").trim();
     if (text) waitingOn = `wait, last result: ${text.slice(0, 400)}`;
   });
-  pi.on("agent_end", (event) => {
+  pi.on("agent_end", (event, ctx) => {
+    sessionCtx = ctx;
+    if (goalPending) void decideGoal(); // the turn that got the todo refresh is over
+    if (check)
+      for (const m of event.messages as { role?: string; usage?: { totalTokens?: number; cost?: { total?: number } } }[]) {
+        if (m.role !== "assistant" || !m.usage) continue;
+        check.tokens += m.usage.totalTokens ?? 0;
+        check.cost += m.usage.cost?.total ?? 0;
+      }
     if (event.willContinue) {
       // omp resumes it itself (continuation or awaited background work): still working, still waiting
       waitingOn = `omp background work that resumes this session (after ${waitingOn})`;
       return;
     }
     busy = false;
+    logCheck();
     onChecklist = !checkedInDone;
   });
+  // The model can't see the away flag: while it is set, tell a main session without a goal that work given now
+  // starts with a check-in, which puts it in goal mode (see `checkin`).
+  pi.on("before_agent_start", (event, ctx) => {
+    if (ctx.agent.kind !== "main" || !existsSync(AWAY_FILE) || ctx.sessionModes?.getState().goal.status !== "inactive") return;
+    return {
+      systemPrompt: [
+        ...event.systemPrompt,
+        "The user is away now. If this message gives you work, call `checkin` (`assigned`) before anything else.",
+      ],
+    };
+  });
+  // Every [self-check] and [stuck-check] goes to CHECKS_FILE with the outcome of the turn it caused, to judge whether
+  // they find real unfinished work (a working/assigned check-in plus at least one tool call) or only reconfirm.
+  type Check = { time: string; kind: "self" | "stuck"; why: string; tools: number; todo: boolean; tokens: number; cost: number };
+  let check: (Check & { checkin?: { state: string; summary: string } }) | undefined;
+  const logCheck = () => {
+    if (!check) return;
+    const line = {
+      ...check,
+      host: hostname(),
+      session: sessionCtx?.sessionManager.getSessionId(),
+      cost: Math.round(check.cost * 10_000) / 10_000,
+      found: (check.checkin?.state === "working" || check.checkin?.state === "assigned") && check.tools > 0,
+    };
+    check = undefined;
+    try {
+      appendFileSync(CHECKS_FILE, `${JSON.stringify(line)}\n`);
+    } catch (e) {
+      console.error(`telegram: check not logged: ${e}`);
+    }
+  };
+  const sendCheck = (kind: Check["kind"], why: string, prompt: string) => {
+    logCheck(); // a check still in flight is logged with what it did so far
+    check = { time: new Date().toISOString(), kind, why, tools: 0, todo: false, tokens: 0, cost: 0 };
+    pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: ${kind}-check not sent: ${e}`));
+  };
   // Running /away while already away also touches RECHECK_FILE: every session then checks at once, with every idle
   // session put on the checklist, and its 30-minute timer restarts. A request older than this session's start is
   // ignored. fs.watch makes both files take effect at once in every session; the minute poll is the fallback and
@@ -290,25 +411,28 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     if (busy && Date.now() - progressAt >= STUCK_HOURS * 3_600_000) {
-      const msg = STUCK_PROMPT + waitingFor();
+      const why = waitingFor();
       progressAt = Date.now(); // next stuck-check after another STUCK_HOURS without progress
-      pi.sendUserMessage(msg).catch((e: unknown) => console.error(`telegram: stuck-check not sent: ${e}`));
+      sendCheck("stuck", why, STUCK_PROMPT + why);
     }
     const recheck = recheckStamp();
     if (recheck && recheck !== seenRecheck) {
       seenRecheck = recheck; // /away again: check now, idle sessions included
       nextCheck = Date.now();
       if (!busy) onChecklist = true;
+      awayBegan(); // a working session without a goal refreshes its todo again
     } else if (nextCheck === undefined) {
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
       onChecklist = false; // only turns that end while away count
+      awayBegan();
       return;
     }
     if (Date.now() < nextCheck) return;
     nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
-    if (busy || !(onChecklist || assignment)) return;
+    // an active goal keeps the session working through omp's goal continuation: no self-check on top of it
+    if (busy || goalActive() || !(onChecklist || assignment)) return;
     const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
-    pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
+    sendCheck("self", onChecklist ? "idle on checklist" : `idle with assignment: ${assignment}`, prompt);
   };
   const poll = setInterval(tick, 60_000);
   poll.unref();
@@ -323,7 +447,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed; idle omp sessions self-check every 30 min until they check in done. Again while away: check every idle session now",
+    description: "You are leaving: Telegram pings allowed; sessions with open work enter goal mode; idle omp sessions self-check every 30 min until they check in done. Again while away: check every idle session now",
     handler: async (args, ctx) => {
       const again = existsSync(AWAY_FILE);
       setAway(args.trim() || "left unattended");
@@ -331,7 +455,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(
         again
           ? "Away again: every idle session self-checks now; the 30-min timer restarts."
-          : `Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
+          : `Away set. Sessions with open work enter goal mode; sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
         "info",
       );
     },
@@ -355,7 +479,8 @@ export default function (pi: ExtensionAPI) {
       "you then get a [self-check] every 30 minutes whenever you are idle, until you check in `done`. At the end " +
       "of every [self-check], call it once, then end your turn: `done` only when all assigned work is finished and " +
       "its results delivered, with nothing left to run or wait for (this also clears a registered assignment); " +
-      "waiting on something is `working`, and you are asked again in 30 minutes.",
+      "waiting on something is `working`, and you are asked again in 30 minutes. While the user is away, call it " +
+      "(`assigned` or `working`) first whenever they give you work: it then puts this session in goal mode on its todo list.",
     parameters: z.object({
       state: z.enum(["assigned", "working", "done"]),
       summary: z
@@ -366,6 +491,7 @@ export default function (pi: ExtensionAPI) {
       if (state === "assigned") assignment = summary.trim();
       if (state === "done") assignment = undefined;
       checkedInDone = state === "done";
+      if (check) check.checkin = { state, summary: summary.trim() };
       const entry = {
         time: new Date().toISOString(),
         host: hostname(),
@@ -406,7 +532,14 @@ export default function (pi: ExtensionAPI) {
         } catch (e) {
           boardLine = `board not updated: ${e instanceof Error ? e.message.trim() : e}`;
         }
-      return result(`${reply[state]} ${boardLine}`);
+      // While away, a check-in that takes on work (kuro messaged an idle session) joins goal mode like a session
+      // that was busy at /away: refresh the todo in this turn, then the goal is set at its end.
+      let awayLine = "";
+      if (state !== "done" && main && existsSync(AWAY_FILE) && sessionCtx?.sessionModes?.getState().goal.status === "inactive") {
+        goalPending = true;
+        awayLine = `\n\n${AWAY_TODO_PROMPT} (Skip the update if you already did it this turn.) At the end of this turn, open todos put this session in goal mode.`;
+      }
+      return result(`${reply[state]} ${boardLine}${awayLine}`);
     },
   });
 
