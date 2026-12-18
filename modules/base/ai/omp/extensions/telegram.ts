@@ -4,8 +4,8 @@
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
 // or the away flag set via `telegram away` after kuro says he is leaving.
-// The flag is per machine (shared by all omp sessions) and is cleared by `telegram back` or by
-// kuro typing into any omp session on this machine.
+// The flag is per machine (shared by all omp sessions) and is cleared only by `telegram back`, which agents call
+// when kuro explicitly says he is back: typing into a session or answering an ask does not clear it.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
@@ -168,20 +168,9 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }] }
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // kuro typing into a session means he is at this machine. Agent messages (tern-msg) and the
-  // "continue" from tern_worktree / tern-ship arrive as input too, so they do not count.
-  pi.on("input", (event) => {
-    if (event.source !== "interactive") return;
-    const text = event.text.trim();
-    if (text.startsWith("[tern from:") || text.startsWith("continue")) return;
-    rmSync(AWAY_FILE, { force: true });
-  });
-
   // The timer starts when the ask actually runs (tool_execution_start, after earlier tools in its batch)
   // and tool_execution_end fires for every outcome (answered, cancelled, errored, aborted), so it is always cleared.
-  // An ask answered after its ping fired means kuro is back, so that also clears the away flag.
   const askTimers = new Map<string, NodeJS.Timeout>();
-  const askPinged = new Set<string>();
   pi.on("tool_execution_start", (event, ctx) => {
     if (event.toolName !== "ask") return;
     const args = event.args;
@@ -191,7 +180,6 @@ export default function (pi: ExtensionAPI) {
       event.toolCallId,
       setTimeout(() => {
         askTimers.delete(event.toolCallId);
-        askPinged.add(event.toolCallId);
         const question = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1500);
         try {
           setAway("ask unanswered");
@@ -207,7 +195,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_execution_end", (event) => {
     clearTimeout(askTimers.get(event.toolCallId));
     askTimers.delete(event.toolCallId);
-    if (askPinged.delete(event.toolCallId) && !event.isError) rmSync(AWAY_FILE, { force: true });
   });
 
   pi.registerTool({
@@ -224,7 +211,7 @@ export default function (pi: ExtensionAPI) {
       "It is refused unless the user is away (laptop lid closed, or the away flag is set); then ask in the session instead. " +
       "`file`: absolute path of a file to send with the ping (message becomes its caption, max 1024 chars). " +
       "`away`: call when the user says they are leaving you unattended. " +
-      "`back`: call when the user says they are back. " +
+      "`back`: call only when the user explicitly says they are back; a message from them while away does not count. " +
       "`status`: check whether the user is away. " +
       "`read`: fetch messages the user sent the bot (text, photos, documents); files are downloaded and their absolute paths returned. " +
       "Use it when the user says they sent you something on Telegram. Always allowed. Each message is returned once, " +
