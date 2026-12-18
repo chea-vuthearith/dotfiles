@@ -43,3 +43,23 @@ omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> HEAD
 ```
 
 Then type `/move <worktree>` in omp while it is idle, then `continue`.
+
+## `pr_publish`
+
+Checks and publishes a PR body the agent wrote; the `pr-description` skill says when to use it.
+The work is the `pr-publish` script (`pr-publish.sh`, packaged in `../../default.nix`); the tool
+only maps parameters to flags.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `pr`, `repo` | PR number or URL; `owner/name` (default: repo of the current folder) |
+| `body_file` | Markdown body; the line `<!-- pr_publish:images -->` marks where the image table goes |
+| `title` | new title (optional) |
+| `images` | `[{path, label, caption?}]`: label is the column (Before, After), caption the row |
+| `dry_run` | default `true`: checks only, shows the rendered body, uploads nothing |
+| `confirm` | allow a non-draft PR or one authored by someone other than the `gh` user |
+
+Steps: PR guard (draft, author) → banned patterns from `skills/pr-description/banned.tsv` and
+`vale` with `~/.config/vale/.vale.ini`, both on the body file with its line numbers → stop on
+findings (vale errors only; warnings are reported) → `gh attach` each file → table →
+`gh pr edit --body-file` → re-fetch, `gh attach download` every URL (non-empty), diff intended vs fetched.
