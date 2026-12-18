@@ -32,13 +32,13 @@ Two kinds of ping:
 - **The user explicitly told you to ping, message or send them something** (now, or when a task finishes or fails): ping with `force: true`. It sends whether or not they are away, and the blocker-only limit does not apply. Attach a file with `file` (absolute path).
 - **Pinging on your own, without that instruction**: a normal ping, no `force`. Only when you are blocked and need the user; it is refused unless they are away. One ping per blocker, then end your turn; the user answers in the session.
 
-Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` only when they explicitly say they are back. A message from them while away (a question, a new instruction, a reply) does not mean they are back: they stay away, for `telegram` and for the Unattended rules below.
+The user sets away with `/away` and clears it with `/back`; you cannot change it (`telegram status` reads it). A message from them while away (a question, a new instruction, a reply) does not mean they are back.
 
 When the user says they sent you something on Telegram (a photo, a file, a message), call `telegram` with `action: "read"`. It downloads the files and returns their absolute paths; read them from there. Each message is returned once, on whichever machine reads first.
 
 # Unattended
 
-While the user is away, `telegram away` makes this session get a `[self-check]` turn every 30 minutes until `telegram back`. Follow it: every piece of work in flight needs a live owner that will report its result.
+While the user is away, every active session gets a `[self-check]` turn every 30 minutes. Follow it: every piece of work in flight needs a live owner that will report its result.
 
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.

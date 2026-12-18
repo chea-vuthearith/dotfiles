@@ -3,10 +3,9 @@
 // Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
-// or the away flag set via `telegram away` after kuro says he is leaving.
-// The flag is per machine (shared by all omp sessions) and is cleared only by `telegram back`, which agents call
-// when kuro explicitly says he is back: typing into a session or answering an ask does not clear it. While the flag
-// is set, the session that set it gets a [self-check] turn every SELF_CHECK_MINUTES.
+// or the away flag, which kuro sets with /away and clears with /back in any omp session. The flag is per machine
+// (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
+// While it is set, every active session gets a [self-check] turn every SELF_CHECK_MINUTES.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
@@ -29,6 +28,7 @@ const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const SELF_CHECK_MINUTES = 30;
+const ACTIVE_MINUTES = 60; // a session idle longer than this when /away is set is not woken
 const SELF_CHECK_PROMPT =
   "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
   "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
@@ -175,22 +175,50 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }] }
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // Self-check while away: the session that called `telegram away` gets a turn every SELF_CHECK_MINUTES (or a steer
-  // while busy) until `telegram back`, or until another session cleared the flag. Work in flight with no live owner
-  // (a parked subagent's "watcher", a detached run) is otherwise never noticed.
-  let selfCheck: NodeJS.Timeout | undefined;
-  const stopSelfCheck = () => {
-    clearInterval(selfCheck);
-    selfCheck = undefined;
-  };
-  const startSelfCheck = () => {
-    stopSelfCheck();
-    selfCheck = setInterval(() => {
-      if (!existsSync(AWAY_FILE)) return stopSelfCheck();
-      pi.sendUserMessage(SELF_CHECK_PROMPT);
-    }, SELF_CHECK_MINUTES * 60_000);
-    selfCheck.unref();
-  };
+  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every session polls it: while it is
+  // set, a session that is working or worked in the last ACTIVE_MINUTES gets a [self-check] turn (or a steer while
+  // busy) every SELF_CHECK_MINUTES, so work in flight with no live owner (a parked subagent's "watcher", a detached
+  // run) is noticed. Sessions left idle longer than that are not woken.
+  let busy = false;
+  let lastActive = Date.now();
+  pi.on("agent_start", () => {
+    busy = true;
+    lastActive = Date.now();
+  });
+  pi.on("agent_end", () => {
+    busy = false;
+    lastActive = Date.now();
+  });
+  let nextCheck: number | undefined;
+  const poll = setInterval(() => {
+    if (!existsSync(AWAY_FILE)) {
+      nextCheck = undefined;
+      return;
+    }
+    if (nextCheck === undefined) {
+      if (!busy && Date.now() - lastActive > ACTIVE_MINUTES * 60_000) return;
+      nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
+    } else if (Date.now() >= nextCheck) {
+      nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
+      pi.sendUserMessage(SELF_CHECK_PROMPT).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
+    }
+  }, 60_000);
+  poll.unref();
+
+  pi.registerCommand("away", {
+    description: "You are leaving: Telegram pings allowed, every active omp session on this machine self-checks every 30 min",
+    handler: async (args, ctx) => {
+      setAway(args.trim() || "left unattended");
+      ctx.ui.notify(`Away set. Active sessions self-check every ${SELF_CHECK_MINUTES} min until /back.`, "info");
+    },
+  });
+  pi.registerCommand("back", {
+    description: "You are back: no Telegram pings, self-checks stop in every session",
+    handler: async (_args, ctx) => {
+      rmSync(AWAY_FILE, { force: true });
+      ctx.ui.notify("Back: away cleared on this machine.", "info");
+    },
+  });
 
   // The timer starts when the ask actually runs (tool_execution_start, after earlier tools in its batch)
   // and tool_execution_end fires for every outcome (answered, cancelled, errored, aborted), so it is always cleared.
@@ -234,18 +262,17 @@ export default function (pi: ExtensionAPI) {
       "(a decision, credentials, approval, a broken environment). Never for progress, results or anything you can decide yourself. " +
       "It is refused unless the user is away (laptop lid closed, or the away flag is set); then ask in the session instead. " +
       "`file`: absolute path of a file to send with the ping (message becomes its caption, max 1024 chars). " +
-      "`away`: call when the user says they are leaving you unattended. " +
-      "`back`: call only when the user explicitly says they are back; a message from them while away does not count. " +
+      "Away is set and cleared only by the user (/away, /back); a message from them while away does not mean they are back. " +
       "`status`: check whether the user is away. " +
       "`read`: fetch messages the user sent the bot (text, photos, documents); files are downloaded and their absolute paths returned. " +
       "Use it when the user says they sent you something on Telegram. Always allowed. Each message is returned once, " +
       "on whichever machine reads first.",
     parameters: z.object({
-      action: z.enum(["ping", "away", "back", "status", "read"]),
+      action: z.enum(["ping", "status", "read"]),
       message: z
         .string()
         .optional()
-        .describe("ping: the message; for an unforced ping, what blocks you and exactly what you need, one or two lines; away: optional note"),
+        .describe("ping: the message; for an unforced ping, what blocks you and exactly what you need, one or two lines"),
       force: z
         .boolean()
         .optional()
@@ -254,18 +281,6 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, { action, message, force, file }, signal, _onUpdate, ctx) {
       switch (action) {
-        case "away":
-          mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
-          writeFileSync(AWAY_FILE, `${message ?? "left unattended"} (${new Date().toISOString()})\n`);
-          startSelfCheck();
-          return result(
-            `Away flag set: urgent blocking pings will reach the user on Telegram until they return. ` +
-              `This session gets a self-check every ${SELF_CHECK_MINUTES} min until \`back\`.`,
-          );
-        case "back":
-          rmSync(AWAY_FILE, { force: true });
-          stopSelfCheck();
-          return result("Away flag cleared; no Telegram pings, no self-checks.");
         case "status":
           return result(awayReason() ?? "User is at the computer; Telegram pings are refused.");
         case "read":
