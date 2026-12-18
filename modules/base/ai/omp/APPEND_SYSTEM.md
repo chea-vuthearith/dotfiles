@@ -36,10 +36,6 @@ The user sets away with `/away` and clears it with `/back`; you cannot change it
 
 When the user says they sent you something on Telegram (a photo, a file, a message), call `telegram` with `action: "read"`. It downloads the files and returns their absolute paths; read them from there. Each message is returned once, on whichever machine reads first.
 
-# Ending a turn
-
-Track every step you still mean to do in `todo`. A turn that stops with open todos is resumed automatically, unless it ends on a question to the user, so when you need an answer make the question the last sentence of your reply. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it.
-
 # Unattended
 
 While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until it calls `checkin` with state `done`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Check in `done` only when every task you were given is complete. Ending your turn to wait for something is not done: stay in a blocking wait instead, so the session shows as running.
