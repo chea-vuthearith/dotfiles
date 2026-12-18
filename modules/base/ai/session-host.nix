@@ -1,0 +1,26 @@
+{
+  # omp extension: one `Host: <name> (<role>).` line in every session's system prompt (see the .ts header).
+  flake.modules.homeManager.base = {
+    pkgs,
+    osConfig,
+    ...
+  }: let
+    hostName = osConfig.networking.hostName;
+    extension = pkgs.replaceVars ./omp/extensions/session-host.ts {
+      inherit hostName;
+      role =
+        {
+          laptop = "kuro's laptop: no builds here, build on desktop or server";
+          desktop = "workstation, builds OK";
+          server = "headless server, builds OK, no GUI";
+        }
+        .${
+          hostName
+        };
+    };
+  in {
+    # default profile and the `personal` profile, like telegram.nix
+    home.file.".omp/agent/extensions/session-host.ts".source = extension;
+    home.file.".omp/profiles/personal/agent/extensions/session-host.ts".source = extension;
+  };
+}
