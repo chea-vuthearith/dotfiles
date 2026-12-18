@@ -38,7 +38,7 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Ending a turn
 
-Track every step you still mean to do in `todo`. A turn that stops with open todos is resumed automatically, unless it ends on a question to the user, so when you need an answer make the question the last sentence of your reply. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it.
+Track every step you still mean to do in `todo`. A turn that stops with open todos is resumed automatically, unless it ends on a question to the user, so when you need an answer make the question the last sentence of your reply, ending with `?`; a **Your turn:** line (spec-cycle) ends with `?` too. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it. A turn that ends after a `QUESTION` to another agent or a Telegram ping closes the reply with the question it waits on.
 
 # Unattended
 

@@ -24,6 +24,6 @@ says who writes the spec.
 
 ## Your turn
 Whenever the next step needs the user, end your message with a bold **Your turn:** line naming the agent,
-the keys and the questions, e.g. "**Your turn:** Alt+A → Enter on `<Owner>` → answer Q1 …, Q2 …, then say go".
+the keys and the questions, ending with `?`, e.g. "**Your turn:** Alt+A → Enter on `<Owner>` → answer Q1 …, Q2 …; ready to say go?".
 This covers spec questions, "go", questions you are blocked on, ACs only the user can check, and merge/`nsw`.
 Never leave the user to infer that it is their move.
