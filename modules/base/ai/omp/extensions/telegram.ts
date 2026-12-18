@@ -46,14 +46,6 @@ const STUCK_PROMPT =
   "waiting on the same thing. Check that what you wait on is still alive and moving (its process, job, agent, " +
   "remote run, logs); if it is broken or hung, fix or restart it, otherwise keep waiting. This is not the user: " +
   "they stay away.\n\nWaiting on: ";
-const STATUS_PROMPT =
-  "[status] Reply with a status report now, before any other work: run nothing except read-only checks the report " +
-  "needs (read a file, proc://, a job's output, a log). Report everything you own, checked now rather than repeated " +
-  "from earlier. Three groups: Working (what runs, who owns it, how far it is), Blocked (on what, what unblocks it, " +
-  "whether you need the user), Pending (queued next, in order). Then deadlines and risks. Post the report to " +
-  "out:// so it reaches the user without ending your turn, then carry on with the work you were doing, including " +
-  "fixing anything the report found without a live owner. This does not " +
-  "mean the user is back.";
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -347,12 +339,6 @@ export default function (pi: ExtensionAPI) {
       rmSync(AWAY_FILE, { force: true });
       rmSync(RECHECK_FILE, { force: true });
       ctx.ui.notify("Back: away cleared on this machine.", "info");
-    },
-  });
-  pi.registerCommand("status", {
-    description: "Ask this session for a status report: working, blocked, pending",
-    handler: async (args) => {
-      await pi.sendUserMessage(STATUS_PROMPT + (args.trim() ? `\n\nFocus: ${args.trim()}` : ""));
     },
   });
 
