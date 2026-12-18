@@ -17,7 +17,7 @@
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 
@@ -26,6 +26,7 @@ const CHAT_ID = "@chatId@";
 const CHECK_LID = "@checkLid@" === "true";
 const LID_DIR = "/proc/acpi/button/lid";
 const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "omp/away");
+const RECHECK_FILE = `${AWAY_FILE}-recheck`; // touched by /away while already away: check every idle session now
 const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
@@ -272,8 +273,22 @@ export default function (pi: ExtensionAPI) {
     busy = false;
     onChecklist = !checkedInDone;
   });
+  // Running /away while already away also touches RECHECK_FILE: every session then checks at once, with every idle
+  // session put on the checklist, and its 30-minute timer restarts. A request older than this session's start is
+  // ignored. fs.watch makes both files take effect at once in every session; the minute poll is the fallback and
+  // drives the 30-minute schedule.
   let nextCheck: number | undefined;
-  const poll = setInterval(() => {
+  // Keyed on the file's content (the request time), not its mtime: one write can fire the watcher twice with two
+  // mtimes (truncate, then write), which sent two self-checks in a live test.
+  const recheckStamp = () => {
+    try {
+      return readFileSync(RECHECK_FILE, "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  let seenRecheck = recheckStamp();
+  const tick = () => {
     if (!main) return;
     if (!existsSync(AWAY_FILE)) {
       nextCheck = undefined;
@@ -284,30 +299,53 @@ export default function (pi: ExtensionAPI) {
       progressAt = Date.now(); // next stuck-check after another STUCK_HOURS without progress
       pi.sendUserMessage(msg).catch((e: unknown) => console.error(`telegram: stuck-check not sent: ${e}`));
     }
-    if (nextCheck === undefined) {
+    const recheck = recheckStamp();
+    if (recheck && recheck !== seenRecheck) {
+      seenRecheck = recheck; // /away again: check now, idle sessions included
+      nextCheck = Date.now();
+      if (!busy) onChecklist = true;
+    } else if (nextCheck === undefined) {
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
       onChecklist = false; // only turns that end while away count
-    } else if (Date.now() >= nextCheck) {
-      nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
-      if (busy || !(onChecklist || assignment)) return;
-      const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
-      pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
+      return;
     }
-  }, 60_000);
+    if (Date.now() < nextCheck) return;
+    nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
+    if (busy || !(onChecklist || assignment)) return;
+    const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
+    pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
+  };
+  const poll = setInterval(tick, 60_000);
   poll.unref();
-  pi.on("session_shutdown", () => clearInterval(poll));
+  mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
+  const watcher = watch(path.dirname(AWAY_FILE), (_event, name) => {
+    if (name === path.basename(AWAY_FILE) || name === path.basename(RECHECK_FILE)) tick();
+  });
+  watcher.unref();
+  pi.on("session_shutdown", () => {
+    clearInterval(poll);
+    watcher.close();
+  });
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed; omp sessions that go idle self-check every 30 min until they check in done",
+    description: "You are leaving: Telegram pings allowed; idle omp sessions self-check every 30 min until they check in done. Again while away: check every idle session now",
     handler: async (args, ctx) => {
+      const again = existsSync(AWAY_FILE);
       setAway(args.trim() || "left unattended");
-      ctx.ui.notify(`Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`, "info");
+      if (again) writeFileSync(RECHECK_FILE, `${new Date().toISOString()}\n`);
+      ctx.ui.notify(
+        again
+          ? "Away again: every idle session self-checks now; the 30-min timer restarts."
+          : `Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
+        "info",
+      );
     },
   });
   pi.registerCommand("back", {
     description: "You are back: no Telegram pings, self-checks stop in every session",
     handler: async (_args, ctx) => {
       rmSync(AWAY_FILE, { force: true });
+      rmSync(RECHECK_FILE, { force: true });
       ctx.ui.notify("Back: away cleared on this machine.", "info");
     },
   });
@@ -376,7 +414,7 @@ export default function (pi: ExtensionAPI) {
         askTimers.delete(event.toolCallId);
         const question = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1500);
         try {
-          setAway("ask unanswered");
+          if (!existsSync(AWAY_FILE)) setAway("ask unanswered"); // never re-arm an away the user already set
         } catch (e) {
           console.error(`telegram: setting away flag failed: ${e}`);
         }
