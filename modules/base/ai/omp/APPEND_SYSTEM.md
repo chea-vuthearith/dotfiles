@@ -38,10 +38,7 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Unattended
 
-While the user is away (`telegram` away set), check on yourself every 30 minutes:
+While the user is away, `telegram away` makes this session get a `[self-check]` turn every 30 minutes until `telegram back`. Follow it: every piece of work in flight needs a live owner that will report its result.
 
-- Keep one timer running: a bash job `sleep 1800` with `timeout: 0`. Its completion wakes you. Start it when the user leaves, and start a new one at every wake-up. Stop it only when they explicitly say they are back.
-- At each wake-up, check every piece of work in flight (subagents, jobs, services, runs on other hosts). Each one needs a live owner that will report its result: a running agent, or one of your own jobs. A parked agent's "background watcher" is gone; so is any wait it had.
-- Revive or restart the owner of any work that has none, act on finished results, then end the turn with the next timer running.
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
