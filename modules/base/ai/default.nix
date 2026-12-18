@@ -118,6 +118,12 @@ in {
         };
         # many herdr agents share one repo: refuse stash / reset --hard / checkout that discard others' work
         bash.gitGuard = true;
+        # omp's built-in todo reminder resumes a turn that stops with open todos (it skips
+        # turns ending on a question to the user); 5 instead of 3 because long sessions hit 3/3
+        todo = {
+          reminders = true;
+          remindersMax = 5;
+        };
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
         secrets.enabled = true;
         lsp.diagnosticsOnEdit = true;
