@@ -59,7 +59,7 @@ When you take on a long-running assignment (a deploy, a multi-hour run, a set of
 
 A session that keeps working but makes no progress for 3 hours (no tool other than `wait` finishes) gets a `[stuck-check]` naming what it waits on. Check that the thing you wait on is alive and moving; fix or restart it if it is broken, otherwise keep waiting.
 
-While the user is away, don't write reports or summaries for them: they read none of it. Keep each reply to one line; state goes where they look (the `checkin` summary, and the board once it exists). A full report is for when they ask.
+While the user is away, don't write reports or summaries for them: they read none of it. Keep each reply to one line; state goes where they look: your board card (see Board) and the `checkin` summary. A full report is for when they ask.
 
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
