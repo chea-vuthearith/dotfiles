@@ -43,3 +43,18 @@ omp worktree add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> HEAD
 ```
 
 Then type `/move <worktree>` in omp while it is idle, then `continue`.
+
+## `pr_review_draft`
+
+Posts PR review findings as one pending (unsubmitted) review; the `pr-review` skill calls it.
+
+1. Reads the PR head commit, the changed files' patches and the PR's reviews with `gh api`.
+2. Checks every finding's `line` (and `start_line`, same hunk) is a diff line on its `side`.
+   Any bad anchor: nothing is posted, and the error lists each one.
+3. If the current user has a pending review on the PR, refuses, unless `delete_existing: true`,
+   which deletes it first.
+4. Creates the review without `event`, so it stays pending, then re-reads it and checks state
+   `PENDING` and the comment count. Returns the review URL.
+
+Parameters: `pr`, `repo` (default: the current folder's repo), `summary`, `findings`
+(`path`, `line`, `side`, `start_line`, `body`), `delete_existing`.

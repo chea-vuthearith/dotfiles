@@ -9,7 +9,8 @@ Leave the review as a pending review. The user reads it on GitHub, edits or dele
 submits it. A pending review is visible only to its author until submitted.
 
 ## Never
-- Submit the review: no `event` field on create, no `POST .../reviews/<id>/events`, no `gh pr review`.
+- Submit the review: no `POST .../reviews/<id>/events`, no `gh pr review`. Create it only with
+  `pr_review_draft`, which never submits.
 - Post anything public: no `gh pr comment`, no `POST .../pulls/<n>/comments`, no issue comments, no
   replies to existing threads.
 - Approve, request changes, merge, push, or edit the PR body.
@@ -19,32 +20,14 @@ submits it. A pending review is visible only to its author until submitted.
    Read the changed files at the head commit for context, not only the hunks.
 2. Review. Each finding needs a file, a line in the diff, the problem, why it matters, and a fix.
    Skip style nits a formatter would catch. Verify a claim before writing it; mark guesses as such.
-3. Check for an existing pending review of yours; GitHub allows one per PR:
-   ```sh
-   gh api repos/{owner}/{repo}/pulls/<n>/reviews \
-     --jq '.[] | select(.state=="PENDING") | .id'
-   ```
-   If one exists, stop and ask the user whether to delete it
-   (`gh api -X DELETE repos/{owner}/{repo}/pulls/<n>/reviews/<id>`) or add comments to it by hand.
-4. Create the pending review in one call. Omitting `event` keeps it pending:
-   ```sh
-   gh api repos/{owner}/{repo}/pulls/<n>/reviews --input - <<'EOF'
-   {
-     "commit_id": "<headRefOid>",
-     "body": "<one-paragraph summary: verdict and the main risks>",
-     "comments": [
-       {"path": "src/a.ts", "line": 42, "side": "RIGHT", "body": "<finding>"},
-       {"path": "src/b.ts", "start_line": 10, "line": 14, "side": "RIGHT", "body": "<finding>"}
-     ]
-   }
-   EOF
-   ```
-   `line` is the line number in the file, and it must be inside a diff hunk (`RIGHT` = new
-   file, `LEFT` = removed lines). Findings outside the diff go in `body`. A 422 usually means a
-   line outside the hunks; fix the line and retry.
-5. Confirm the state is `PENDING` from the response, then tell the user the review URL
-   (`https://github.com/{owner}/{repo}/pull/<n>/files`) and the number of comments. Say it is
-   unsubmitted.
+3. Post all findings with the `pr_review_draft` tool in one call: `pr`, `summary` (verdict, main
+   risks, and findings with no diff line), and `findings` (`path`, `line`, optional `side`
+   `RIGHT`/`LEFT` and `start_line`, `body`). `line` is the line number in the file and must be in a
+   diff hunk (`RIGHT` = new file, `LEFT` = removed lines). The tool checks every anchor against the
+   diff and posts nothing if one is outside; move that finding to a diff line or into `summary`.
+4. If the tool refuses because you already have a pending review on the PR (GitHub allows one),
+   ask the user whether to replace it. Only on yes, call again with `delete_existing: true`.
+5. Tell the user the review URL and comment count the tool returns, and that it is unsubmitted.
 
 ## Comment style
 Follow the `writing` skill. One finding per comment: the problem first, then the fix, with a

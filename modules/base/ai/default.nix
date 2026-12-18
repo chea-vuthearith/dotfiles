@@ -153,6 +153,7 @@ in {
         // {
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
+          "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
