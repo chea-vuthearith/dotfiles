@@ -84,6 +84,7 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - `flake.nix` – inputs only; outputs = `mkFlake (import-tree ./modules)`.
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
+- `modules/base/vikunja.nix` – Vikunja kanban board for omp agents on `server` (`http://server:3456`, tailnet only, postgres `vikunja` DB + `/var/lib/vikunja/files`, no backup yet); every host gets the `vikunja-token` sops secret and `~/.config/board/config.json` for the `board` tool. Admin CLI: `sudo vikunja-admin`.
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.
