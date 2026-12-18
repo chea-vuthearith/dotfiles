@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 export const STATES = ["Backlog", "Doing", "Blocked", "Review", "Done"] as const;
 export type State = (typeof STATES)[number];
 /** Label on cards that wait for the user; always paired with state Blocked. */
-export const NEEDS_USER = "needs-kuro";
+export const NEEDS_USER = "needs-you";
 export const FIELDS = ["owner", "session", "branch", "worktree", "pr", "blocker", "checkin"] as const;
 export type Field = (typeof FIELDS)[number];
 export type Fields = Partial<Record<Field, string>>;

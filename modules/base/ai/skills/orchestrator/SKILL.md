@@ -96,7 +96,7 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   same turn. Every user instruction is triaged at once as "Ending a turn" in the system prompt says: `todo` for
   what you work on now, a card for anything later. Paused work: Blocked with the decision to resume on in
   `blocker`, never an open todo.
-- **Needs the user** = Blocked plus the `needs-kuro` label (`board move … state: Blocked, needs_user: true`), with
+- **Needs the user** = Blocked plus the `needs-you` label (`board move … state: Blocked, needs_user: true`), with
   what exactly they must do in `blocker`. Never keep a separate queue.
 - Answer status questions from `board list` / `board get`, never from the session notebook or recall. Each time
   you wake, run `board stale {hours: 2}` and chase the owner of every stale open card. Done cards are the history.
