@@ -39,13 +39,14 @@ const SELF_CHECK_PROMPT =
   "This is not the user: they stay away. Then call the `checkin` tool once and end your turn: state \"done\" only " +
   "if every task you were given is complete (results delivered, nothing left to run or wait for), otherwise " +
   "\"working\". Waiting is not done: if you still wait on something, stay in a blocking wait (the session then " +
-  "shows as running) instead of ending your turn. Until you check in \"done\" you are asked again every 30 minutes.";
+  "shows as running) instead of ending your turn. Until you check in \"done\" you are asked again every 30 minutes. " +
+  "No report: nobody reads it. Your whole reply is at most one line; the checkin summary is the record.";
 const STUCK_HOURS = 3;
 const STUCK_PROMPT =
   `[stuck-check] The user is away. This session has made no progress for over ${STUCK_HOURS} hours: it has been ` +
   "waiting on the same thing. Check that what you wait on is still alive and moving (its process, job, agent, " +
   "remote run, logs); if it is broken or hung, fix or restart it, otherwise keep waiting. This is not the user: " +
-  "they stay away.\n\nWaiting on: ";
+  "they stay away. No report: reply in at most one line.\n\nWaiting on: ";
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
