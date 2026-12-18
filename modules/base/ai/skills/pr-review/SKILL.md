@@ -16,7 +16,7 @@ submits it. A pending review is visible only to its author until submitted.
 - Approve, request changes, merge, push, or edit the PR body.
 
 ## Steps
-1. Read the PR: `gh pr view <n> --json title,body,baseRefName,headRefOid,files` and `gh pr diff <n>`.
+1. Read the PR: `gh pr view <n> --json title,body,baseRefName,files` and `gh pr diff <n>`.
    Read the changed files at the head commit for context, not only the hunks.
 2. Review. Each finding needs a file, a line in the diff, the problem, why it matters, and a fix.
    Skip style nits a formatter would catch. Verify a claim before writing it; mark guesses as such.
