@@ -45,11 +45,13 @@ const STUCK_PROMPT =
   "remote run, logs); if it is broken or hung, fix or restart it, otherwise keep waiting. This is not the user: " +
   "they stay away.\n\nWaiting on: ";
 const STATUS_PROMPT =
-  "[status] Report the status of everything you own, verified now (check each subagent, job, service and remote run " +
-  "before reporting it, don't repeat old claims). Three groups: Working (what runs, who owns it, how far it is), " +
-  "Blocked (on what, what unblocks it, whether you need the user), Pending (queued next, in order). Then " +
-  "deadlines and risks. Fix any work in flight with no live owner before you report. This does not mean the " +
-  "user is back.";
+  "[status] Reply with a status report now, before any other work: run nothing except read-only checks the report " +
+  "needs (read a file, proc://, a job's output, a log). Report everything you own, checked now rather than repeated " +
+  "from earlier. Three groups: Working (what runs, who owns it, how far it is), Blocked (on what, what unblocks it, " +
+  "whether you need the user), Pending (queued next, in order). Then deadlines and risks. Post the report to " +
+  "out:// so it reaches the user without ending your turn, then carry on with the work you were doing, including " +
+  "fixing anything the report found without a live owner. This does not " +
+  "mean the user is back.";
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -198,7 +200,7 @@ export default function (pi: ExtensionAPI) {
   // with IDLE_OK; any later turn puts it back. Working sessions, and sessions idle since /away, get no message.
   // A working session gets no message, except when it has made no progress for STUCK_HOURS: no tool other than
   // `wait` finished, so it has been waiting on the same thing (a wait, a long bash, a background resume) that long.
-  // Then it gets a [stuck-check] naming what it waits on; /waiting shows the same to the user at any time.
+  // Then it gets a [stuck-check] naming what it waits on.
   // Subagent sessions load this extension too but are skipped: their owner checks them, and a self-check sent
   // after one finished revives it.
   let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
@@ -291,12 +293,6 @@ export default function (pi: ExtensionAPI) {
     description: "Ask this session for a status report: working, blocked, pending",
     handler: async (args) => {
       await pi.sendUserMessage(STATUS_PROMPT + (args.trim() ? `\n\nFocus: ${args.trim()}` : ""));
-    },
-  });
-  pi.registerCommand("waiting", {
-    description: "Show what this session is working on or waiting for, and how long since it made progress",
-    handler: async (_args, ctx) => {
-      ctx.ui.notify(busy ? `Working: ${waitingFor()}` : "Idle.", "info");
     },
   });
 
