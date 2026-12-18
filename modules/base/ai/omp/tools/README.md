@@ -107,13 +107,42 @@ rebase/sync (and the plan says `refused`) while the trunk checkout is behind `or
 
 Orchestrator setup for one owner (one PR), in one call. It does not spawn the agent.
 
-1. Refuses if the branch, `~/worktrees/<repo>/<branch-slug>` or the owner's `brief.md` already exists.
+1. Refuses if the branch, `~/worktrees/<repo>/<branch-slug>` or the owner's `brief.md` already exists, or if
+   the board is not configured.
 2. `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for <purpose> --agent <owner>`.
-3. Writes `~/.local/state/omp-orchestrator/<repo>/team/<owner>/brief.md` from the "Brief template"
-   block in `skills/orchestrator/SKILL.md` (the only copy), filling `{mode}`, `{purpose}`, `{worktree}`,
+3. Adds the owner's card to the board (Backlog; title = purpose; `owner`, `branch`, `worktree` = `<host>:<path>`).
+   The board unreachable here fails the call with the worktree already created.
+4. Writes `~/.local/state/omp-orchestrator/<repo>/team/<owner>/brief.md` from the "Brief template"
+   block in `skills/orchestrator/SKILL.md` (the only copy), filling `{card}`, `{mode}`, `{purpose}`, `{worktree}`,
    `{team_dir}`, `{base}`, `{branch}`, `{decisions}`, `{start_from}`, `{out_of_scope}`.
-4. Appends a row to `owners.md` (created with a header if missing).
-5. Returns the worktree, brief and the `task` call that spawns the owner.
+5. Returns the worktree, brief, card and the `task` call that spawns the owner.
 
 Parameters: `repo`, `owner`, `branch`, `base`, `purpose`, `mode` (`SPEC-ONLY` | `CODE`), optional
 `decisions`, `start_from`, `out_of_scope`.
+
+## `board`
+
+The agents' kanban board: one Vikunja project per repo (named after the main checkout's folder), created on
+first use with the buckets Backlog, Doing, Blocked, Review, Done (Done is Vikunja's done bucket). The user
+reads it in Vikunja's web UI; agents only go through this tool, so the backend can change.
+
+| Action | Parameters | Effect |
+|---|---|---|
+| `list` | `project?`, `state?` | cards with state, labels and fields |
+| `get` | `task` | one card, its text, notes and URL |
+| `add` | `project?`, `title`, `fields?`, `text?`, `labels?` | new card in Backlog; `session` defaults to the caller's |
+| `move` | `task`, `state`, `blocker?`, `needs_user?`, `pr?` | Blocked needs `blocker`; `needs_user` adds the `needs-kuro` label; leaving Blocked clears both; Doing records the caller's session |
+| `update` | `task`, `fields?`, `title?`, `text?` | set fields (empty string clears one) |
+| `note` | `task`, `text` | comment on the card |
+| `stale` | `project?`, `hours` | open cards with no check-in for `hours` |
+
+Card fields (`owner`, `session`, `branch`, `worktree`, `pr`, `blocker`, `checkin`) are `key: value` lines at the
+top of the Vikunja description, above a rule; the free text sits below it. Every write stamps `checkin`.
+Filter for work waiting on the user with the `needs-kuro` label.
+
+Config: `~/.config/board/config.json` `{"url": "http://server:3456", "tokenFile": "/run/secrets/vikunja-token"}`
+(written by the Vikunja module); `BOARD_URL` and `BOARD_TOKEN` override it.
+
+The client is `../lib/board.ts`, shared with `spawn_owner` (and the away `checkin`). Both tools are deployed
+from one store copy of `modules/base/ai/omp` (`"${./omp}/tools/…"` in `ai/default.nix`): Bun resolves a
+module's imports from its real path, so a tool linked as its own store file could not import `../lib/`.

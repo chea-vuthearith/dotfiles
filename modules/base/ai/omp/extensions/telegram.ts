@@ -17,9 +17,11 @@
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
+import { Board } from "../lib/board.ts";
 
 const TOKEN_FILE = "@tokenFile@";
 const CHAT_ID = "@chatId@";
@@ -383,7 +385,19 @@ export default function (pi: ExtensionAPI) {
         working: "Checked in working. End your turn or keep working.",
         done: "Checked in done. End your turn.",
       };
-      return result(reply[state]);
+      // The check-in also goes on this session's board card as a note (which keeps the card off `board stale`);
+      // moves stay explicit `board move` calls: done here means this turn's work, not the PR.
+      let boardLine: string;
+      try {
+        const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: ctx.cwd, encoding: "utf8" });
+        const board = new Board();
+        const card = await board.bySession(path.basename(path.dirname(common.trim())), entry.session);
+        if (card) await board.note(card.id, `checkin ${state}: ${entry.summary}`);
+        boardLine = card ? `Noted on board card #${card.id}.` : "No open board card has this session.";
+      } catch (e) {
+        boardLine = `board not updated: ${e instanceof Error ? e.message.trim() : e}`;
+      }
+      return result(`${reply[state]} ${boardLine}`);
     },
   });
 

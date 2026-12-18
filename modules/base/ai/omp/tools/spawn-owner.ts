@@ -1,12 +1,13 @@
 // omp custom tool: spawn_owner
-// Orchestrator setup for one owner: worktree via `wt add`, team dir, brief.md from the orchestrator
-// skill's "Brief template", a row in owners.md, and the `task` call to spawn the owner.
+// Orchestrator setup for one owner: worktree via `wt add`, team dir, the owner's board card, brief.md
+// from the orchestrator skill's "Brief template", and the `task` call to spawn the owner.
 // It does not spawn the agent.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { Board, formatCard } from "../lib/board.ts";
 
 // The deployed orchestrator skill (profile aware: getAgentDir follows --profile).
 function briefTemplate(agentDir: string): { path: string; text: string } {
@@ -33,8 +34,8 @@ const factory: CustomToolFactory = (pi) => {
     name: "spawn_owner",
     label: "Spawn Owner",
     description:
-      "Orchestrator setup for one owner (one PR): creates the worktree with `wt add`, the team dir, " +
-      "team/<owner>/brief.md from the orchestrator skill's Brief template, and an owners.md row; returns the " +
+      "Orchestrator setup for one owner (one PR): creates the worktree with `wt add`, the team dir, the owner's " +
+      "board card (Backlog), and team/<owner>/brief.md from the orchestrator skill's Brief template; returns the " +
       "`task` call to spawn the owner. Does not spawn the agent. Refuses if the branch, worktree or brief exists.",
     parameters: z.object({
       repo: z.string().describe("Path inside the repo"),
@@ -62,8 +63,17 @@ const factory: CustomToolFactory = (pi) => {
         throw new Error(`branch ${p.branch} already exists in ${root}; nothing created`);
       if (existsSync(worktree)) throw new Error(`${worktree} already exists; nothing created`);
       if (existsSync(brief)) throw new Error(`${brief} already exists (owner ${p.owner} taken); nothing created`);
+      const board = new Board(signal); // reads the board config first: unconfigured fails before anything is created
+
+      await must("wt", ["add", "-C", root, "-b", p.branch, worktree, p.base, "--for", p.purpose, "--agent", p.owner], signal);
+      const card = await board
+        .add(name, p.purpose, { owner: p.owner, branch: p.branch, worktree: `${hostname()}:${worktree}` }, `Mode: ${p.mode}`)
+        .catch((e) => {
+          throw new Error(`worktree ${worktree} created, but no board card: ${e instanceof Error ? e.message : e}`);
+        });
 
       const values: Record<string, string> = {
+        card: String(card.id),
         mode: p.mode,
         purpose: p.purpose,
         worktree,
@@ -80,13 +90,8 @@ const factory: CustomToolFactory = (pi) => {
         return values[k];
       });
 
-      await must("wt", ["add", "-C", root, "-b", p.branch, worktree, p.base, "--for", p.purpose, "--agent", p.owner], signal);
       mkdirSync(teamDir, { recursive: true });
       writeFileSync(brief, text);
-      const owners = join(state, "owners.md");
-      if (!existsSync(owners))
-        writeFileSync(owners, "| Owner | PR | Branch | Worktree | Status |\n|---|---|---|---|---|\n");
-      appendFileSync(owners, `| ${p.owner} | - | ${p.branch} | ${worktree} | spawned (${p.mode}) |\n`);
 
       const call = JSON.stringify(
         {
@@ -107,11 +112,11 @@ const factory: CustomToolFactory = (pi) => {
           {
             type: "text",
             text:
-              `Worktree: ${worktree} (branch ${p.branch} from ${p.base})\nBrief: ${brief}\nowners.md: ${owners}\n` +
+              `Worktree: ${worktree} (branch ${p.branch} from ${p.base})\nBrief: ${brief}\nCard: ${formatCard(card)}\n` +
               `Spawn the owner (isolation off) with this task call:\n${call}`,
           },
         ],
-        details: { worktree, brief, owners, teamDir, branch: p.branch },
+        details: { worktree, brief, card: card.id, teamDir, branch: p.branch },
       };
     },
   };
