@@ -34,25 +34,29 @@ maintainer. They have the repo and the PR, nothing else.
 4. `## Changes` (optional): short bullets with concrete names (files, components, flags). Only what a reviewer needs.
 5. `## Behaviour changes` or `## Notes for the reviewer` (optional): intended behaviour changes, known limits, what's left to another PR (#N), and the test file that covers it.
 
-## Uploading proof
+## Publishing
 
-Upload every proof image and video with `gh attach` (see the `gh-attach` skill). Never commit
-them to the repo or put them in a gist.
+Write the body to a Markdown file, then publish it with the `pr_publish` tool. Never run
+`gh attach` or `gh pr edit --body` by hand for a PR body.
 
-- Images: png, jpeg, gif, webp, svg, up to 10 MiB. Videos: mp4, mov, webm, up to 100 MiB.
-- `gh attach <file> --markdown` prints a ready Markdown reference.
-- In table cells or `<img width="800" src="...">`, use the bare URL that `gh attach <file>` prints.
+1. Put the line `<!-- pr_publish:images -->` where the proof table goes, and pass each image or
+   video as `images: [{path, label: "before"|"after", caption}]`. Same caption = same row; the
+   caption becomes the row label.
+2. Call it with the default `dry_run: true`. It reports banned phrases and vale findings with line
+   numbers and shows the rendered body. Fix the prose and repeat until it is clean.
+3. Call it with `dry_run: false`. It uploads the files with `gh attach`, edits the title and body,
+   re-fetches the PR, checks every upload downloads and returns any difference from what you sent.
+   It refuses non-draft PRs and other people's PRs unless the user asked and you pass `confirm: true`.
+
+Proof files: images png, jpeg, gif, webp, svg, up to 10 MiB; videos mp4, mov, webm, up to 100 MiB.
+Never commit them to the repo or put them in a gist.
 
 ## Banned in the body
 
-- SHA tables and old→new commit maps
-- "Review fixes" sections, changelogs, history notes
-- check, CI or e2e result tables
-- capture-method lines (build, port, seed, browser)
-- gist link lines and skipped-shot notes
-- stack-order prose: GitHub shows the base
-- agent wording
-- internal planning labels (see Reader)
+The list, with the patterns `pr_publish` checks, is [banned.tsv](banned.tsv): SHA tables and
+commit maps, review-fix and changelog sections, check result tables, capture-method lines, gist
+links and skipped-shot notes, stack-order prose (GitHub shows the base), agent wording, and the
+internal planning labels from Reader. The patterns catch the common forms; the rule covers all of them.
 
 ## Tone
 
@@ -66,8 +70,7 @@ evidence go in PR comments, and only when the user approves posting them.
 
 ## Before publishing
 
-- After embedding, every image and video URL downloads (`gh attach download <url> -O - >/dev/null`).
-  Don't check with anonymous `curl`: upload-only URLs 404 until embedded, and private-repo URLs 404 without auth.
+- `pr_publish` reports every image and video URL as downloaded; fix any it reports as failed.
 - Open each before/after pair and check it shows the change.
 - Re-read the body against the live diff (`gh pr diff`) so every claim matches the code.
 
