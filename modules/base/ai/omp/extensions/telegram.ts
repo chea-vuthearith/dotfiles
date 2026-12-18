@@ -5,7 +5,8 @@
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
 // or the away flag, which kuro sets with /away and clears with /back in any omp session. The flag is per machine
 // (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
-// While it is set, every active session gets a [self-check] turn every SELF_CHECK_MINUTES.
+// While it is set, each top-level session that went idle is on a checklist: every SELF_CHECK_MINUTES it gets a
+// [self-check] turn until it confirms it is meant to be idle (IDLE_OK). Working sessions get no message.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
@@ -28,12 +29,15 @@ const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const SELF_CHECK_MINUTES = 30;
-const ACTIVE_MINUTES = 60; // a session idle longer than this when /away is set is not woken
+const IDLE_OK = "IDLE-OK";
 const SELF_CHECK_PROMPT =
   "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
   "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
   "agent's watcher and waits are gone. Revive or restart any owner that is missing, act on finished results, then " +
-  "end your turn. This is not the user: they stay away.";
+  "end your turn. This is not the user: they stay away. Only if every task you were given is complete (results " +
+  `delivered, nothing left to run or wait for), end your reply with a line reading exactly ${IDLE_OK}. Waiting is ` +
+  "not idle: if you still wait on something, stay in a blocking wait (the session then shows as running) instead " +
+  "of ending your turn. Without the line you are asked again in 30 minutes.";
 const STATUS_PROMPT =
   "[status] Report the status of everything you own, verified now (check each subagent, job, service and remote run " +
   "before reporting it, don't repeat old claims). Three groups: Working (what runs, who owns it, how far it is), " +
@@ -181,22 +185,34 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }] }
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it:
-  // while it is set, a session that is working or worked in the last ACTIVE_MINUTES gets a [self-check] turn (or a
-  // steer while busy) every SELF_CHECK_MINUTES, so work in flight with no live owner (a parked subagent's "watcher",
-  // a detached run) is noticed. Sessions left idle longer than that are not woken. Subagent sessions load this
-  // extension too but are skipped: their owner checks them, and a self-check sent after one finished revives it.
+  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it.
+  // While it is set, a session that finishes a turn and goes idle joins the checklist. Every SELF_CHECK_MINUTES an
+  // idle session on the checklist gets a [self-check] turn, so work in flight with no live owner (a parked
+  // subagent's "watcher", a detached run) is noticed. It leaves the checklist only when a self-check reply ends
+  // with IDLE_OK; any later turn puts it back. Working sessions, and sessions idle since /away, get no message.
+  // Subagent sessions load this extension too but are skipped: their owner checks them, and a self-check sent
+  // after one finished revives it.
   let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
   let busy = false;
-  let lastActive = 0;
+  let selfChecking = false; // the current turn is our self-check
+  let onChecklist = false;
   pi.on("agent_start", (_event, ctx) => {
     main = ctx.agent.kind === "main";
     busy = true;
-    lastActive = Date.now();
   });
-  pi.on("agent_end", () => {
+  pi.on("agent_end", (event) => {
+    if (event.willContinue) return; // omp resumes it itself (continuation or awaited background work)
     busy = false;
-    lastActive = Date.now();
+    if (selfChecking) {
+      const last = event.messages.findLast((m) => m.role === "assistant");
+      const text = last && Array.isArray(last.content)
+        ? last.content.map((c) => (c.type === "text" ? c.text : "")).join("")
+        : "";
+      onChecklist = text.trimEnd().split("\n").pop()?.trim() !== IDLE_OK;
+    } else {
+      onChecklist = true;
+    }
+    selfChecking = false;
   });
   let nextCheck: number | undefined;
   const poll = setInterval(() => {
@@ -206,21 +222,26 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     if (nextCheck === undefined) {
-      if (!busy && Date.now() - lastActive > ACTIVE_MINUTES * 60_000) return;
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
+      onChecklist = false; // only turns that end while away count
     } else if (Date.now() >= nextCheck) {
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
-      pi.sendUserMessage(SELF_CHECK_PROMPT).catch((e: unknown) => console.error(`telegram: self-check not sent: ${e}`));
+      if (busy || !onChecklist) return;
+      selfChecking = true;
+      pi.sendUserMessage(SELF_CHECK_PROMPT).catch((e: unknown) => {
+        selfChecking = false;
+        console.error(`telegram: self-check not sent: ${e}`);
+      });
     }
   }, 60_000);
   poll.unref();
   pi.on("session_shutdown", () => clearInterval(poll));
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed, every active omp session on this machine self-checks every 30 min",
+    description: "You are leaving: Telegram pings allowed; omp sessions that go idle self-check every 30 min until they confirm",
     handler: async (args, ctx) => {
       setAway(args.trim() || "left unattended");
-      ctx.ui.notify(`Away set. Active sessions self-check every ${SELF_CHECK_MINUTES} min until /back.`, "info");
+      ctx.ui.notify(`Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they confirm, until /back.`, "info");
     },
   });
   pi.registerCommand("back", {
