@@ -29,10 +29,12 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
    issues. Build on it or report the overlap; never start a parallel copy.
 1. **Program plan with the user.** Check facts in code first (cite `file:line`); per item: options, tradeoffs,
    one recommendation; batch questions. Record each decision and its reason in `plan.md`. No omp plan mode.
-2. **Worktree per PR:** `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for "<PR or item>"`
-   (`<base>` = top of the linear PR stack). No Tern tab; the user opens the path to look.
-3. **Spawn** one owner per PR as an omp `task` subagent (isolation off: the worktree is the isolation), with
-   a brief from the template below. The owner follows `owner-protocol.md` in this skill.
+2. **Worktree and brief per PR:** call the `spawn_owner` tool (`repo`, `owner`, `branch`, `base` = top of the
+   linear PR stack, `purpose`, `mode`, plus `decisions`, `start_from`, `out_of_scope`). It runs `wt add`, writes
+   `team/<owner>/brief.md` from the template below and adds the `owners.md` row. No Tern tab; the user opens
+   the path to look. Put the real content in `decisions`/`start_from`/`out_of_scope`: that is the brief's value.
+3. **Spawn** the owner with the `task` call `spawn_owner` returns (isolation off: the worktree is the
+   isolation). The owner follows `owner-protocol.md` in this skill.
 
 ## Cycle per PR
 1. **Spec.** Owner and user work it out in Agent Hub (Alt+A, Enter on the owner); you stay out except to
@@ -57,13 +59,20 @@ pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Revi
 
 ## Brief template
 ```
-# Goal / Mode: SPEC-ONLY | CODE
-# Worktree: ~/worktrees/<repo>/<slug>; team dir: <state>/team/<owner>/
-# Worktrees: only via `wt add/rm` (never `git worktree add`); `wt rm` extras before finishing
-# Base / branch / draft PR (never merge)
+# Goal / Mode: {mode}: {purpose}
+# Worktree: {worktree}; team dir: {team_dir}
+# Worktrees: only via `wt add/rm` (never `git worktree add` or `omp worktree`); `wt rm` extras before finishing
+# Base / branch: {base} / {branch}; draft PR with base {base}, never merge
 # Protocol: skill://orchestrator/owner-protocol.md
-# Decisions already made; start from: files / symbols; out of scope
+# Required reading: skill://pr-description, skill://writing, skill://no-workarounds
+# Host: check `hostname`; unless it is `desktop`, run locally only quick, light work; builds, test suites, browsers, containers and model runs go to `desktop` (`GroundupDev` for Groundup work). Never run tests with privilege on a host.
+# Backward compatibility only for what production runs; none between PRs of this stack (no fallback or shim for a lower PR's unmerged state).
+# Fix the cause in the layer that owns it. No workarounds, shims or second ways of doing the same thing. If the existing code is a workaround, say so in your report instead of copying it.
+# Decisions already made: {decisions}
+# Start from: {start_from}
+# Out of scope: {out_of_scope}
 ```
+`spawn_owner` reads this block and fills each `{name}` from its parameters; this is the only copy of the template.
 
 ## Rules
 - Check before claiming; an owner's report is a claim until you read its diff and output.

@@ -102,3 +102,18 @@ branch stays checked out) when it is not tracked yet.
 (`resolveTrunkTarget` in gh-stack's `cmd/utils.go`, v0.3.0); only `--no-trunk` avoids it, and that skips
 rebasing onto trunk. In dotfiles that checkout is `~/dotfiles`, which moves only by `nsw`, so the tool refuses
 rebase/sync (and the plan says `refused`) while the trunk checkout is behind `origin/<trunk>`.
+
+## `spawn_owner`
+
+Orchestrator setup for one owner (one PR), in one call. It does not spawn the agent.
+
+1. Refuses if the branch, `~/worktrees/<repo>/<branch-slug>` or the owner's `brief.md` already exists.
+2. `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for <purpose> --agent <owner>`.
+3. Writes `~/.local/state/omp-orchestrator/<repo>/team/<owner>/brief.md` from the "Brief template"
+   block in `skills/orchestrator/SKILL.md` (the only copy), filling `{mode}`, `{purpose}`, `{worktree}`,
+   `{team_dir}`, `{base}`, `{branch}`, `{decisions}`, `{start_from}`, `{out_of_scope}`.
+4. Appends a row to `owners.md` (created with a header if missing).
+5. Returns the worktree, brief and the `task` call that spawns the owner.
+
+Parameters: `repo`, `owner`, `branch`, `base`, `purpose`, `mode` (`SPEC-ONLY` | `CODE`), optional
+`decisions`, `start_from`, `out_of_scope`.
