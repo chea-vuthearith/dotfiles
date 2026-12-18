@@ -38,7 +38,7 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Unattended
 
-While the user is away, every active session gets a `[self-check]` turn every 30 minutes. Follow it: every piece of work in flight needs a live owner that will report its result.
+While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until a self-check reply ends with a line reading exactly `IDLE-OK`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Write `IDLE-OK` only when every task you were given is complete. Ending your turn to wait for something is not idle: stay in a blocking wait instead, so the session shows as running.
 
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
