@@ -34,6 +34,12 @@ const SELF_CHECK_PROMPT =
   "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
   "agent's watcher and waits are gone. Revive or restart any owner that is missing, act on finished results, then " +
   "end your turn. This is not the user: they stay away.";
+const STATUS_PROMPT =
+  "[status] Report the status of everything you own, verified now (check each subagent, job, service and remote run " +
+  "before reporting it, don't repeat old claims). Three groups: Working (what runs, who owns it, how far it is), " +
+  "Blocked (on what, what unblocks it, whether you need the user), Pending (queued next, in order). Then " +
+  "deadlines and risks. Fix any work in flight with no live owner before you report. This does not mean the " +
+  "user is back.";
 
 function setAway(note: string): void {
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
@@ -217,6 +223,12 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       rmSync(AWAY_FILE, { force: true });
       ctx.ui.notify("Back: away cleared on this machine.", "info");
+    },
+  });
+  pi.registerCommand("status", {
+    description: "Ask this session for a status report: working, blocked, pending",
+    handler: async (args) => {
+      await pi.sendUserMessage(STATUS_PROMPT + (args.trim() ? `\n\nFocus: ${args.trim()}` : ""));
     },
   });
 
