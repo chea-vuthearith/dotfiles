@@ -32,7 +32,7 @@ Two kinds of ping:
 - **The user explicitly told you to ping, message or send them something** (now, or when a task finishes or fails): ping with `force: true`. It sends whether or not they are away, and the blocker-only limit does not apply. Attach a file with `file` (absolute path).
 - **Pinging on your own, without that instruction**: a normal ping, no `force`. Only when you are blocked and need the user; it is refused unless they are away. One ping per blocker, then end your turn; the user answers in the session.
 
-Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` when they return.
+Call `telegram` with `action: "away"` when the user says they are leaving you unattended, and `"back"` only when they explicitly say they are back. A message from them while away (a question, a new instruction, a reply) does not mean they are back: they stay away, for `telegram` and for the Unattended rules below.
 
 When the user says they sent you something on Telegram (a photo, a file, a message), call `telegram` with `action: "read"`. It downloads the files and returns their absolute paths; read them from there. Each message is returned once, on whichever machine reads first.
 
@@ -40,7 +40,7 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 While the user is away (`telegram` away set), check on yourself every 30 minutes:
 
-- Keep one timer running: a bash job `sleep 1800` with `timeout: 0`. Its completion wakes you. Start it when the user leaves, and start a new one at every wake-up. Stop it when they are back.
+- Keep one timer running: a bash job `sleep 1800` with `timeout: 0`. Its completion wakes you. Start it when the user leaves, and start a new one at every wake-up. Stop it only when they explicitly say they are back.
 - At each wake-up, check every piece of work in flight (subagents, jobs, services, runs on other hosts). Each one needs a live owner that will report its result: a running agent, or one of your own jobs. A parked agent's "background watcher" is gone; so is any wait it had.
 - Revive or restart the owner of any work that has none, act on finished results, then end the turn with the next timer running.
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
