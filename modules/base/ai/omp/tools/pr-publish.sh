@@ -46,6 +46,28 @@ if ((${#guard[@]})); then
   if [[ -n $confirm ]]; then echo "guard: ${guard[*]} (confirmed)"; else echo "guard: ${guard[*]}; refusing to publish without confirm"; blocked=1; fi
 fi
 
+# --- banned phrases (pr-description skill) --------------------------------
+# Checks run on the prose as written (line numbers match the body file), not on the image table.
+cp "$body_file" "$work/prose.md"
+hits=0
+while IFS=$'\t' read -r reason pattern; do
+  [[ -z $reason || $reason == \#* ]] && continue
+  while IFS= read -r m; do
+    ((hits++)) || echo "banned:"
+    echo "  line ${m%%:*}: $reason: ${m#*:}"
+  done < <(grep -nP -- "$pattern" "$work/prose.md" || true)
+done <"$PR_PUBLISH_PATTERNS"
+((hits)) && blocked=1
+((hits)) || echo "banned: none"
+
+# --- vale (global config, writing skill) ----------------------------------
+vale_json=$(vale --config "$HOME/.config/vale/.vale.ini" --output=JSON "$work/prose.md" || true)
+vale_out=$(jq -r '[.[]] | add // [] | .[] | "  line \(.Line): \(.Severity) \(.Check): \(.Message)"' <<<"$vale_json")
+if [[ -n $vale_out ]]; then echo "vale:"; echo "$vale_out"; else echo "vale: none"; fi
+jq -e '[.[]] | add // [] | any(.Severity == "error")' <<<"$vale_json" >/dev/null && blocked=1
+
+[[ -n $apply ]] && ((blocked)) && { echo "refused: fix the findings above (or pass confirm for the guard)"; exit 1; }
+
 # --- images -> table ------------------------------------------------------
 urls=()
 if ((${#images[@]})); then
@@ -55,7 +77,7 @@ if ((${#images[@]})); then
   for spec in "${images[@]}"; do
     IFS=$'\t' read -r path label caption <<<"$spec"
     [[ -f $path ]] || { echo "image not found: $path" >&2; exit 2; }
-    if [[ -n $apply && $blocked == 0 ]]; then
+    if [[ -n $apply ]]; then
       url=$(gh attach "$path" -R "$repo")
       urls+=("$url")
     else
@@ -90,32 +112,12 @@ else
   cp "$body_file" "$work/body.md"
 fi
 
-# --- banned phrases (pr-description skill) --------------------------------
-hits=0
-while IFS=$'\t' read -r reason pattern; do
-  [[ -z $reason || $reason == \#* ]] && continue
-  while IFS= read -r m; do
-    ((hits++)) || echo "banned:"
-    echo "  line ${m%%:*}: $reason: ${m#*:}"
-  done < <(grep -nP -- "$pattern" "$work/body.md" || true)
-done <"$PR_PUBLISH_PATTERNS"
-((hits)) && blocked=1
-((hits)) || echo "banned: none"
-
-# --- vale (global config, writing skill) ----------------------------------
-vale_json=$(vale --config "$HOME/.config/vale/.vale.ini" --output=JSON "$work/body.md" || true)
-vale_out=$(jq -r '[.[]] | add // [] | .[] | "  line \(.Line): \(.Severity) \(.Check): \(.Message)"' <<<"$vale_json")
-if [[ -n $vale_out ]]; then echo "vale:"; echo "$vale_out"; else echo "vale: none"; fi
-jq -e '[.[]] | add // [] | any(.Severity == "error")' <<<"$vale_json" >/dev/null && blocked=1
-
 if [[ -z $apply ]]; then
   echo "dry run: nothing uploaded or edited$( ((blocked)) && echo "; publishing would be refused")"
   echo "--- body ---"
   cat "$work/body.md"
   exit "$blocked"
 fi
-((blocked)) && { echo "refused: fix the findings above (or pass confirm for the guard)"; exit 1; }
-
 # --- publish and verify ---------------------------------------------------
 args=(--body-file "$work/body.md")
 [[ -n $title ]] && args+=(--title "$title")
@@ -131,7 +133,9 @@ for u in "${urls[@]}"; do
   fi
   rm -f "$work/img"
 done
-if diff -u --label intended --label fetched <(tr -d '\r' <"$work/body.md") <(tr -d '\r' <"$work/fetched.md") >"$work/diff"; then
+# GitHub stores CRLF and gh adds a final newline; $(...) drops trailing newlines on both sides.
+if diff -u --label intended --label fetched <(printf '%s\n' "$(tr -d '\r' <"$work/body.md")") \
+  <(printf '%s\n' "$(tr -d '\r' <"$work/fetched.md")") >"$work/diff"; then
   echo "fetched body matches intended"
 else
   echo "fetched body differs:"; cat "$work/diff"

@@ -27,3 +27,4 @@ vale <files>
 
 Fix warnings; a suggestion may stay if the rewrite reads worse. Vale does not check code; keep code comments
 short by hand.
+PR bodies: the `pr_publish` tool runs Vale on them (see the `pr-description` skill).
