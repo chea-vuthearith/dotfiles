@@ -49,19 +49,29 @@ fi
 # --- banned phrases (pr-description skill) --------------------------------
 # Checks run on the prose as written (line numbers match the body file), not on the image table.
 cp "$body_file" "$work/prose.md"
-hits=0
-while IFS=$'\t' read -r reason pattern; do
-  [[ -z $reason || $reason == \#* ]] && continue
+blocks=0 warns=0
+while IFS=$'\t' read -r severity reason pattern; do
+  [[ -z $severity || $severity == \#* ]] && continue
+  rc=0
+  matches=$(grep -nP -- "$pattern" "$work/prose.md") || rc=$?
+  ((rc > 1)) && { echo "banned.tsv pattern failed (grep exit $rc): $pattern" >&2; exit 2; }
   while IFS= read -r m; do
-    ((hits++)) || echo "banned:"
-    echo "  line ${m%%:*}: $reason: ${m#*:}"
-  done < <(grep -nP -- "$pattern" "$work/prose.md" || true)
+    [[ -z $m ]] && continue
+    if [[ $severity == block ]]; then blocks=$((blocks + 1)); else warns=$((warns + 1)); fi
+    echo "  $severity line ${m%%:*}: $reason: ${m#*:}"
+  done <<<"$matches"
 done <"$PR_PUBLISH_PATTERNS"
-((hits)) && blocked=1
-((hits)) || echo "banned: none"
+echo "banned: $blocks blocking, $warns warnings (warnings: fix the line, or keep it if it is not what the rule means)"
+((blocks)) && blocked=1
 
 # --- vale (global config, writing skill) ----------------------------------
-vale_json=$(vale --config "$HOME/.config/vale/.vale.ini" --output=JSON "$work/prose.md" || true)
+# vale exits 1 when it has findings, >1 when it could not run.
+rc=0
+vale_json=$(vale --config "$HOME/.config/vale/.vale.ini" --output=JSON "$work/prose.md") || rc=$?
+if ((rc > 1)) || [[ -z $vale_json ]] || ! jq -e 'type == "object"' <<<"$vale_json" >/dev/null 2>&1; then
+  echo "vale failed (exit $rc): $vale_json" >&2
+  exit 2
+fi
 vale_out=$(jq -r '[.[]] | add // [] | .[] | "  line \(.Line): \(.Severity) \(.Check): \(.Message)"' <<<"$vale_json")
 if [[ -n $vale_out ]]; then echo "vale:"; echo "$vale_out"; else echo "vale: none"; fi
 jq -e '[.[]] | add // [] | any(.Severity == "error")' <<<"$vale_json" >/dev/null && blocked=1
@@ -74,9 +84,11 @@ if ((${#images[@]})); then
   grep -qxF "$marker" "$body_file" || { echo "images given but the body has no line '$marker'" >&2; exit 2; }
   labels=() captions=()
   declare -A cell
+  videos=()
   for spec in "${images[@]}"; do
     IFS=$'\t' read -r path label caption <<<"$spec"
     [[ -f $path ]] || { echo "image not found: $path" >&2; exit 2; }
+    case ${path,,} in *.mp4 | *.mov | *.webm) is_video=1 ;; *) is_video='' ;; esac
     if [[ -n $apply ]]; then
       url=$(gh attach "$path" -R "$repo")
       urls+=("$url")
@@ -88,24 +100,36 @@ if ((${#images[@]})); then
     found=0
     for c in "${captions[@]}"; do [[ $c == "$key" ]] && found=1; done
     ((found)) || captions+=("$key")
-    cell["$key|$label"]=$url
+    # GitHub plays a video only from a bare URL on its own line, so videos go below the table.
+    if [[ -n $is_video ]]; then
+      videos+=("${label^}${caption:+, $caption}:"$'\n\n'"$url")
+    else
+      cell["$key|$label"]=$url
+    fi
   done
+  # Labels and captions that only have videos stay out of the table.
+  tlabels=() tcaptions=()
+  for l in "${labels[@]}"; do for c in "${captions[@]}"; do [[ -n ${cell["$c|$l"]-} ]] && { tlabels+=("$l"); break; }; done; done
+  for c in "${captions[@]}"; do for l in "${labels[@]}"; do [[ -n ${cell["$c|$l"]-} ]] && { tcaptions+=("$c"); break; }; done; done
   rowcol=0
-  [[ ${#captions[@]} -gt 1 || -n ${captions[0]} ]] && rowcol=1
+  [[ ${#tcaptions[@]} -gt 1 || -n ${tcaptions[0]-} ]] && rowcol=1
   {
+  if ((${#tcaptions[@]})); then
     head='|'; sep='|'
     ((rowcol)) && { head+=' |'; sep+='---|'; }
-    for l in "${labels[@]}"; do head+=" ${l^} |"; sep+='---|'; done
+    for l in "${tlabels[@]}"; do head+=" ${l^} |"; sep+='---|'; done
     echo "$head"; echo "$sep"
-    for c in "${captions[@]}"; do
+    for c in "${tcaptions[@]}"; do
       row='|'
       ((rowcol)) && row+=" $c |"
-      for l in "${labels[@]}"; do
+      for l in "${tlabels[@]}"; do
         u=${cell["$c|$l"]-}
         row+=" ${u:+<img width=\"800\" src=\"$u\">} |"
       done
       echo "$row"
     done
+  fi
+  for v in "${videos[@]}"; do printf '\n%s\n' "$v"; done
   } >"$work/table.md"
   awk -v m="$marker" -v t="$work/table.md" '$0 == m { while ((getline l < t) > 0) print l; next } { print }' "$body_file" >"$work/body.md"
 else

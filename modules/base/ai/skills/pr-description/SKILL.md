@@ -36,14 +36,16 @@ maintainer. They have the repo and the PR, nothing else.
 
 ## Publishing
 
-Write the body to a Markdown file, then publish it with the `pr_publish` tool. Never run
-`gh attach` or `gh pr edit --body` by hand for a PR body.
+Open the PR with `gh pr create --draft --body "Draft; body follows."`, write the real body to a
+Markdown file, then publish it with the `pr_publish` tool. Never run `gh attach` or
+`gh pr edit --body` by hand for a PR body.
 
-1. Put the line `<!-- pr_publish:images -->` where the proof table goes, and pass each image or
-   video as `images: [{path, label: "before"|"after", caption}]`. Same caption = same row; the
-   caption becomes the row label.
+1. Put the line `<!-- pr_publish:images -->` where the proof goes, and pass each image or video as
+   `images: [{path, label: "before"|"after", caption}]`. Images form a table: same caption = same
+   row, the caption is the row label. Videos go below the table as bare URLs, the only form GitHub plays.
 2. Call it with the default `dry_run: true`. It reports banned phrases and vale findings with line
-   numbers and shows the rendered body. Fix the prose and repeat until it is clean.
+   numbers and shows the rendered body. `block` findings refuse publishing; fix them. `warn`
+   findings are yours to judge: fix the line unless it is not what the rule means.
 3. Call it with `dry_run: false`. It uploads the files with `gh attach`, edits the title and body,
    re-fetches the PR, checks every upload downloads and returns any difference from what you sent.
    It refuses non-draft PRs and other people's PRs unless the user asked and you pass `confirm: true`.
@@ -56,7 +58,8 @@ Never commit them to the repo or put them in a gist.
 The list, with the patterns `pr_publish` checks, is [banned.tsv](banned.tsv): SHA tables and
 commit maps, review-fix and changelog sections, check result tables, capture-method lines, gist
 links and skipped-shot notes, stack-order prose (GitHub shows the base), agent wording, and the
-internal planning labels from Reader. The patterns catch the common forms; the rule covers all of them.
+internal planning labels from Reader. Each pattern is `block` (precise, publishing is refused) or
+`warn` (shown to you). The patterns catch the common forms; the rule covers all of them.
 
 ## Tone
 
