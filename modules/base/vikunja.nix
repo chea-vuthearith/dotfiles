@@ -6,7 +6,11 @@
   port = 3456;
   url = "http://server:${toString port}";
 in {
-  flake.modules.nixos.host-server = {pkgs, ...}: let
+  flake.modules.nixos.host-server = {
+    pkgs,
+    lib,
+    ...
+  }: let
     secretFile = "/var/lib/vikunja/secret";
   in {
     services.vikunja = {
@@ -32,6 +36,8 @@ in {
     services.postgresql = {
       enable = true;
       ensureDatabases = ["vikunja"];
+      # socket only: hindsight's own postgres (docker, host network) already holds 127.0.0.1:5432
+      settings.listen_addresses = lib.mkForce "";
       ensureUsers = [
         {
           name = "vikunja";
