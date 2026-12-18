@@ -90,10 +90,15 @@ Usage and rules for agents: the `gh-stack` skill.
 | Action | Without `confirm` | With `confirm: true` |
 |--------|-------------------|----------------------|
 | `view` | stack of `prs[0]` or of the repo's branch, from `GET repos/O/R/stacks?pull_request=N` | same |
-| `link` | refuses an order that contradicts an existing stack (gh would retarget bases, then fail), runs `gh stack link`, re-reads the order | same |
+| `link` | refuses unless each PR is based on the one below it and the bottom one on the default branch (gh would retarget bases, and on a wrong order fail halfway), runs `gh stack link`, re-reads the order | same |
 | `rebase` | plan: `git fetch`, then per open branch bottom to top: force-push if the parent's tip is not an ancestor or a branch below is rewritten | `gh stack rebase` + `gh stack push`; before/after heads |
 | `sync` | same plan | `gh stack sync`; before/after heads |
 | `merge` | open PRs up to `prs[0]` | `gh stack merge <pr> --yes`; refuses drafts |
 
 rebase/sync first import the remote stack into gh-stack's local tracking (`gh stack checkout <branch>`, the
 branch stays checked out) when it is not tracked yet.
+
+`gh stack rebase`/`sync` fast-forward the local trunk branch inside the worktree that has it checked out
+(`resolveTrunkTarget` in gh-stack's `cmd/utils.go`, v0.3.0); only `--no-trunk` avoids it, and that skips
+rebasing onto trunk. In dotfiles that checkout is `~/dotfiles`, which moves only by `nsw`, so the tool refuses
+rebase/sync (and the plan says `refused`) while the trunk checkout is behind `origin/<trunk>`.
