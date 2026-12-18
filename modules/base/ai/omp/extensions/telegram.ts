@@ -38,6 +38,12 @@ const SELF_CHECK_PROMPT =
   `delivered, nothing left to run or wait for), end your reply with a line reading exactly ${IDLE_OK}. Waiting is ` +
   "not idle: if you still wait on something, stay in a blocking wait (the session then shows as running) instead " +
   "of ending your turn. Without the line you are asked again in 30 minutes.";
+const STUCK_HOURS = 3;
+const STUCK_PROMPT =
+  `[stuck-check] The user is away. This session has made no progress for over ${STUCK_HOURS} hours: it has been ` +
+  "waiting on the same thing. Check that what you wait on is still alive and moving (its process, job, agent, " +
+  "remote run, logs); if it is broken or hung, fix or restart it, otherwise keep waiting. This is not the user: " +
+  "they stay away.\n\nWaiting on: ";
 const STATUS_PROMPT =
   "[status] Report the status of everything you own, verified now (check each subagent, job, service and remote run " +
   "before reporting it, don't repeat old claims). Three groups: Working (what runs, who owns it, how far it is), " +
@@ -190,18 +196,43 @@ export default function (pi: ExtensionAPI) {
   // idle session on the checklist gets a [self-check] turn, so work in flight with no live owner (a parked
   // subagent's "watcher", a detached run) is noticed. It leaves the checklist only when a self-check reply ends
   // with IDLE_OK; any later turn puts it back. Working sessions, and sessions idle since /away, get no message.
+  // A working session gets no message, except when it has made no progress for STUCK_HOURS: no tool other than
+  // `wait` finished, so it has been waiting on the same thing (a wait, a long bash, a background resume) that long.
+  // Then it gets a [stuck-check] naming what it waits on; /waiting shows the same to the user at any time.
   // Subagent sessions load this extension too but are skipped: their owner checks them, and a self-check sent
   // after one finished revives it.
   let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
   let busy = false;
   let selfChecking = false; // the current turn is our self-check
   let onChecklist = false;
+  let progressAt = Date.now(); // last turn start or finished tool other than `wait`
+  let waitingOn = "nothing yet"; // the latest tool started, or the latest wait result
+  const describe = (name: string, args: unknown, intent?: string) =>
+    `${name}${intent ? ` (${intent})` : ""}: ${JSON.stringify(args ?? {}).slice(0, 300)}`;
+  const waitingFor = () => `${waitingOn}; no progress for ${Math.round((Date.now() - progressAt) / 60_000)} min`;
   pi.on("agent_start", (_event, ctx) => {
     main = ctx.agent.kind === "main";
     busy = true;
+    progressAt = Date.now();
+  });
+  pi.on("tool_execution_start", (event) => {
+    waitingOn = describe(event.toolName, event.args, event.intent);
+  });
+  pi.on("tool_execution_end", (event) => {
+    if (event.toolName !== "wait") {
+      progressAt = Date.now();
+      return;
+    }
+    const content = (event.result as { content?: { type: string; text?: string }[] } | undefined)?.content;
+    const text = content?.map((c) => c.text ?? "").join("").replace(/\s+/g, " ").trim();
+    if (text) waitingOn = `wait, last result: ${text.slice(0, 400)}`;
   });
   pi.on("agent_end", (event) => {
-    if (event.willContinue) return; // omp resumes it itself (continuation or awaited background work)
+    if (event.willContinue) {
+      // omp resumes it itself (continuation or awaited background work): still working, still waiting
+      waitingOn = `omp background work that resumes this session (after ${waitingOn})`;
+      return;
+    }
     busy = false;
     if (selfChecking) {
       const last = event.messages.findLast((m) => m.role === "assistant");
@@ -220,6 +251,11 @@ export default function (pi: ExtensionAPI) {
     if (!existsSync(AWAY_FILE)) {
       nextCheck = undefined;
       return;
+    }
+    if (busy && Date.now() - progressAt >= STUCK_HOURS * 3_600_000) {
+      const msg = STUCK_PROMPT + waitingFor();
+      progressAt = Date.now(); // next stuck-check after another STUCK_HOURS without progress
+      pi.sendUserMessage(msg).catch((e: unknown) => console.error(`telegram: stuck-check not sent: ${e}`));
     }
     if (nextCheck === undefined) {
       nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
@@ -255,6 +291,12 @@ export default function (pi: ExtensionAPI) {
     description: "Ask this session for a status report: working, blocked, pending",
     handler: async (args) => {
       await pi.sendUserMessage(STATUS_PROMPT + (args.trim() ? `\n\nFocus: ${args.trim()}` : ""));
+    },
+  });
+  pi.registerCommand("waiting", {
+    description: "Show what this session is working on or waiting for, and how long since it made progress",
+    handler: async (_args, ctx) => {
+      ctx.ui.notify(busy ? `Working: ${waitingFor()}` : "Idle.", "info");
     },
   });
 
