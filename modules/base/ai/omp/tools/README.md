@@ -76,5 +76,7 @@ only maps parameters to flags.
 
 Steps: PR guard (draft, author) → banned patterns from `skills/pr-description/banned.tsv` and
 `vale` with `~/.config/vale/.vale.ini`, both on the body file with its line numbers → stop on
-findings (vale errors only; warnings are reported) → `gh attach` each file → table →
-`gh pr edit --body-file` → re-fetch, `gh attach download` every URL (non-empty), diff intended vs fetched.
+`block` patterns and vale errors (`warn` patterns and vale warnings are reported) → `gh attach`
+each file → image table, videos as bare URLs below it → `gh pr edit --body-file` → re-fetch,
+`gh attach download` every URL (non-empty), diff intended vs fetched. A broken pattern or a vale
+that fails to run (exit > 1, no JSON) stops the run with exit 2.

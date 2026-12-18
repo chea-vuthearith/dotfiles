@@ -18,7 +18,7 @@ You own one draft PR. Your brief names the repo, worktree, base and team dir; re
 ## Phase 2: implement, verify, ship (after "go", unattended)
 - Do the tasks in order, with one commit per task where that makes sense (conventional subjects).
 - Verify every AC with its check and record the evidence (command plus result) under it in spec.md. Mark an AC that only the user can check "needs user".
-- Push your branch and open a draft PR (`gh pr create --draft`, base = your base branch). The body follows the `pr-description` skill: what, why, proof, notes; no AC ids, spec paths or check results. AC evidence stays in spec.md (a PR comment only if the user approves). Never merge.
+- Push your branch and open a draft PR (`gh pr create --draft` with a placeholder body, base = your base branch), then publish the real body with the `pr_publish` tool. The body follows the `pr-description` skill: what, why, proof, notes; no AC ids, spec paths or check results. AC evidence stays in spec.md (a PR comment only if the user approves). Never merge.
 - Baseline checks every PR runs, in your worktree, on top of the AC checks: the repo's own checks (its AGENTS.md); in dotfiles:
   - `nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath` for laptop, desktop and server. Zero warnings.
   - `nix build --no-link .#nixosConfigurations.desktop.config.system.build.toplevel`.

@@ -1,17 +1,19 @@
 # What a PR body must not contain (pr-description skill, "Banned in the body" and "Reader").
 # pr_publish (pr-publish) greps every body against these before publishing.
-# Format: <reason><TAB><PCRE pattern>; (?i) makes a pattern case-insensitive.
-old→new commit map	\b[0-9a-f]{7,40}\b\s*(→|->|=>)\s*\b[0-9a-f]{7,40}\b
-SHA table	^\s*\|.*\b[0-9a-f]{7,40}\b.*\|
-review fixes, changelog or history section	(?i)^#+\s*(review fixes|changelog|change log|history|revision history)\b
-check, CI or e2e result table	(?i)^\s*\|.*(✅|❌|\bpass(ed)?\b|\bfail(ed)?\b|\bgreen\b).*\|
-capture-method line (build, port, seed, browser)	(?i)\b(captured|screenshots? (taken|captured))\b.*\b(with|via|on|from|using)\b
-capture-method line (build, port, seed, browser)	(?i)\b(localhost|127\.0\.0\.1):\d+
-gist link	(?i)gist\.github(usercontent)?\.com
-skipped-shot note	(?i)\bskipped\b.*\b(shots?|screenshots?|captures?)\b
-stack-order prose	(?i)\b(stacked on|merge (this )?after|on top of #\d+|part \d+ of \d+ of the stack)\b
-agent wording	(?i)\b(as an ai|subagents?|I('ve| have) (now )?(implemented|added|updated|fixed|made)|let me know if)\b
-internal label: spec AC id	\bAC\d+(\.\d+)?\b
-internal label: open-question id	\bQ\d+\b
-internal label: audit item	(?i)\baudit item\b|\bitem \d+[a-z]?\b|\b[HLM](\d+|-[a-z])\b
-internal label: spec or tracker path	(?i)\bspec\.md\b|omp-orchestrator|\.local/state/|\bteam/[a-z0-9-]+/
+# Format: <block|warn><TAB><reason><TAB><PCRE pattern>; (?i) makes a pattern case-insensitive.
+# block: precise patterns, publishing is refused. warn: shown to the agent, who judges the line.
+block	old→new commit map	\b[0-9a-f]{7,40}\b\s*(→|->|=>)\s*\b[0-9a-f]{7,40}\b
+block	SHA table	^\s*\|.*\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b.*\|
+block	check, CI or e2e result table	(?i)^\s*\|.*(✅|❌|\|\s*(pass(ed)?|fail(ed)?)\s*\|)
+block	gist link	(?i)gist\.github(usercontent)?\.com
+block	internal label: spec AC id	\bAC\d+(\.\d+)?\b
+block	internal label: open-question id	\bQ\d{1,2}\b
+warn	review fixes, changelog or history section	(?i)^#+\s*(review fixes|changelog|change log|history|revision history)\b
+warn	capture-method line (build, port, seed, browser)	(?i)\b(captured|screenshots? (taken|captured))\b.*\b(with|via|on|from|using)\b
+warn	capture-method line (build, port, seed, browser)	(?i)\b(localhost|127\.0\.0\.1):\d+
+warn	skipped-shot note	(?i)\bskipped\b.*\b(shots?|screenshots?|captures?)\b
+warn	stack-order prose	(?i)\b(stacked on|merge (this )?after|on top of #\d+)\b
+warn	agent wording	(?i)\b(as an ai|I('ve| have) (now )?(implemented|added|updated|fixed|made)|I ran|let me know if)\b
+warn	internal label: audit item	(?i)\baudit item\b|\bitem \d+[a-z]?\b
+warn	internal label: audit item	\b[HLM](\d{1,2}|-[a-z])\b
+warn	internal label: spec or tracker path	(?i)\bspec\.md\b|omp-orchestrator|\.local/state/|\bteam/[a-z0-9-]+/
