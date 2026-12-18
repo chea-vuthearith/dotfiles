@@ -1,57 +1,61 @@
-"""What waits on kuro: digest Gmail, Google Chat, Gemini meeting notes and GitHub, let him
-triage it on Telegram, and hand approved work to the repo's orchestrator agent.
+"""What waits on kuro: commitments from Google Chat, Gemini meeting notes and GitHub become cards
+on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator agent.
 
 Modes (`commitments MODE`, run by commitments.nix):
-  scan   daily + `commitments run`: Gmail + Chat newer than the last scan. Code works out who
-         each message is addressed to (Chat mentions, DM vs space, email To vs Cc) and drops bulk
-         mail and messages aimed at others; the local Ollama model decides request vs promise.
-         Each item is filed with a link to its message (stated deadline -> event with a popup on
-         the Commitments calendar, else a task on the Commitments list), and what kuro owes is
-         queued for triage.
-  watch  every 10 min: action items for kuro in new "Notes by Gemini" docs, and GitHub
-         notifications in groundup-ai repos that wait on him, queued for triage.
-  bot    Telegram long-poll: posts queued items with Do / Skip / Snooze buttons; Do sends the
-         task to the repo's orchestrator (Tern tab orch-<repo>, created with omp if missing).
-  run    start a scan now (systemctl --user start commitments).
+  poll      every 10 min: new Chat messages (the local Ollama model decides request vs promise;
+            code decides the audience, direction and due date), action items naming kuro in new
+            "Notes by Gemini" docs, and GitHub notifications in groundup-ai repos that wait on him.
+            Each becomes a Backlog card in the matching repo project, else in "Inbox".
+  dispatch  every minute: a card in Tasked goes to its repo's live orchestrator (Tern tab
+            orch-<repo> or an omp pane in the repo; a dead one is revived with omp --continue, a
+            missing one spawned); Inbox cards need a repo-<name> label first. The orchestrator
+            acks by moving the card to Doing; no ack in 15 min: one resend, then Blocked + needs-you.
+  auth      one-time Google consent: prints a URL, reads back the redirect URL, prints the
+            authorized-user JSON for the sops secret commitments-google.
+  run       start a poll now (systemctl --user start commitments).
+  selftest  checks that run at build time (the Chat read-only guard).
+
+Google Chat is strictly read-only: request() refuses any non-GET call to chat.googleapis.com.
 
 Inputs (environment):
-  CREDENTIALS          authorized-user JSON (client_id, client_secret, refresh_token) plus
-                       calendarId and taskListId of the Commitments calendar and task list.
-  STATE_DIRECTORY      systemd StateDirectory; keeps state.json, watch.json, queue.json.
-  OLLAMA_URL           Ollama base URL (default: http://127.0.0.1:11434).
-  MODEL                Ollama model (default: qwen2.5:3b).
-  TELEGRAM_TOKEN_FILE  bot token; TELEGRAM_CHAT_ID: kuro's chat (only it may press buttons).
-  GH                   gh binary, logged in as kuro; REPO_ROOT: clones (~/code/work/groundup).
-  DRY_RUN=1            print what would be created/queued, change nothing.
+  CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token).
+  STATE_DIRECTORY  systemd StateDirectory: poll.json, dispatch.json.
+  BOARD            command prefix of the board CLI (bun .../board.ts), the only Vikunja client.
+  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen2.5:3b).
+  GH               gh binary, logged in as kuro. Repo checkouts come from the board projects'
+                   "repo:"/"path:" lines (cloned with gh if missing).
+  DRY_RUN=1        print what would be created, change nothing.
 """
 
 import base64
-import contextlib
 import datetime as dt
-import fcntl
-import hashlib
+import difflib
 import json
 import os
 import re
+import shlex
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from email.utils import getaddresses
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 UTC = dt.timezone.utc
 FIRST_RUN_LOOKBACK = dt.timedelta(days=3)
 MAX_BODY = 1500  # chars per message handed to the LLM
-MAX_ITEMS = 300  # messages per run; the rest wait for the next run
+MAX_ITEMS = 200  # Chat messages per run; the rest wait for the next run
 FOLLOW_UP_DAYS = 3  # working days to wait on someone who gave no deadline
+DEDUPE_WINDOW = dt.timedelta(days=3)
+INBOX = "Inbox"
+SOURCES = ("github", "chat", "meeting")
+GH_ORG = "groundup-ai"
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
-# Audience of a message, decided in code (see audience_* below).
-ME = "me"  # only me (DM, sole To, only I am mentioned)
+# Audience of a Chat message, decided in code (see audience_chat).
+ME = "me"  # only me (DM, only I am mentioned)
 ME_AND_OTHERS = "me and others"  # I am among the addressees, or @all
 OTHERS = "others"  # addressed to specific people, not me: skipped
 GROUP = "group"  # group message with no explicit addressee: the model decides
@@ -64,7 +68,13 @@ def log(*a):
 # ---------------------------------------------------------------- HTTP / auth
 
 
+class ReadOnlyViolation(RuntimeError):
+    pass
+
+
 def request(method, url, token=None, body=None, params=None, timeout=60):
+    if urllib.parse.urlsplit(url).hostname == "chat.googleapis.com" and method != "GET":
+        raise ReadOnlyViolation(f"Google Chat is read-only here: refused {method} {url}")
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)
     data = None
@@ -83,9 +93,20 @@ def request(method, url, token=None, body=None, params=None, timeout=60):
     return json.loads(raw) if raw else {}
 
 
+SCOPES = ["openid", "email", "profile"] + [
+    "https://www.googleapis.com/auth/" + s
+    for s in ("drive.readonly", "chat.messages.readonly", "chat.spaces.readonly", "directory.readonly")
+]
+REDIRECT = "http://127.0.0.1:8085/"
+
+
+def credentials():
+    return json.loads(Path(os.environ["CREDENTIALS"]).read_text())
+
+
 def access_token(creds):
     """Returns (access_token, id token claims). `sub` is the Google account id, which
-    is also the Chat `users/{id}` of the user; `name`/`given_name` need the profile scope."""
+    is also the Chat `users/{id}` of the user."""
     data = urllib.parse.urlencode(
         {
             "client_id": creds["client_id"],
@@ -101,6 +122,30 @@ def access_token(creds):
     return tok["access_token"], json.loads(base64.urlsafe_b64decode(payload))
 
 
+def auth():
+    """Consent for the Desktop OAuth client of project chea-commitments. The browser lands on a
+    dead 127.0.0.1 page whose address carries the code; paste that address (or the code)."""
+    client = json.loads(Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else credentials()
+    params = {
+        "client_id": client["client_id"],
+        "redirect_uri": REDIRECT,
+        "response_type": "code",
+        "access_type": "offline",
+        "prompt": "consent",
+        "scope": " ".join(SCOPES),
+    }
+    print("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params), file=sys.stderr)
+    answer = input("redirect URL or code: ").strip()
+    code = urllib.parse.parse_qs(urllib.parse.urlsplit(answer).query).get("code", [answer])[0]
+    data = urllib.parse.urlencode(
+        {"code": code, "client_id": client["client_id"], "client_secret": client["client_secret"], "redirect_uri": REDIRECT, "grant_type": "authorization_code"}
+    ).encode()
+    with urllib.request.urlopen("https://oauth2.googleapis.com/token", data, timeout=30) as r:
+        tok = json.load(r)
+    log("granted:", tok["scope"])
+    print(json.dumps({"type": "authorized_user", "client_id": client["client_id"], "client_secret": client["client_secret"], "refresh_token": tok["refresh_token"]}))
+
+
 def paged(token, url, key, params):
     params = dict(params)
     while True:
@@ -111,70 +156,143 @@ def paged(token, url, key, params):
         params["pageToken"] = page["nextPageToken"]
 
 
-# ---------------------------------------------------------------- sources
+def identity(token):
+    """(display name, words of kuro's names) for audience and action-item matching."""
+    person = request("GET", "https://people.googleapis.com/v1/people/me", token, params={"personFields": "names,emailAddresses"})
+    name = (person.get("names") or [{}])[0]
+    me = name.get("displayName") or person["emailAddresses"][0]["value"]
+    # Directory names look like "[Chea] VuThearith": match each bracket-free word.
+    my_names = {w for n in (name.get("givenName"), name.get("displayName")) if n for w in re.findall(r"[^\s\[\]]{3,}", n)}
+    return me, my_names
 
 
-def gmail_text(payload):
-    """Plain-text body of a Gmail message payload (first text/plain part,
-    else tag-stripped text/html)."""
-    parts = [payload]
-    html = None
-    while parts:
-        p = parts.pop(0)
-        parts.extend(p.get("parts", []))
-        data = p.get("body", {}).get("data")
-        if not data:
+# ---------------------------------------------------------------- state and board
+
+
+def state_dir():
+    return Path(os.environ.get("STATE_DIRECTORY", Path.home() / ".local/state/commitments"))
+
+
+def load(name):
+    path = state_dir() / name
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def save(name, data):
+    """Atomic: a crash leaves the old file, never a torn one."""
+    if DRY_RUN:
+        return
+    path = state_dir() / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    tmp.replace(path)
+
+
+def board(action, **args):
+    cmd = shlex.split(os.environ.get("BOARD", "bun board.ts"))
+    out = subprocess.run([*cmd, action, json.dumps(args)], capture_output=True, text=True)
+    if out.returncode:
+        raise RuntimeError(f"board {action}: {out.stderr.strip()}")
+    return json.loads(out.stdout)
+
+
+def norm(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+ROUTE_PROMPT = """A work item for kuro, from {source} ({place}):
+---
+{quote}
+---
+Which project does it belong to? Projects (code repositories): {projects}.
+Answer "{inbox}" unless the item clearly concerns one of them. "reason" is one short sentence."""
+
+
+def route(c, projects, ask=None):
+    """(project, reason): GitHub by repo; Chat and meetings by a project name in the space,
+    meeting title or text (longest name wins, so GinaV2-PMARS beats GinaV2), else the local model
+    picks one or Inbox."""
+    repos = [p for p in projects if p != INBOX]
+    if c.get("repo"):
+        hit = next((p for p in repos if p.lower() == c["repo"].lower()), None)
+        return (hit, f"GitHub repo {GH_ORG}/{c['repo']}") if hit else (INBOX, f"no project for GitHub repo {c['repo']}")
+    for where in ("place", "quote"):
+        hay = norm(c.get(where, ""))
+        hits = sorted((p for p in repos if len(norm(p)) >= 4 and norm(p) in hay), key=lambda p: -len(norm(p)))
+        if hits:
+            return hits[0], f"project name {hits[0]!r} in the {'space/meeting name' if where == 'place' else 'message'}"
+    if ask and repos:
+        schema = {"type": "object", "properties": {"project": {"type": "string", "enum": [*repos, INBOX]}, "reason": {"type": "string"}}, "required": ["project", "reason"]}
+        try:
+            r = ask(ROUTE_PROMPT.format(source=c["source"], place=c.get("place", ""), quote=c["quote"][:MAX_BODY], projects=", ".join(repos), inbox=INBOX), schema)
+            return r["project"], f"local model: {r['reason'].strip()}"
+        except Exception as e:
+            return INBOX, f"local model failed ({e}); no project name matched"
+    return INBOX, "no repo project matched"
+
+
+def file_cards(found, now):
+    """Writes commitments as cards. poll.json `cards` maps source id -> card id (never written twice)
+    and keeps recent cards for the cross-source dedupe: same counterpart + similar action within
+    DEDUPE_WINDOW becomes a note on the existing card."""
+    state = load("poll.json")
+    cards = state.setdefault("cards", {})
+    recent = [r for r in state.get("recent", []) if now - dt.datetime.fromisoformat(r["at"]) < DEDUPE_WINDOW]
+    projects = None
+    for c in found:
+        if c["id"] in cards:
             continue
-        text = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
-        if p.get("mimeType") == "text/plain":
-            return text
-        if p.get("mimeType") == "text/html" and html is None:
-            html = re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", "", text))
-    return html or ""
+        dup = next(
+            (
+                r
+                for r in recent
+                if r["who"].casefold() == c["who"].casefold() and difflib.SequenceMatcher(None, r["what"].lower(), c["what"].lower()).ratio() >= 0.6
+            ),
+            None,
+        )
+        if dup:
+            log(f"{'would note' if DRY_RUN else 'noting'} on #{dup['card']}:", c["title"], c["link"])
+            if not DRY_RUN:
+                board("note", task=dup["card"], text=f"Also from {c['source']}: {c['link']}\n> {c['quote'][:500]}")
+            cards[c["id"]] = dup["card"]
+            save("poll.json", {**state, "recent": recent})
+            continue
+        if projects is None:
+            projects = board("projects")
+        project, reason = route(c, projects, ask=llm)
+        labels = [c["source"], "i-owe" if c["direction"] == "i_owe" else "owed-to-me"]
+        head = [f"source: {c['source']}", f"link: {c['link']}", f"{'from' if c['direction'] == 'i_owe' else 'to'}: {c['who']}"]
+        head += [f"direction: {'owe' if c['direction'] == 'i_owe' else 'owed'}", f"due: {c['due']}"]
+        quote = "\n".join("> " + line for line in c["quote"].strip().splitlines()[:30])
+        log(f"{'would add' if DRY_RUN else 'adding'} [{project}: {reason}]:", c["title"], c["link"])
+        if DRY_RUN:
+            continue
+        card = board("add", project=project, title=c["title"][:250], text="\n".join(head) + "\n" + quote, labels=labels, due=f"{c['due']}T09:00:00{local_offset()}")
+        board("note", task=card["id"], text=f"routed to {project}: {reason}")
+        cards[c["id"]] = card["id"]
+        recent.append({"card": card["id"], "who": c["who"], "what": c["what"], "at": now.isoformat()})
+        save("poll.json", {**state, "recent": recent})  # after every card: a crash never re-creates one
 
 
-def strip_quotes(text):
-    """Drops quoted history so only the new part of a reply reaches the LLM."""
-    out = []
-    for line in text.splitlines():
-        if line.startswith(">") or re.match(r"^On .{5,200} wrote:\s*$", line):
-            break
-        out.append(line)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+def local_offset():
+    off = dt.datetime.now().astimezone().strftime("%z")
+    return off[:3] + ":" + off[3:]
 
 
-def is_bulk(headers):
-    """Newsletters, notifications and other machine mail: never a personal ask."""
-    sender = getaddresses([headers.get("from", "")])[0][1].lower()
-    return bool(
-        "list-unsubscribe" in headers
-        or "list-id" in headers
-        or headers.get("precedence", "").lower() in ("bulk", "list", "junk")
-        or headers.get("auto-submitted", "no").lower() != "no"
-        or re.match(r"(no-?reply|do-?not-?reply|notifications?|mailer-daemon|bounce)", sender)
-    )
-
-
-def names(field):
-    return [n or a for n, a in getaddresses([field])]
-
-
-def audience_email(headers, me, my_names):
-    to = [a.lower() for _, a in getaddresses([headers.get("to", "")])]
-    cc = [a.lower() for _, a in getaddresses([headers.get("cc", "")])]
-    if me in to:
-        return ME if len(to) == 1 and not cc else ME_AND_OTHERS
-    if me in cc:
-        return ME_AND_OTHERS if mentions_name(headers.get("_body", ""), my_names) else OTHERS
-    return GROUP  # list or alias address
+# ---------------------------------------------------------------- Chat (read-only)
 
 
 def mentioned_users(msg):
     return [
         a["userMention"]["user"]
         for a in msg.get("annotations", [])
-        if a.get("type") == "USER_MENTION" and "userMention" in a
+        if a.get("type") == "USER_MENTION" and a.get("userMention", {}).get("user", {}).get("name")
     ]
+
+
+def mentions_name(text, my_names):
+    return any(re.search(rf"\b{re.escape(n)}\b", text, re.I) for n in my_names)
 
 
 def audience_chat(space, msg, my_id, my_names):
@@ -197,48 +315,9 @@ def audience_chat(space, msg, my_id, my_names):
     return GROUP
 
 
-def mentions_name(text, my_names):
-    return any(re.search(rf"\b{re.escape(n)}\b", text, re.I) for n in my_names)
-
-
-def fetch_gmail(token, since, my_names):
-    base = "https://gmail.googleapis.com/gmail/v1/users/me"
-    me = request("GET", f"{base}/profile", token)["emailAddress"].lower()
-    q = f"after:{int(since.timestamp())} -category:promotions -category:social -category:updates -category:forums -in:spam -in:trash -in:chats"
-    items = []
-    for ref in paged(token, f"{base}/messages", "messages", {"q": q, "maxResults": 100}):
-        m = request("GET", f"{base}/messages/{ref['id']}", token, params={"format": "full"})
-        h = {x["name"].lower(): x["value"] for x in m["payload"].get("headers", [])}
-        mine = "SENT" in m.get("labelIds", [])
-        if not mine and is_bulk(h):
-            continue
-        text = strip_quotes(gmail_text(m["payload"]))[:MAX_BODY]
-        h["_body"] = text
-        msgid = h.get("message-id", "").strip("<>")
-        items.append(
-            {
-                "id": f"gmail:{m['id']}",
-                "source": "email",
-                "time": dt.datetime.fromtimestamp(int(m["internalDate"]) / 1000, UTC).isoformat(),
-                "from": names(h.get("from", ""))[0] if h.get("from") else "",
-                "to": ", ".join(names(h.get("to", ""))),
-                "cc": ", ".join(names(h.get("cc", ""))),
-                "subject": h.get("subject", ""),
-                "sent_by_me": mine,
-                "audience": None if mine else audience_email(h, me, my_names),
-                "text": text,
-                # Opens this exact message (not just its thread).
-                "link": f"https://mail.google.com/mail/u/{me}/#search/rfc822msgid%3A{urllib.parse.quote(msgid)}"
-                if msgid
-                else f"https://mail.google.com/mail/u/{me}/#all/{m['id']}",
-            }
-        )
-    return items
-
-
 def fetch_chat(token, since, my_id, my_names):
     base = "https://chat.googleapis.com/v1"
-    stamp = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = since.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     people = {}
 
     def display_name(user):
@@ -261,12 +340,7 @@ def fetch_chat(token, since, my_id, my_names):
         is_dm = space.get("spaceType") == "DIRECT_MESSAGE"
         msgs = [
             m
-            for m in paged(
-                token,
-                f"{base}/{space['name']}/messages",
-                "messages",
-                {"filter": f'createTime > "{stamp}"', "pageSize": 1000},
-            )
+            for m in paged(token, f"{base}/{space['name']}/messages", "messages", {"filter": f'createTime > "{stamp}"', "pageSize": 1000})
             # Bots and webhooks (alerts, CI) never owe or are owed anything.
             if m.get("text") and m.get("sender", {}).get("type") != "BOT"
         ]
@@ -287,7 +361,6 @@ def fetch_chat(token, since, my_id, my_names):
             items.append(
                 {
                     "id": f"chat:{m['name']}",
-                    "source": "chat",
                     "time": m["createTime"],
                     "space": title,
                     "dm": is_dm,
@@ -300,14 +373,14 @@ def fetch_chat(token, since, my_id, my_names):
                     "link": f"https://chat.google.com/{'dm' if is_dm else 'room'}/{space_id}/{thread.rsplit('/', 1)[-1]}/{m['name'].rsplit('/', 1)[-1]}",
                 }
             )
-    return items
+    return sorted(items, key=lambda i: i["time"])
 
 
 # ---------------------------------------------------------------- LLM
 
-# Small local model (qwen2.5:3b): one message per call, and the model only picks
-# labels; who owes whom, the audience and the date maths are done in code.
-PROMPT = """{kind} message{context}:
+# Small local model: one message per call, and the model only picks labels; who owes whom,
+# the audience and the date maths are done in code.
+PROMPT = """Chat message{context}:
 ---
 {text}
 ---
@@ -316,7 +389,7 @@ Classify what this message does. "act" is one of:
 - "request": the writer asks {reader} to do, send, answer, check or decide something
   (any question or "let me know" counts)
 - "promise": the writer commits to doing something themselves ("I'll send...", "will do")
-- "none": newsletters, ads, notifications, FYIs, thanks, greetings, pure answers
+- "none": notifications, FYIs, thanks, greetings, pure answers
 {addressee}
 "kind" is "task" when someone actually has to do, send, answer or decide something
 concrete (even casually worded: "pls complete it today", "apply your leave early"), or
@@ -332,12 +405,10 @@ ADDRESSEE = """"addressee" is who the request or promise is for:
 - "someone else": another named person
 """
 
-ACTS = ["request", "promise", "none"]
-
 
 def schema(with_addressee, me):
     props = {
-        "act": {"type": "string", "enum": ACTS},
+        "act": {"type": "string", "enum": ["request", "promise", "none"]},
         "kind": {"type": "string", "enum": ["task", "chitchat"]},
         "what": {"type": "string"},
         "deadline": {"type": "string"},
@@ -368,8 +439,11 @@ def resolve_due(phrase, today, default_days):
     if m:
         a, b = m.groups()
         mon, day = (a, b) if a.isalpha() else (b, a)
-        d = dt.date(today.year, MONTHS.index(mon[:3]) + 1, int(day))
-        return (d if d >= today else d.replace(year=today.year + 1)), True
+        try:
+            d = dt.date(today.year, MONTHS.index(mon[:3]) + 1, int(day))
+            return (d if d >= today else d.replace(year=today.year + 1)), True
+        except ValueError:
+            pass
     if re.search(r"\b(today|tonight|asap|eod|end of (the )?day)\b", p):
         return today, True
     if "tomorrow" in p:
@@ -384,43 +458,31 @@ def resolve_due(phrase, today, default_days):
     return add_workdays(today, default_days), False
 
 
-def counterpart(item):
-    """The other side of the commitment."""
-    if not item["sent_by_me"]:
-        return item["from"]
-    if item["source"] == "email":
-        return item["to"].split(", ")[0] or item["cc"].split(", ")[0]
-    return ", ".join(item["mentions"]) or item["space"]
-
-
-def classify(item, me):
-    """One commitment dict ({direction, who, what, due, ...}) or None."""
-    if item["audience"] == OTHERS:
-        return None
-    ask_addressee = item["audience"] == GROUP
-    if item["source"] == "email":
-        text = f"From: {item['from']}\nTo: {item['to']}\nCc: {item['cc']}\nSubject: {item['subject']}\n\n{item['text']}"
-        context = ""
-    else:
-        text = f"{item['from']}: {item['text']}"
-        context = "" if item["dm"] else f' in the group space "{item["space"]}"'
-    reader = "the recipient" if item["sent_by_me"] or ask_addressee else me
-    prompt = PROMPT.format(
-        kind="Email" if item["source"] == "email" else "Chat",
-        context=context,
-        text=text,
-        reader=reader,
-        addressee=ADDRESSEE.format(me=me) if ask_addressee else "",
-    )
+def llm(prompt, fmt):
     body = {
         "model": os.environ.get("MODEL", "qwen2.5:3b"),
         "messages": [{"role": "user", "content": prompt}],
-        "format": schema(ask_addressee, me),
+        "format": fmt,
         "stream": False,
         "options": {"temperature": 0, "num_ctx": 8192},
     }
     url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"
-    reply = json.loads(request("POST", url, body=body, timeout=600)["message"]["content"])
+    return json.loads(request("POST", url, body=body, timeout=600)["message"]["content"])
+
+
+def classify(item, me):
+    """{direction, who, what, deadline} or None for one Chat message."""
+    if item["audience"] == OTHERS:
+        return None
+    ask_addressee = item["audience"] == GROUP
+    reader = "the recipient" if item["sent_by_me"] or ask_addressee else me
+    prompt = PROMPT.format(
+        context="" if item["dm"] else f' in the group space "{item["space"]}"',
+        text=f"{item['from']}: {item['text']}",
+        reader=reader,
+        addressee=ADDRESSEE.format(me=me) if ask_addressee else "",
+    )
+    reply = llm(prompt, schema(ask_addressee, me))
     act = reply["act"]
     if act == "none" or reply["kind"] != "task" or not reply["what"].strip():
         return None
@@ -428,152 +490,88 @@ def classify(item, me):
         return None  # aimed at another person, or a promise to the room rather than to me
     # Their request / my promise: I owe. Their promise / my request: owed to me.
     i_owe = (act == "request") != item["sent_by_me"]
-    return {"direction": "i_owe" if i_owe else "owed_to_me", "who": counterpart(item), "what": reply["what"], "deadline": reply["deadline"]}
+    who = item["from"] if not item["sent_by_me"] else ", ".join(item["mentions"]) or item["space"]
+    return {"direction": "i_owe" if i_owe else "owed_to_me", "who": who, "what": reply["what"].strip(), "deadline": reply["deadline"]}
 
 
-def extract(items, me, tz):
-    today = dt.datetime.now(ZoneInfo(tz)).date()
-    found = []
-    for n, item in enumerate(items, 1):
-        if n % 20 == 0:
-            log(f"classified {n}/{len(items)}")
-        c = classify(item, me)
-        if not c:
-            continue
-        # Something I owe defaults to the next working day; a follow-up waits longer.
-        # The model often leaves "deadline" empty; the message text is the fallback.
-        default = 1 if c["direction"] == "i_owe" else FOLLOW_UP_DAYS
-        phrase = c.pop("deadline")
-        due, explicit = resolve_due(phrase, today, default)
-        if not explicit:
-            due, explicit = resolve_due(item["text"], today, default)
-        found.append({**c, "due": due.isoformat(), "due_explicit": explicit, "item": item})
-    return found
-
-
-# ---------------------------------------------------------------- sinks
-
-
-def title(c):
-    if c["direction"] == "i_owe":
-        return f"Owe {c['who']}: {c['what']}"
-    return f"Follow up with {c['who']}: {c['what']}"
-
-
-def origin(item):
-    return item["subject"] if item["source"] == "email" else f"{item['from']} in {item['space']}"
-
-
-def create_event(token, calendar, c, tz):
-    """Dated commitment: a 15-minute event on the Commitments calendar with a popup."""
-    item = c["item"]
-    start = dt.datetime.fromisoformat(c["due"] + "T09:00")
-    end = start + dt.timedelta(minutes=15)
-    body = {
-        "summary": title(c),
-        "description": f'From {item["source"]}: <a href="{item["link"]}">{origin(item)}</a>\n\n{item["text"][:500]}',
-        # Calendar shows this as a link chip on the event.
-        "source": {"title": origin(item)[:200] or item["source"], "url": item["link"]},
-        "start": {"dateTime": start.isoformat(), "timeZone": tz},
-        "end": {"dateTime": end.isoformat(), "timeZone": tz},
-        "transparency": "transparent",  # reminder, not busy time
-        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
+def chat_commitment(item, c, today):
+    # Something I owe defaults to the next working day; a follow-up waits longer. Only the
+    # model's deadline phrase counts: stray weekday words elsewhere in the text are no deadline.
+    due, _ = resolve_due(c["deadline"], today, 1 if c["direction"] == "i_owe" else FOLLOW_UP_DAYS)
+    verb = "Owe" if c["direction"] == "i_owe" else "Follow up with"
+    return {
+        "id": item["id"],
+        "source": "chat",
+        "direction": c["direction"],
+        "who": c["who"],
+        "what": c["what"],
+        "title": f"{verb} {c['who']}: {c['what']}",
+        "due": due.isoformat(),
+        "link": item["link"],
+        "place": item["space"],
+        "quote": f"{item['from']} in {item['space']}: {item['text']}",
     }
-    url = f"https://www.googleapis.com/calendar/v3/calendars/{urllib.parse.quote(calendar)}/events"
-    return request("POST", url, token, body)["htmlLink"]
-
-
-def create_task(token, tasklist, c):
-    """Undated commitment: a task on the Commitments list. Follow-ups on others get a
-    due date so they resurface; my own loose items stay undated."""
-    item = c["item"]
-    body = {
-        "title": title(c),
-        # Tasks' `links` field is read-only in the API; the notes carry the link instead.
-        "notes": f"{origin(item)}\n{item['link']}\n\n{item['text'][:500]}",
-    }
-    if c["direction"] == "owed_to_me":
-        body["due"] = c["due"] + "T00:00:00.000Z"  # Tasks keeps the date only
-    url = f"https://tasks.googleapis.com/tasks/v1/lists/{urllib.parse.quote(tasklist)}/tasks"
-    return request("POST", url, token, body)["id"]
-
-
-# ---------------------------------------------------------------- triage queue
-#
-# queue.json maps item id -> {id, source, title, link, text, repo, status, msg, snooze_until}.
-# status: new (not yet on Telegram), sent (waiting on kuro), snoozed, do (dispatched), skip.
-# Writers (scan, watch, bot) take an flock on queue.lock around read-modify-write.
-
-
-def state_dir():
-    return Path(os.environ.get("STATE_DIRECTORY", "."))
-
-
-@contextlib.contextmanager
-def queue():
-    path = state_dir() / "queue.json"
-    with open(state_dir() / "queue.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        q = json.loads(path.read_text()) if path.exists() else {}
-        yield q
-        if not DRY_RUN:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(q, indent=1))
-            tmp.replace(path)
-
-
-def enqueue(items):
-    """items: dicts with id, source, title, link, text and optionally repo. Known ids are kept."""
-    with queue() as q:
-        for it in items:
-            key = hashlib.sha1(it["id"].encode()).hexdigest()[:10]  # short: Telegram callback_data <= 64 bytes
-            if key in q:
-                continue
-            log(f"{'would queue' if DRY_RUN else 'queued'}:", it["title"], it["link"])
-            q[key] = {"key": key, "repo": None, **it, "status": "new", "msg": None, "snooze_until": None}
 
 
 # ---------------------------------------------------------------- meetings (Gemini notes)
 
 
-def fetch_meeting_notes(token, since, my_names):
-    """Action items for kuro in "Notes by Gemini" docs created since `since`.
-    The docs end with a "Suggested next steps" list of "<Name> will ..." lines; those naming
-    kuro are his. Needs the drive.readonly scope."""
+def fetch_meetings(token, since, my_names, today):
+    """Action items naming kuro in "Notes by Gemini" docs created since `since`. The docs end
+    with a "Suggested next steps" list of "<Name> will ..." lines. Yields (createdTime, items)
+    per doc, so a bad doc is skipped alone."""
     q = f"name contains 'Notes by Gemini' and mimeType = 'application/vnd.google-apps.document' and createdTime > '{since.strftime('%Y-%m-%dT%H:%M:%S')}' and trashed = false"
-    items = []
-    for f in paged(token, "https://www.googleapis.com/drive/v3/files", "files", {"q": q, "fields": "nextPageToken,files(id,name,webViewLink,createdTime)"}):
-        url = f"https://www.googleapis.com/drive/v3/files/{f['id']}/export"
-        req = urllib.request.Request(url + "?mimeType=text/plain", headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            text = r.read().decode("utf-8-sig")
-        steps = re.split(r"(?im)^\s*suggested next steps\s*$", text)
-        if len(steps) < 2:
-            log("no next steps in", f["name"])
+    files = paged(token, "https://www.googleapis.com/drive/v3/files", "files", {"q": q, "orderBy": "createdTime", "fields": "nextPageToken,files(id,name,webViewLink,createdTime)"})
+    for f in files:
+        try:
+            req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{f['id']}/export?mimeType=text/plain", headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                text = r.read().decode("utf-8-sig")
+        except Exception as e:
+            log(f"meeting {f['name']}: {e}")
+            yield f["createdTime"], []
             continue
-        meeting = f["name"].split(" - Notes by Gemini")[0]
-        for n, line in enumerate(steps[-1].splitlines()):
-            line = line.strip(" \t*-•")
-            if line and any(re.search(rf"\b{re.escape(w)}\b", line, re.I) for w in my_names):
-                items.append({"id": f"meet:{f['id']}:{n}", "source": "meeting", "title": f"{meeting}: {line[:200]}", "link": f["webViewLink"], "text": line})
-    return items
+        # "Next steps" (older docs: "Suggested next steps") lists "* [[First] Last] Action: detail" lines,
+        # up to the "Want to see more?" footer.
+        steps = re.split(r"(?im)^\s*(?:suggested )?next steps\s*$", text, maxsplit=1)
+        meeting = re.split(r"\s+[–-]\s+", f["name"])[0].strip()
+        items = []
+        for n, line in enumerate(steps[1].split("Want to see more?")[0].splitlines() if len(steps) > 1 else []):
+            m = re.match(r"[\s*•-]*\[(\[[^\]]*\][^\]]*)\]\s*(.+)", line)
+            if not m:
+                continue
+            owner = re.sub(r"[\[\]]", "", m[1]).strip()
+            action = m[2].strip()
+            mine = all(re.search(rf"\b{re.escape(w)}\b", owner, re.I) for w in my_names)
+            # Someone else's step that names me (e.g. "open a PR so Chea can review it") is owed to me.
+            if not mine and not mentions_name(action, my_names):
+                continue
+            what = action.split(":", 1)[0].strip()
+            items.append(
+                {
+                    "id": f"meet:{f['id']}:{n}",
+                    "source": "meeting",
+                    "direction": "i_owe" if mine else "owed_to_me",
+                    "who": meeting if mine else owner,
+                    "what": what,
+                    "title": f"{meeting}: {what}" if mine else f"Follow up with {owner}: {what}",
+                    "due": resolve_due(action, today, 1 if mine else FOLLOW_UP_DAYS)[0].isoformat(),
+                    "link": f["webViewLink"],
+                    "place": meeting,
+                    "quote": f"{owner}: {action}",
+                }
+            )
+        yield f["createdTime"], items
 
 
 # ---------------------------------------------------------------- GitHub
 
-GH_ORG = "groundup-ai"
 
-
-def gh_token():
-    return subprocess.run([os.environ.get("GH", "gh"), "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
-
-
-def fetch_github(since):
+def fetch_github(since, today):
     """Notifications in groundup-ai repos that wait on kuro: review requests, assignments,
-    mentions, failing CI, and changes requested on his own PRs. Polled: kuro has no admin on
-    these repos, so no webhooks."""
-    token = gh_token()
-    api = "https://api.github.com"
+    mentions, failed CI, and changes requested on his own PRs (by any reviewer whose latest
+    verdict is changes requested). Polled: kuro has no admin on these repos, so no webhooks."""
+    token = subprocess.run([os.environ.get("GH", "gh"), "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
 
     def get(url, params=None):
         if params:
@@ -583,284 +581,309 @@ def fetch_github(since):
             return json.loads(r.read() or b"null")
 
     items = []
-    page = 1
-    while True:
-        batch = get(f"{api}/notifications", {"all": "false", "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "per_page": 50, "page": page})
+    for page in range(1, 20):
+        batch = get("https://api.github.com/notifications", {"all": "false", "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "per_page": 50, "page": page})
         for n in batch:
-            repo = n["repository"]
+            repo, reason, subject = n["repository"], n["reason"], n["subject"]
             if repo["owner"]["login"] != GH_ORG:
                 continue
-            reason, subject = n["reason"], n["subject"]
+            who = repo["name"]
             if reason == "author" and subject["type"] == "PullRequest" and subject.get("url"):
-                reviews = get(subject["url"] + "/reviews", {"per_page": 100})
-                if not reviews or reviews[-1]["state"] != "CHANGES_REQUESTED":
+                latest = {}
+                for r in get(subject["url"] + "/reviews", {"per_page": 100}) or []:
+                    if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                        latest[r["user"]["login"]] = r["state"]
+                blockers = sorted(u for u, s in latest.items() if s == "CHANGES_REQUESTED")
+                if not blockers:
                     continue
-                reason = "changes requested"
-            elif reason not in ("review_requested", "assign", "mention", "team_mention", "ci_activity"):
+                reason, who = "changes requested", ", ".join(blockers)
+            elif reason == "ci_activity":
+                if not re.search(r"\b(fail(ed|ure)?|cancell?ed|timed out)\b", subject["title"], re.I):
+                    continue
+                reason = "CI failed"
+            elif reason not in ("review_requested", "assign", "mention", "team_mention"):
                 continue
             link = f"https://github.com/{repo['full_name']}"
             if subject.get("url"):
                 link = subject["url"].replace("api.github.com/repos", "github.com").replace("/pulls/", "/pull/")
+            what = f"{reason.replace('_', ' ')}: {subject['title']}"
             items.append(
                 {
                     # A thread comes back when it changes; each update is new work.
                     "id": f"gh:{n['id']}:{n['updated_at']}",
                     "source": "github",
-                    "title": f"{repo['name']}: {reason.replace('_', ' ')}: {subject['title']}",
+                    "direction": "i_owe",
+                    "who": who,
+                    "what": what,
+                    "title": f"{repo['name']}: {what}"[:250],
+                    "due": add_workdays(today, 1).isoformat(),
                     "link": link,
-                    "text": subject["title"],
                     "repo": repo["name"],
+                    "quote": f"{repo['full_name']} ({subject['type']}): {subject['title']}",
                 }
             )
         if len(batch) < 50:
-            return items
-        page += 1
-
-
-# ---------------------------------------------------------------- Telegram triage
-
-
-def telegram(method, **params):
-    token = Path(os.environ["TELEGRAM_TOKEN_FILE"]).read_text().strip()
-    return request("POST", f"https://api.telegram.org/bot{token}/{method}", body=params, timeout=70)["result"]
-
-
-def buttons(rows):
-    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows]}
-
-
-def triage_keyboard(it):
-    return buttons([[("Do", f"do:{it['key']}"), ("Skip", f"skip:{it['key']}"), ("Snooze 1d", f"snooze:{it['key']}")]])
-
-
-def repo_keyboard(key, repos):
-    rows = [[(r, f"r:{key}:{r}") for r in repos[i : i + 2]] for i in range(0, len(repos), 2)]
-    return buttons(rows + [[("Cancel", f"back:{key}")]])
-
-
-def send_pending(chat):
-    now = dt.datetime.now(UTC).isoformat()
-    with queue() as q:
-        for it in q.values():
-            due = it["status"] == "new" or (it["status"] == "snoozed" and it["snooze_until"] <= now)
-            if not due:
-                continue
-            repo = f"\nrepo: {it['repo']}" if it["repo"] else ""
-            text = f"[{it['source']}] {it['title']}{repo}\n{it['link']}"
-            it["msg"] = telegram("sendMessage", chat_id=chat, text=text, disable_web_page_preview=True, reply_markup=triage_keyboard(it))["message_id"]
-            it["status"] = "sent"
-
-
-def gh_repos():
-    """groundup-ai repos kuro can work on, for the repo picker."""
-    out = subprocess.run(
-        [os.environ.get("GH", "gh"), "api", "--paginate", "user/repos?affiliation=collaborator,organization_member&per_page=100", "--jq", f'.[] | select(.owner.login == "{GH_ORG}") | .name'],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return sorted(out.split(), key=str.lower)
-
-
-def on_callback(cb, chat, repos):
-    if str(cb["from"]["id"]) != chat:
-        return telegram("answerCallbackQuery", callback_query_id=cb["id"], text="not yours")
-    action, _, rest = cb["data"].partition(":")
-    key, _, repo = rest.partition(":")
-    note = ""
-    with queue() as q:
-        it = q.get(key)
-        if not it or it["status"] != "sent":
-            return telegram("answerCallbackQuery", callback_query_id=cb["id"], text="already handled")
-        edit = {"chat_id": chat, "message_id": it["msg"]}
-        if action == "do" and not it["repo"]:
-            telegram("editMessageReplyMarkup", **edit, reply_markup=repo_keyboard(key, repos))
-        elif action == "back":
-            telegram("editMessageReplyMarkup", **edit, reply_markup=triage_keyboard(it))
-        elif action == "skip":
-            it["status"] = "skip"
-            note = "skipped"
-        elif action == "snooze":
-            it["status"] = "snoozed"
-            it["snooze_until"] = (dt.datetime.now(UTC) + dt.timedelta(days=1)).isoformat()
-            note = "snoozed 1d"
-        elif action in ("do", "r"):
-            it["repo"] = repo or it["repo"]
-            try:
-                note = dispatch(it)
-                it["status"] = "do"
-            except Exception as e:  # report, leave the buttons for a retry
-                note = None
-                telegram("sendMessage", chat_id=chat, text=f"dispatch failed: {e}"[:4000])
-        if note:
-            telegram("editMessageReplyMarkup", **edit, reply_markup={"inline_keyboard": []})
-            telegram("sendMessage", chat_id=chat, text=note, reply_to_message_id=it["msg"])
-    telegram("answerCallbackQuery", callback_query_id=cb["id"])
-
-
-def bot():
-    """Long-polls the bot (the only getUpdates consumer; omp's telegram tool only sends) and
-    pushes new queue items to kuro's chat."""
-    chat = os.environ["TELEGRAM_CHAT_ID"]
-    repos = gh_repos()
-    offset = None
-    while True:
-        try:
-            send_pending(chat)
-            for u in telegram("getUpdates", timeout=50, offset=offset, allowed_updates=["callback_query"]):
-                offset = u["update_id"] + 1
-                if "callback_query" in u:
-                    on_callback(u["callback_query"], chat, repos)
-        except Exception as e:  # network blips: keep the bot alive
-            log("bot:", e)
-            time.sleep(10)
-
-
-# ---------------------------------------------------------------- dispatch to orchestrators
-
-ORCH_BRIEF = """You are the orchestrator for the {repo} repo ({path}). Read skill://orchestrator and follow it: \
-state in ~/.local/state/omp-orchestrator/{repo}/. Tasks arrive from kuro's triage as tern-msg TASK messages; \
-for each, plan and brief owners per the skill and ask kuro (spec-cycle) before code changes."""
-
-
-def tern(*args):
-    return subprocess.run(["tern", *args], capture_output=True, text=True, check=True).stdout
-
-
-def find_orchestrator(repo, path):
-    """Block id of tab orch-<repo>, else of an omp pane whose cwd is the repo."""
-    tabs = [t for s in json.loads(tern("ls", "--json"))["sessions"] for t in s["tabs"]]
-    for t in tabs:
-        if t.get("name") == f"orch-{repo}":
-            return t["blocks"][0]["id"]
-    for t in tabs:
-        for b in t["blocks"]:
-            if b.get("live") and b.get("program") == "omp" and b.get("cwd", "").rstrip("/") == str(path):
-                return b["id"]
-    return None
-
-
-def spawn_orchestrator(repo, path):
-    """New tab orch-<repo> in the `orchestrators` session running omp; returns its block once
-    omp's inbox socket is up (tern-msg delivers through it)."""
-    sessions = {s["name"] for s in json.loads(tern("ls", "--json"))["sessions"]}
-    launch = ["--cwd", str(path), "--keep-open", "--", "omp"]
-    if "orchestrators" in sessions:
-        out = tern("new", "tab", "orchestrators", "--json", *launch)
-    else:
-        out = tern("new", "session", "orchestrators", "--json", *launch)
-    block = str(json.loads(out)["block"])
-    tern("rename", block, f"orch-{repo}")
-    for _ in range(60):
-        p = json.loads(tern("process", block, "--json"))
-        sock = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omp-inbox" / f"{p['foreground']['pid']}.sock"
-        if p["foreground"]["name"] == "omp" and sock.exists():
-            return block, True
-        time.sleep(2)
-    raise RuntimeError(f"omp in orch-{repo} never opened its inbox")
-
-
-def dispatch(it):
-    repo = it["repo"]
-    path = Path(os.environ.get("REPO_ROOT", Path.home() / "code/work/groundup")) / repo
-    if not path.exists():
-        subprocess.run([os.environ.get("GH", "gh"), "repo", "clone", f"{GH_ORG}/{repo}", str(path)], check=True, capture_output=True)
-    block, fresh = find_orchestrator(repo, path), False
-    if block is None:
-        block, fresh = spawn_orchestrator(repo, path)
-    if fresh:
-        subprocess.run(["tern-msg", str(block), "INFO", ORCH_BRIEF.format(repo=repo, path=path)], check=True, capture_output=True)
-    task = f"from kuro's triage ({it['source']}): {it['title']} {it['link']}\n{it['text'][:1500]}"
-    subprocess.run(["tern-msg", str(block), "TASK", task], check=True, capture_output=True)
-    return f"sent to {'new ' if fresh else ''}orch-{repo} (block {block})"
+            break
+    return items
 
 
 # ---------------------------------------------------------------- modes
 
 
-def identity(token, claims):
-    """(display name, words of kuro's names) for audience and action-item matching."""
-    # The id token carries no name claims for this client; People API has them.
-    person = request("GET", "https://people.googleapis.com/v1/people/me", token, params={"personFields": "names"})
-    name = (person.get("names") or [{}])[0]
-    me = name.get("displayName") or claims["email"]
-    # Directory names look like "[Chea] VuThearith": match each bracket-free word.
-    my_names = {w for n in (name.get("givenName"), name.get("displayName")) if n for w in re.findall(r"[^\s\[\]]{3,}", n)}
-    return me, my_names
-
-
-def scan():
-    """Gmail + Chat: reminders on the Commitments calendar/list, and what kuro owes into the queue."""
-    # authorized-user JSON plus calendarId / taskListId of the Commitments calendar and list.
-    creds = json.loads(Path(os.environ["CREDENTIALS"]).read_text())
-    state_file = state_dir() / "state.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-
+def poll():
+    """Each source runs alone and keeps its own cursor: one failing never blocks or re-runs another.
+    Exits non-zero if any source failed, so the journal and `systemctl --failed` show it."""
+    state = load("poll.json")
     now = dt.datetime.now(UTC)
-    since = dt.datetime.fromisoformat(state["last_run"]) if "last_run" in state else now - FIRST_RUN_LOOKBACK
-    token, claims = access_token(creds)
-    me, my_names = identity(token, claims)
-    tz = request("GET", "https://www.googleapis.com/calendar/v3/users/me/settings/timezone", token)["value"]
+    today = dt.datetime.now().date()
+    since = {k: dt.datetime.fromisoformat(state[k]) if k in state else now - FIRST_RUN_LOOKBACK for k in SOURCES}
+    failed = []
 
-    items = fetch_gmail(token, since, my_names) + fetch_chat(token, since, claims["sub"], my_names)
-    seen = set(state.get("seen", []))
-    items = sorted((i for i in items if i["id"] not in seen), key=lambda i: i["time"])[:MAX_ITEMS]
-    log(f"{len(items)} new messages since {since.isoformat()}")
+    def advance(key, value):
+        s = load("poll.json")
+        s[key] = value
+        save("poll.json", s)
 
-    found = extract(items, me, tz)
-    for c in found:
-        sink = "calendar" if c["due_explicit"] else "tasks"
-        log(f"{'would add' if DRY_RUN else 'adding'} ({sink}):", title(c), c["due"], c["item"]["link"])
-        if not DRY_RUN:
-            if sink == "calendar":
-                create_event(token, creds["calendarId"], c, tz)
-            else:
-                create_task(token, creds["taskListId"], c)
-    log(f"{len(found)} commitments")
-    # Only what kuro owes is work an agent could take; follow-ups stay reminders.
-    enqueue({"id": c["item"]["id"], "source": c["item"]["source"], "title": title(c), "link": c["item"]["link"], "text": c["item"]["text"]} for c in found if c["direction"] == "i_owe")
+    try:
+        file_cards(fetch_github(since["github"], today), now)
+        advance("github", now.isoformat())
+    except Exception as e:
+        failed.append(f"github: {e}")
 
-    if not DRY_RUN:
-        # Last run = newest message handled, so a capped run continues where it stopped.
-        last = items[-1]["time"] if len(items) == MAX_ITEMS else now.isoformat()
-        state = {
-            "last_run": dt.datetime.fromisoformat(last.replace("Z", "+00:00")).isoformat(),
-            "seen": [i["id"] for i in items][-2000:],
-        }
-        tmp = state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=1))
-        tmp.replace(state_file)
+    google = None
+    try:
+        token, claims = access_token(credentials())
+        google = token, claims["sub"], identity(token)
+    except Exception as e:
+        failed.append(f"google auth: {e}")
+
+    if google:
+        token, my_id, (me, my_names) = google
+        try:
+            for created, items in fetch_meetings(token, since["meeting"], my_names, today):
+                file_cards(items, now)
+                advance("meeting", created)
+        except Exception as e:
+            failed.append(f"meeting: {e}")
+        try:
+            msgs = fetch_chat(token, since["chat"], my_id, my_names)[:MAX_ITEMS]
+            log(f"chat: {len(msgs)} new messages since {since['chat'].isoformat()}")
+            for m in msgs:
+                c = classify(m, me)
+                if c:
+                    file_cards([chat_commitment(m, c, today)], now)
+                advance("chat", m["time"])  # per message: a crash resumes after the last one handled
+            if len(msgs) < MAX_ITEMS:
+                advance("chat", now.isoformat())
+        except Exception as e:
+            failed.append(f"chat: {e}")
+
+    for f in failed:
+        log(f)
+    if failed:
+        sys.exit(1)
 
 
-def watch():
-    """Every 10 min: new Gemini meeting notes and GitHub notifications into the queue."""
-    state_file = state_dir() / "watch.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+ORCH_BRIEF = """You are the orchestrator for the {repo} repo ({path}). Read skill://orchestrator and follow it: \
+state in ~/.local/state/omp-orchestrator/{repo}/. Tasks arrive from kuro's board as tern-msg TASK messages; \
+for each, plan and brief owners per the skill and ask kuro (spec-cycle) before code changes."""
+ACK_TIMEOUT = dt.timedelta(minutes=15)
+INBOX_WAIT = 120  # seconds for omp's inbox socket after a start
+
+
+def tern(*args):
+    out = subprocess.run([os.environ.get("TERN", "tern"), *args], capture_output=True, text=True)
+    if out.returncode:
+        raise RuntimeError(f"tern {' '.join(args[:2])}: {(out.stderr or out.stdout).strip()[:300]}")
+    return out.stdout
+
+
+def inbox(pid):
+    return Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omp-inbox" / f"{pid}.sock"
+
+
+def alive(block, path):
+    """(live, foreground) for a block: live = omp in the foreground, cwd in the repo, and its inbox
+    socket accepts a connection. A shell, a dead omp or a stale socket is not live."""
+    try:
+        fg = json.loads(tern("process", str(block), "--json"))["foreground"]
+    except (RuntimeError, KeyError, TypeError, json.JSONDecodeError):
+        return False, None
+    if fg.get("name") != "omp" or not fg.get("cwd", "").startswith(str(path)):
+        return False, fg
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3)
+            s.connect(str(inbox(fg["pid"])))
+        return True, fg
+    except OSError:
+        return False, fg
+
+
+def candidates(repo, path):
+    """Live blocks of tab orch-<repo> first, then blocks whose cwd is in the repo."""
+    tabs = [t for s in json.loads(tern("ls", "--json"))["sessions"] for t in s["tabs"]]
+    named = [b for t in tabs if t.get("name") == f"orch-{repo}" for b in t["blocks"] if b.get("live")]
+    in_repo = [b for t in tabs for b in t["blocks"] if b.get("live") and (b.get("cwd") or "").startswith(str(path)) and b not in named]
+    return named, in_repo
+
+
+def wait_inbox(block, path):
+    deadline = time.monotonic() + INBOX_WAIT
+    while time.monotonic() < deadline:
+        if alive(block, path)[0]:
+            return
+        time.sleep(3)
+    raise RuntimeError(f"omp in block {block} opened no inbox within {INBOX_WAIT}s")
+
+
+def orchestrator(repo, path, steps):
+    """(block, fresh): a live orchestrator; a dead orch-<repo> pane gets omp restarted in place
+    (`omp --continue` resumes its last session there); none at all: a new tab orch-<repo> in session
+    `orchestrators`. `steps` collects what was tried, for the card note."""
+    named, in_repo = candidates(repo, path)
+    for b in named + in_repo:
+        if alive(b["id"], path)[0]:
+            steps.append(f"reused live omp in block {b['id']}")
+            return b["id"], False
+    for b in named:  # dead orchestrator pane: revive it in place
+        _, fg = alive(b["id"], path)
+        if fg and fg.get("name") == "omp":  # hung omp with a dead socket
+            subprocess.run(["kill", str(fg["pid"])], capture_output=True)
+            time.sleep(5)
+        tern("run", str(b["id"]), f"cd {shlex.quote(str(path))} && omp --continue")
+        steps.append(f"revived omp --continue in block {b['id']}")
+        wait_inbox(b["id"], path)
+        return b["id"], True
+    sessions = {s["name"] for s in json.loads(tern("ls", "--json"))["sessions"]}
+    # A shell tab with omp typed into it, so a dead omp can be revived in the same pane later.
+    out = tern("new", "tab" if "orchestrators" in sessions else "session", "orchestrators", "--json", "--cwd", str(path), "--keep-open")
+    block = json.loads(out)["block"]
+    tern("rename", str(block), f"orch-{repo}")
+    time.sleep(1)
+    tern("run", str(block), "omp")
+    steps.append(f"spawned tab orch-{repo} (block {block})")
+    wait_inbox(block, path)
+    return block, True
+
+
+def repo_path(project):
+    """Main checkout recorded on the board project (with its owner/name); cloned if missing."""
+    info = board("project", name=project)
+    if not info.get("repo") or not info.get("path"):
+        raise RuntimeError(f"board project {project} records no repo/path (run `bun board.ts project` in its checkout)")
+    path = Path(info["path"])
+    if not path.exists():
+        out = subprocess.run([os.environ.get("GH", "gh"), "repo", "clone", info["repo"], str(path)], capture_output=True, text=True)
+        if out.returncode:
+            raise RuntimeError(f"gh repo clone {info['repo']}: {out.stderr.strip()[:300]}")
+    return path
+
+
+def tern_msg(block, kind, text):
+    out = subprocess.run(["tern-msg", str(block), kind, text], capture_output=True, text=True)
+    if out.returncode:
+        raise RuntimeError(f"tern-msg {block} {kind}: {(out.stderr or out.stdout).strip()[:300]}")
+
+
+def send(repo, card, attempt):
+    """One delivery attempt; returns the note text. Raises with every step tried in the message."""
+    steps = []
+    try:
+        path = repo_path(repo)
+        block, fresh = orchestrator(repo, path, steps)
+        if fresh:
+            tern_msg(block, "INFO", ORCH_BRIEF.format(repo=repo, path=path))
+        task = (
+            f"card #{card['id']} in board project {card['project']} ({card['url']}), moved to Tasked by kuro: "
+            f"{card['title']}\nMove the card to Doing when you start (that is the ack).\n{card['text'][:1500]}"
+        )
+        tern_msg(block, "TASK", task)
+        steps.append(f"TASK sent to block {block}")
+    except Exception as e:
+        raise RuntimeError(f"dispatch attempt {attempt} to orch-{repo} failed: {e}. Tried: {'; '.join(steps) or 'nothing'}") from None
+    return f"dispatch attempt {attempt} to orch-{repo}: {'; '.join(steps)}. Waiting up to 15 min for the card to reach Doing."
+
+
+def block_card(card, reason):
+    log("dispatch:", f"#{card['id']}:", reason)
+    board("note", task=card["id"], text=reason)
+    board("move", task=card["id"], state="Blocked", blocker=reason[:400], needs_user=True)
+
+
+def dispatch():
+    """Cards kuro moves to Tasked go to their repo's orchestrator (Inbox cards need a repo-<name>
+    label). The orchestrator acks by moving the card to Doing; without an ack in ACK_TIMEOUT the
+    send is retried once, then the card goes to Blocked + needs-you. Every attempt is a card note.
+    No lock is held: the unit is a oneshot (never overlaps itself) and dispatch.json (cards awaiting
+    an ack) is written atomically after each change."""
+    pending = load("dispatch.json").get("pending", {})
     now = dt.datetime.now(UTC)
-    since = {k: dt.datetime.fromisoformat(state[k]) if k in state else now - FIRST_RUN_LOOKBACK for k in ("meetings", "github")}
-    # Each source fails alone: an expired Google token must not stop GitHub, and vice versa.
+    tasked = {}
+    for project in board("projects"):
+        for card in board("list", project=project, state="Tasked"):
+            tasked[str(card["id"])] = {**card, "project": project}
+    for cid in [c for c in pending if c not in tasked]:
+        log(f"#{cid} left Tasked (acked or moved)")
+        del pending[cid]
+        save("dispatch.json", {"pending": pending})
+    for cid, card in tasked.items():
+        repo = card["project"]
+        if repo == INBOX:
+            repo = next((label.removeprefix("repo-") for label in card["labels"] if label.startswith("repo-")), None)
+            if not repo:
+                continue  # waits for a repo-<name> label
+        p = pending.get(cid)
+        if p and now - dt.datetime.fromisoformat(p["sent"]) < ACK_TIMEOUT:
+            continue
+        attempt = p["tries"] + 1 if p else 1
+        if attempt > 2:
+            block_card(card, f"orch-{repo} did not move the card to Doing within 15 min after 2 sends")
+            del pending[cid]
+            save("dispatch.json", {"pending": pending})
+            continue
+        log(f"{'would dispatch' if DRY_RUN else 'dispatching'} #{cid} to {repo} (attempt {attempt})")
+        if DRY_RUN:
+            continue
+        try:
+            note = send(repo, card, attempt)
+        except Exception as e:
+            block_card(card, str(e))
+            pending.pop(cid, None)
+            save("dispatch.json", {"pending": pending})
+            continue
+        pending[cid] = {"sent": now.isoformat(), "tries": attempt, "repo": repo}
+        save("dispatch.json", {"pending": pending})
+        board("note", task=card["id"], text=note)
+
+
+def selftest():
     try:
-        creds = json.loads(Path(os.environ["CREDENTIALS"]).read_text())
-        token, claims = access_token(creds)
-        enqueue(fetch_meeting_notes(token, since["meetings"], identity(token, claims)[1]))
-        state["meetings"] = now.isoformat()
-    except Exception as e:
-        log("meetings:", e)
-    try:
-        enqueue(fetch_github(since["github"]))
-        state["github"] = now.isoformat()
-    except Exception as e:
-        log("github:", e)
-    if not DRY_RUN:
-        state_file.write_text(json.dumps(state))
+        request("POST", "https://chat.googleapis.com/v1/spaces/x/messages", body={"text": "x"})
+    except ReadOnlyViolation:
+        pass
+    else:
+        raise SystemExit("selftest: a POST to chat.googleapis.com was not refused")
+    for method in ("PUT", "PATCH", "DELETE"):
+        try:
+            request(method, "https://chat.googleapis.com/v1/spaces/x")
+            raise SystemExit(f"selftest: {method} to Chat was not refused")
+        except ReadOnlyViolation:
+            pass
+    projects = ["dotfiles", "GinaV2", "GinaV2-PMARS", INBOX]
+    assert route({"repo": "GinaV2"}, projects)[0] == "GinaV2"
+    assert route({"repo": "other"}, projects)[0] == INBOX
+    assert route({"place": "GinaV2 PMARS standup", "quote": ""}, projects)[0] == "GinaV2-PMARS"
+    assert route({"place": "random", "quote": "hi"}, projects)[0] == INBOX
+    print("selftest ok")
 
 
 def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "scan"
+    mode = sys.argv[1] if len(sys.argv) > 1 else "poll"
     if mode == "run":  # on demand, from any host: ssh server commitments run
         subprocess.run(["systemctl", "--user", "start", "--no-block", "commitments.service"], check=True)
-        return log("commitments scan started; journalctl --user -fu commitments")
-    {"scan": scan, "watch": watch, "bot": bot}[mode]()
+        return log("commitments poll started; journalctl --user -fu commitments")
+    {"poll": poll, "dispatch": dispatch, "auth": auth, "selftest": selftest}[mode]()
 
 
 if __name__ == "__main__":
