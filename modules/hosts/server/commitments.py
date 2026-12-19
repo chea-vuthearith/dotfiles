@@ -21,7 +21,7 @@ Inputs (environment):
   CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token).
   STATE_DIRECTORY  systemd StateDirectory: poll.json, dispatch.json.
   BOARD            command prefix of the board CLI (bun .../board.ts), the only Vikunja client.
-  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen2.5:3b).
+  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen3:4b).
   GH               gh binary, logged in as kuro. Repo checkouts come from the board projects'
                    "repo:"/"path:" lines (cloned with gh if missing).
   DRY_RUN=1        print what would be created, change nothing.
@@ -394,7 +394,7 @@ Classify what this message does. "act" is one of:
 "kind" is "task" when someone actually has to do, send, answer or decide something
 concrete (even casually worded: "pls complete it today", "apply your leave early"), or
 "chitchat" for jokes, banter, sarcasm, reactions and rhetorical questions ("lol", "you serious?").
-"what" is a short imperative for the person who has to act, e.g. "Send the Q4 deck".
+"what" is a short imperative for the person who has to act, naming the concrete thing from the message.
 "deadline" copies the words that say when it is due, exactly as written
 ("tomorrow", "before thursday", "by Nov 10"), or "" if none.
 """
@@ -460,10 +460,11 @@ def resolve_due(phrase, today, default_days):
 
 def llm(prompt, fmt):
     body = {
-        "model": os.environ.get("MODEL", "qwen2.5:3b"),
+        "model": os.environ.get("MODEL", "qwen3:4b"),
         "messages": [{"role": "user", "content": prompt}],
         "format": fmt,
         "stream": False,
+        "think": False,  # qwen3: no reasoning pass; it is slow on the 1050 Ti
         "options": {"temperature": 0, "num_ctx": 8192},
     }
     url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"
@@ -472,7 +473,9 @@ def llm(prompt, fmt):
 
 def classify(item, me):
     """{direction, who, what, deadline} or None for one Chat message."""
-    if item["audience"] == OTHERS:
+    # Acks and greetings ("yep", "hi Chea", "can") are never commitments; the small model flags them.
+    words = re.findall(r"[A-Za-z]{2,}", re.sub(r"@\[[^\]]*\]\s*\S+|@\S+", "", item["text"]))
+    if item["audience"] == OTHERS or len(words) < 3:
         return None
     ask_addressee = item["audience"] == GROUP
     reader = "the recipient" if item["sent_by_me"] or ask_addressee else me
