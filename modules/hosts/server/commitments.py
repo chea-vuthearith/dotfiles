@@ -2,11 +2,12 @@
 on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator agent.
 
 Modes (`commitments MODE`, run by commitments.nix):
-  poll      nightly: new Chat messages (the local Ollama model decides request vs promise;
-            code decides the audience, direction and due date) and action items naming kuro in new
+  poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
+            context (the local Ollama model lists the open commitments, each quoting the message that
+            sets it up; code checks the quote, decides the direction and due date) and action items naming kuro in new
             "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
-            Open Chat cards are then rechecked: when the side that owes it answered later in the same
-            DM or thread and the model quotes the words that settle it, the card moves to Done.
+            Open Chat cards are then rechecked one by one against their own DM or thread: when the
+            side that owes it settled it later and the model quotes that message, the card moves to Done.
             GitHub: review requests in groundup-ai repos and failing checks on kuro's own open PRs;
             each becomes a card that goes straight to Tasked, so the repo's orchestrator drafts the
             review (pending, never submitted) or fixes the checks, then moves the card to Review
@@ -52,6 +53,8 @@ UTC = dt.timezone.utc
 FIRST_RUN_LOOKBACK = dt.timedelta(days=3)
 MAX_BODY = 1500  # chars per message handed to the LLM
 MAX_ITEMS = 200  # Chat messages per run; the rest wait for the next run
+CONTEXT_MSGS = 8  # earlier messages of a DM/thread shown to the model with the new ones
+CONVO_MSGS = 25  # new messages per model call; longer conversations are split into windows
 FOLLOW_UP_DAYS = 3  # working days to wait on someone who gave no deadline
 DEDUPE_WINDOW = dt.timedelta(days=3)
 INBOX = "Inbox"
@@ -333,6 +336,11 @@ def audience_chat(space, msg, my_id, my_names):
 
 
 def fetch_chat(token, since, my_id, my_names):
+    """(conversations, cursor). New messages (at most MAX_ITEMS, oldest first) grouped into
+    conversations: a whole DM, a room's top-level flow or one room thread, each with up to
+    CONTEXT_MSGS earlier messages. Room conversations count only when kuro wrote in them or a new
+    message there is addressed to him. cursor is the newest message taken when the cap cut the
+    rest, else None."""
     base = "https://chat.googleapis.com/v1"
     stamp = since.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     people = {}
@@ -350,89 +358,101 @@ def fetch_chat(token, since, my_id, my_names):
                 people[uid] = user["name"]
         return people[uid]
 
-    items = []
+    def human(m):  # bots and webhooks (alerts, CI) never owe or are owed anything
+        return m.get("text") and m.get("sender", {}).get("type") != "BOT"
+
+    def is_mine(m):
+        return m["sender"].get("name") == f"users/{my_id}"
+
+    new = []
     for space in paged(token, f"{base}/spaces", "spaces", {"pageSize": 1000}):
         if space.get("lastActiveTime", "9") < stamp:
             continue
+        msgs = paged(token, f"{base}/{space['name']}/messages", "messages", {"filter": f'createTime > "{stamp}"', "pageSize": 1000})
+        new += [(space, m) for m in msgs if human(m)]
+    new.sort(key=lambda sm: sm[1]["createTime"])
+    cursor = new[MAX_ITEMS - 1][1]["createTime"] if len(new) > MAX_ITEMS else None
+    groups = {}
+    for space, m in new[:MAX_ITEMS]:
+        # A room thread reply belongs to its thread; a room's top-level messages and a DM are one flow.
+        key = m["thread"]["name"] if space.get("spaceType") != "DIRECT_MESSAGE" and m.get("threadReply") else space["name"]
+        groups.setdefault(key, (space, []))[1].append(m)
+
+    convos = []
+    for key, (space, msgs) in groups.items():
         is_dm = space.get("spaceType") == "DIRECT_MESSAGE"
-        msgs = [
-            m
-            for m in paged(token, f"{base}/{space['name']}/messages", "messages", {"filter": f'createTime > "{stamp}"', "pageSize": 1000})
-            # Bots and webhooks (alerts, CI) never owe or are owed anything.
-            if m.get("text") and m.get("sender", {}).get("type") != "BOT"
-        ]
-        mine = {m["name"] for m in msgs if m["sender"].get("name") == f"users/{my_id}"}
-        # Threads I wrote in: un-addressed group messages there may be aimed at me.
-        my_threads = {m.get("thread", {}).get("name") for m in msgs if m["name"] in mine}
+        flow = key == space["name"]
+        if not is_dm and not any(is_mine(m) or audience_chat(space, m, my_id, my_names) in (ME, ME_AND_OTHERS) for m in msgs):
+            continue  # room chatter kuro neither joined nor was addressed in
+        flt = f'createTime < "{msgs[0]["createTime"]}"' + ("" if flow else f' AND thread.name = "{key}"')
+        page = request("GET", f"{base}/{space['name']}/messages", token, params={"filter": flt, "orderBy": "createTime desc", "pageSize": 4 * CONTEXT_MSGS})
+        earlier = [m for m in page.get("messages", []) if human(m) and (is_dm or not flow or not m.get("threadReply"))][:CONTEXT_MSGS][::-1]
         # DM spaces have no name; call them after the other person.
-        peer = next((display_name(m["sender"]) for m in msgs if m["name"] not in mine), "direct message")
+        peer = next((display_name(m["sender"]) for m in earlier + msgs if not is_mine(m)), "direct message")
         title = peer if is_dm else space.get("displayName") or "group chat"
         space_id = space["name"].removeprefix("spaces/")
-        for m in msgs:
+
+        def entry(m, is_new):
             thread = m.get("thread", {}).get("name", "")
-            audience = None
-            if m["name"] not in mine:
-                audience = audience_chat(space, m, my_id, my_names)
-                if audience == GROUP and thread not in my_threads:
-                    audience = OTHERS  # group chatter in a conversation I am not part of
-            items.append(
-                {
-                    "id": f"chat:{m['name']}",
-                    "time": m["createTime"],
-                    "space": title,
-                    "dm": is_dm,
-                    "from": display_name(m["sender"]),
-                    "sent_by_me": m["name"] in mine,
-                    "audience": audience,
-                    "mentions": [display_name(u) for u in mentioned_users(m) if u["name"] not in (f"users/{my_id}", "users/all")],
-                    "text": m["text"][:MAX_BODY],
-                    # Opens this exact message in its space/DM.
-                    "link": f"https://chat.google.com/{'dm' if is_dm else 'room'}/{space_id}/{thread.rsplit('/', 1)[-1]}/{m['name'].rsplit('/', 1)[-1]}",
-                }
-            )
-    return sorted(items, key=lambda i: i["time"])
+            return {
+                "id": f"chat:{m['name']}",
+                "time": m["createTime"],
+                "space": title,
+                "from": display_name(m["sender"]),
+                "sent_by_me": is_mine(m),
+                "audience": None if is_mine(m) else audience_chat(space, m, my_id, my_names),
+                "mentions": [display_name(u) for u in mentioned_users(m) if u["name"] not in (f"users/{my_id}", "users/all")],
+                "text": m["text"][:MAX_BODY],
+                "new": is_new,
+                # Opens this exact message in its space/DM.
+                "link": f"https://chat.google.com/{'dm' if is_dm else 'room'}/{space_id}/{thread.rsplit('/', 1)[-1]}/{m['name'].rsplit('/', 1)[-1]}",
+            }
+
+        convos.append({"space": title, "dm": is_dm, "peer": peer, "messages": [entry(m, False) for m in earlier] + [entry(m, True) for m in msgs]})
+    log(f"chat: {len(new)} new messages since {since.isoformat()}, {len(convos)} conversations with kuro")
+    return convos, cursor
 
 
 # ---------------------------------------------------------------- LLM
 
-# Small local model: one message per call, and the model only picks labels; who owes whom,
-# the audience and the date maths are done in code.
-PROMPT = """Chat message{context}:
+# Small local model: it reads one conversation and quotes; who owes whom, the audience check and
+# the date maths are done in code, and a quote that is not in the conversation drops the item.
+CONVO_PROMPT = """A Google Chat {place}. Lines marked [new] arrived since the last check; [earlier] lines are context.
 ---
-{text}
+{transcript}
 ---
-
-Classify what this message does. "act" is one of:
-- "request": the writer asks {reader} to do, send, answer, check or decide something
-  (any question or "let me know" counts)
-- "promise": the writer commits to doing something themselves ("I'll send...", "will do")
-- "none": notifications, FYIs, thanks, greetings, pure answers
-{addressee}
-"kind" is "task" when someone actually has to do, send, answer or decide something
-concrete (even casually worded: "pls complete it today", "apply your leave early"), or
-"chitchat" for jokes, banter, sarcasm, reactions and rhetorical questions ("lol", "you serious?").
-"what" is a short imperative for the person who has to act, naming the concrete thing from the message.
-"deadline" copies the words that say when it is due, exactly as written
-("tomorrow", "before thursday", "by Nov 10"), or "" if none.
-"""
-
-ADDRESSEE = """"addressee" is who the request or promise is for:
-- "{me}": {me} by name, or "you" in reply to {me}
-- "everyone": the whole group, or nobody in particular
-- "someone else": another named person
+List the commitments set up in the [new] lines that involve {me} and are still open at the end:
+- someone asks {me} to do, send, answer, check or decide something concrete, or {me} promises to do something;
+- {me} asks someone to do something for him, or someone promises {me} something.
+Skip anything done, answered or called off later in the conversation, anything between other people,
+greetings, thanks, acknowledgements ("ok", "yep", "clear now"), jokes, banter, FYIs, status updates and
+questions already answered. Most conversations have none: then return an empty list.
+For each commitment:
+"quote" copies the words of the one message that sets it up exactly as written (without the [new] tag and name);
+"act" is "request" when the quoted message asks someone to do it, "promise" when its writer commits to doing it;
+"what" is a short imperative naming the concrete thing;
+"deadline" copies the words that say when it is due, exactly as written ("tomorrow", "by Nov 10"), or "" if none.
 """
 
 
-def schema(with_addressee, me):
+def convo_schema():
     props = {
-        "act": {"type": "string", "enum": ["request", "promise", "none"]},
-        "kind": {"type": "string", "enum": ["task", "chitchat"]},
+        "quote": {"type": "string"},
+        "act": {"type": "string", "enum": ["request", "promise"]},
         "what": {"type": "string"},
         "deadline": {"type": "string"},
     }
-    if with_addressee:
-        props["addressee"] = {"type": "string", "enum": [me, "everyone", "someone else"]}
-    return {"type": "object", "properties": props, "required": list(props)}
+    item = {"type": "object", "properties": props, "required": list(props)}
+    return {"type": "object", "properties": {"commitments": {"type": "array", "items": item}}, "required": ["commitments"]}
+
+
+def flat(s):
+    """Lowercase, one space between words: how quotes are matched against message text."""
+    return " ".join(s.lower().split())
+
+
+def quoted(quote):
+    return re.sub(r"^\[(new|earlier)\]\s*", "", flat(quote).strip(" \"'“”`")).rstrip(" .!?,")
 
 
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -488,55 +508,63 @@ def llm(prompt, fmt):
     return json.loads(request("POST", url, body=body, timeout=600)["message"]["content"])
 
 
-def classify(item, me):
-    """{direction, who, what, deadline} or None for one Chat message."""
-    # Acks and greetings ("yep", "hi Chea", "can") are never commitments; the small model flags them.
-    words = re.findall(r"[A-Za-z]{2,}", re.sub(r"@\[[^\]]*\]\s*\S+|@\S+", "", item["text"]))
-    if item["audience"] == OTHERS or len(words) < 3:
-        return None
-    ask_addressee = item["audience"] == GROUP
-    reader = "the recipient" if item["sent_by_me"] or ask_addressee else me
-    prompt = PROMPT.format(
-        context="" if item["dm"] else f' in the group space "{item["space"]}"',
-        text=f"{item['from']}: {item['text']}",
-        reader=reader,
-        addressee=ADDRESSEE.format(me=me) if ask_addressee else "",
-    )
-    reply = llm(prompt, schema(ask_addressee, me))
-    act = reply["act"]
-    if act == "none" or reply["kind"] != "task" or not reply["what"].strip():
-        return None
-    if ask_addressee and (reply["addressee"] == "someone else" or act == "promise"):
-        return None  # aimed at another person, or a promise to the room rather than to me
-    # Their request / my promise: I owe. Their promise / my request: owed to me.
-    i_owe = (act == "request") != item["sent_by_me"]
-    who = item["from"] if not item["sent_by_me"] else ", ".join(item["mentions"]) or item["space"]
-    return {"direction": "i_owe" if i_owe else "owed_to_me", "who": who, "what": reply["what"].strip(), "deadline": reply["deadline"]}
+def classify(convo, me):
+    """[(message, {direction, who, what, deadline})] for the open commitments the model finds in
+    the conversation's new messages. Each must quote the message that sets it up: a quote that is
+    not verbatim in one new message (paraphrase, invention, earlier context) or is under three
+    words ("630", "usb hub") drops the item. One card per quoted message."""
+    msgs = convo["messages"]
+    place = f"direct message between {me} and {convo['peer']}" if convo["dm"] else f'conversation in the group space "{convo["space"]}"'
+    found, seen = [], set()
+    first = next(i for i, m in enumerate(msgs) if m["new"])
+    for start in range(first, len(msgs), CONVO_MSGS):
+        lo, fresh = max(0, start - CONTEXT_MSGS), msgs[start : start + CONVO_MSGS]
+        lines = [f"[{'new' if i >= start else 'earlier'}] {m['from']}: {' '.join(m['text'].split())}" for i, m in enumerate(msgs[lo : start + CONVO_MSGS], lo)]
+        for c in llm(CONVO_PROMPT.format(place=place, me=me, transcript="\n".join(lines)), convo_schema())["commitments"]:
+            q = quoted(c["quote"])
+            hit = next((m for m in fresh if q and (q in flat(m["text"]) or q in flat(f"{m['from']}: {m['text']}"))), None)
+            if not hit or len(re.findall(r"[a-z0-9]+", q)) < 3:
+                log(f"chat: dropped {c['what']!r}: quote {c['quote'][:80]!r} is not a new message in {convo['space']}")
+                continue
+            if hit["audience"] == OTHERS or hit["id"] in seen or not c["what"].strip():
+                continue  # addressed to someone else, or a second item from one message
+            seen.add(hit["id"])
+            # The quoted message's author is the counterpart; for kuro's own message, whoever he wrote to.
+            who = hit["from"] if not hit["sent_by_me"] else ", ".join(hit["mentions"]) or (convo["peer"] if convo["dm"] else convo["space"])
+            # Their request / my promise: I owe. Their promise / my request: owed to me.
+            direction = "i_owe" if (c["act"] == "request") != hit["sent_by_me"] else "owed_to_me"
+            found.append((hit, {"direction": direction, "who": who, "what": c["what"].strip(), "deadline": c["deadline"]}))
+            log(f"chat: {c['what'].strip()!r} quotes {hit['from']}: {' '.join(hit['text'].split())[:120]!r}")
+    return found
 
 
-RESOLVE_PROMPT = """kuro's board has this open item from Google Chat:
-{title}
-Original message:
+RESOLVE_PROMPT = """kuro's board has this open item from Google Chat: {title}
+It was set up by this message:
 ---
 {quote}
 ---
-Later messages in the same conversation from {side}:
+The same conversation after it:
 ---
 {later}
 ---
-Do these later messages do, deliver, answer or call off what the item asks for?
-"evidence" copies the exact words from the later messages that show it, or "" if they do not."""
+Did {side} later do, deliver, answer or call off this specific item?
+A general acknowledgement ("ok", "noted", "yep I am clear now") or a reply about something else does not
+settle it, unless the item only asked for that confirmation.
+"evidence" copies the words of the one later message from {side} that settles it, exactly as written, or "" if none does."""
 
 
 def resolve_chat(token, my_id):
-    """Moves open Chat cards to Done once the side that owes them answered later in the same DM or
-    thread and the model quotes the settling words (checked against the text, like route()).
+    """Moves open Chat cards to Done once the side that owes them settled them later in the same DM
+    or thread. The model judges each card alone against its own conversation and quotes the settling
+    message, which must be verbatim there and from the owing side. A message quoted for several
+    cards is a generic ack ("yep I am clear now") and closes none of them.
     Cards kuro or an agent moved out of Backlog are settled and never checked again."""
     base = "https://chat.googleapis.com/v1"
     state = load("poll.json")
     settled = set(state.get("settled", []))
     schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
     seen = set()  # several messages can share one card
+    closes = []  # (card id, card, side, evidence, settling message)
     for key, cid in state.get("cards", {}).items():
         if not key.startswith("chat:") or cid in settled or cid in seen:
             continue
@@ -555,19 +583,24 @@ def resolve_chat(token, my_id):
         if "/dm/" not in card["text"]:  # DMs are one conversation; in rooms only the thread counts
             flt += f' AND thread.name = "{msg.get("thread", {}).get("name", "")}"'
         page = request("GET", f"{base}/{space}/messages", token, params={"filter": flt, "pageSize": 50})
+        later = [m for m in page.get("messages", []) if m.get("text") and m.get("sender", {}).get("type") != "BOT"][:20]
         mine = "i-owe" in card["labels"]
-        later = [
-            m["text"][:MAX_BODY]
-            for m in page.get("messages", [])
-            if m.get("text") and m.get("sender", {}).get("type") != "BOT" and (m["sender"].get("name") == f"users/{my_id}") == mine
-        ][:10]
-        if not later:
+        owing = [m for m in later if (m["sender"].get("name") == f"users/{my_id}") == mine]
+        if not owing:
             continue
         side = "kuro" if mine else "the other person"
-        reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=msg.get("text", "")[:MAX_BODY], side=side, later="\n".join(later)), schema)
-        evidence = reply["evidence"].strip()
-        words = re.findall(r"[a-z0-9]{3,}", evidence.lower())
-        if not words or not all(w in "\n".join(later).lower() for w in words):
+        transcript = "\n".join(
+            f"{'kuro' if m['sender'].get('name') == f'users/{my_id}' else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later
+        )
+        reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=msg.get("text", "")[:MAX_BODY], side=side, later=transcript), schema)
+        evidence = quoted(reply["evidence"])
+        hit = next((m for m in owing if evidence and evidence in flat(m["text"])), None)
+        if hit:
+            closes.append((cid, card, side, reply["evidence"].strip(), hit["name"]))
+    used = [c[4] for c in closes]
+    for cid, card, side, evidence, settling in closes:
+        if used.count(settling) > 1:
+            log(f"keeping #{cid}: {card['title']}: {evidence[:80]!r} is quoted for {used.count(settling)} cards")
             continue
         log(f"{'would close' if DRY_RUN else 'closing'} #{cid}: {card['title']} <- {evidence[:80]!r}")
         if DRY_RUN:
@@ -778,15 +811,11 @@ def poll():
         except Exception as e:
             failed.append(f"meeting: {e}")
         try:
-            msgs = fetch_chat(token, since["chat"], my_id, my_names)[:MAX_ITEMS]
-            log(f"chat: {len(msgs)} new messages since {since['chat'].isoformat()}")
-            for m in msgs:
-                c = classify(m, me)
-                if c:
-                    file_cards([chat_commitment(m, c, today)], now)
-                advance("chat", m["time"])  # per message: a crash resumes after the last one handled
-            if len(msgs) < MAX_ITEMS:
-                advance("chat", now.isoformat())
+            convos, cursor = fetch_chat(token, since["chat"], my_id, my_names)
+            # A crash re-reads the whole window; cards already filed for a message are skipped.
+            for convo in convos:
+                file_cards([chat_commitment(m, c, today) for m, c in classify(convo, me)], now)
+            advance("chat", cursor or now.isoformat())
         except Exception as e:
             failed.append(f"chat: {e}")
         try:
