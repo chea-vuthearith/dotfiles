@@ -223,6 +223,8 @@ in {
           "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
           # `todo` replies with what changed and the next open item instead of the whole list
           "extensions/todo-diff.ts".source = ./omp/extensions/todo-diff.ts;
+          # goal continuations: drop the objective's stale todo snapshot and the steer's duplicate copy
+          "extensions/goal-trim.ts".source = ./omp/extensions/goal-trim.ts;
           # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
           "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
