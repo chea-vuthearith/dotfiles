@@ -11,8 +11,9 @@
         cudaPackages = pkgs.cudaPackages_12;
       };
       host = "127.0.0.1";
-      # ~2 GB at Q4: fits the 4 GB VRAM with room for an 8k context.
-      loadModels = ["qwen2.5:3b"];
+      # Q4, ~2-2.5 GB each: one fits the 4 GB VRAM with an 8k context; Ollama swaps them.
+      # qwen2.5:3b for Hindsight, qwen3:4b for commitments (better precision, see commitments.nix).
+      loadModels = ["qwen2.5:3b" "qwen3:4b"];
     };
     # Ollama probes GPUs once at startup; at boot it raced the nvidia module load and
     # settled on CPU. nvidia-persistenced is up only once the driver is initialised.

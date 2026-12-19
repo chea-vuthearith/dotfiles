@@ -32,7 +32,7 @@ in {
     '';
     env = [
       "CREDENTIALS=${osConfig.sops.secrets.commitments-google.path}"
-      "MODEL=qwen2.5:3b"
+      "MODEL=qwen3:4b"
       "GH=${pkgs.gh}/bin/gh"
       # The board lib is the only Vikunja client; it imports only node builtins, so the lone file runs.
       "BOARD=${pkgs.bun}/bin/bun ${../../base/ai/omp/lib/board.ts}"
