@@ -4,10 +4,13 @@ on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator
 Modes (`commitments MODE`, run by commitments.nix):
   poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
             context (the local Ollama model lists the open commitments, each quoting the message that
-            sets it up; code checks the quote, decides the direction and due date) and action items naming kuro in new
+            sets it up; code checks the quote, decides the direction and due date, and a second yes/no
+            call per item must agree it is concrete, open and owed that way) and action items naming kuro in new
             "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
             Open Chat cards are then rechecked one by one against their own DM or thread: when the
-            side that owes it settled it later and the model quotes that message, the card moves to Done.
+            side that owes it settled it later, the model quotes that whole message and a yes/no call
+            agrees it settles the card, the card moves to Done. Model calls run one at a time; a
+            conversation or card whose call fails is queued and retried with backoff until 07:00.
             GitHub: review requests in groundup-ai repos and failing checks on kuro's own open PRs;
             each becomes a card that goes straight to Tasked, so the repo's orchestrator drafts the
             review (pending, never submitted) or fixes the checks, then moves the card to Review
@@ -36,6 +39,7 @@ Inputs (environment):
 import base64
 import datetime as dt
 import difflib
+import fcntl
 import json
 import os
 import re
@@ -53,8 +57,10 @@ UTC = dt.timezone.utc
 FIRST_RUN_LOOKBACK = dt.timedelta(days=3)
 MAX_BODY = 1500  # chars per message handed to the LLM
 MAX_ITEMS = 200  # Chat messages per run; the rest wait for the next run
-CONTEXT_MSGS = 8  # earlier messages of a DM/thread shown to the model with the new ones
-CONVO_MSGS = 25  # new messages per model call; longer conversations are split into windows
+CONTEXT_MSGS = 6  # earlier messages of a DM/thread shown to the model with the new ones
+CONVO_MSGS = 12  # new messages per model call; longer conversations are split into windows
+RETRY_UNTIL_HOUR = 7  # failed model calls are retried until 07:00 local
+RESOLVE_THINK = False  # reasoning pass for the resolve call (classify never thinks: too slow)
 FOLLOW_UP_DAYS = 3  # working days to wait on someone who gave no deadline
 DEDUPE_WINDOW = dt.timedelta(days=3)
 INBOX = "Inbox"
@@ -495,24 +501,89 @@ def resolve_due(phrase, today, default_days):
     return add_workdays(today, default_days), False
 
 
-def llm(prompt, fmt):
+class LLMError(RuntimeError):
+    """Ollama failed (down, busy, killed, bad reply): the call is queued and retried (see retry_queue)."""
+
+
+def llm(prompt, fmt, think=False, num_ctx=4096):
     body = {
         "model": os.environ.get("MODEL", "qwen3.5:4b"),
         "messages": [{"role": "user", "content": prompt}],
         "format": fmt,
         "stream": False,
-        "think": False,  # no reasoning pass; it is slow on the 1050 Ti
-        "options": {"temperature": 0, "num_ctx": 8192},
+        "think": think,  # a reasoning pass is slow on the 1050 Ti: only where it helps
+        "options": {"temperature": 0, "num_ctx": num_ctx},
     }
     url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"
-    return json.loads(request("POST", url, body=body, timeout=600)["message"]["content"])
+    # One model call at a time, also across processes (a manual run next to the timer's).
+    with open(state_dir() / "ollama.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return json.loads(request("POST", url, body=body, timeout=900)["message"]["content"])
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            raise LLMError(f"ollama: {e}") from None
+
+
+def retry_queue(jobs, until):
+    """Runs each (name, fn) in order. One that fails on the model goes to the back of the queue and
+    is retried after 1, 2, 4 ... (at most 15) minutes, while other jobs go on, until `until` (epoch
+    seconds). Returns the names still failing then; other errors propagate."""
+    queue = [(0.0, 0, name, fn) for name, fn in jobs]  # (not before, failures, name, fn)
+    failed = []
+    while queue:
+        queue.sort(key=lambda j: j[0])
+        at, n, name, fn = queue.pop(0)
+        time.sleep(max(0.0, at - time.time()))
+        try:
+            fn()
+        except LLMError as e:
+            wait = min(60 * 2**n, 900)
+            if time.time() + wait > until:
+                log(f"{name}: {e}; giving up, past the retry deadline")
+                failed.append(name)
+            else:
+                log(f"{name}: {e}; retry {n + 1} in {wait}s")
+                queue.append((time.time() + wait, n + 1, name, fn))
+    return failed
+
+
+def retry_deadline():
+    """Failed model calls are retried until 07:00 local (the nightly run may take all night)."""
+    now = dt.datetime.now()
+    end = now.replace(hour=RETRY_UNTIL_HOUR, minute=0, second=0, microsecond=0)
+    return (end if end > now else end + dt.timedelta(1)).timestamp()
+
+
+VERIFY_PROMPT = """A Google Chat {place}.
+---
+{transcript}
+---
+The message marked >> was read as this open item: "{what}".
+Judge the >> message only, using the messages around it:
+"concrete": true if it asks for or promises a specific piece of work (do, send, check, review, fix, decide something);
+false for a remark, an answer, a question already answered, an offer that was declined, small talk or an acknowledgement.
+"open": false if a later message here shows it done, answered or no longer needed, else true.
+"doer": "writer" if the writer of the >> message says they will do it themselves, "reader" if it asks the people it is written to."""
+
+
+def verify(place, around, hit, what):
+    """The model's yes/no check of one candidate: {concrete, open, doer}."""
+    lines = [f"{'>>' if m is hit else '  '} {m['from']}: {' '.join(m['text'][:MAX_BODY].split())}" for m in around]
+    schema = {
+        "type": "object",
+        "properties": {"concrete": {"type": "boolean"}, "open": {"type": "boolean"}, "doer": {"type": "string", "enum": ["writer", "reader"]}},
+        "required": ["concrete", "open", "doer"],
+    }
+    return llm(VERIFY_PROMPT.format(place=place, transcript="\n".join(lines), what=what), schema)
 
 
 def classify(convo, me):
     """[(message, {direction, who, what, deadline})] for the open commitments the model finds in
     the conversation's new messages. Each must quote the message that sets it up: a quote that is
     not verbatim in one new message (paraphrase, invention, earlier context) or has under three
-    words besides links ("630", "usb hub", a bare doc link) drops the item. One card per quoted message."""
+    words besides links ("630", "usb hub", a bare doc link) drops the item. Each one left is checked
+    alone (verify): filed only if it is a concrete, still open request or promise and the model's
+    doer (writer or reader of the quoted message) agrees with the direction worked out in code. One card per quoted message."""
     msgs = convo["messages"]
     place = f"direct message between {me} and {convo['peer']}" if convo["dm"] else f'conversation in the group space "{convo["space"]}"'
     found, seen = [], set()
@@ -533,8 +604,14 @@ def classify(convo, me):
             who = hit["from"] if not hit["sent_by_me"] else ", ".join(hit["mentions"]) or (convo["peer"] if convo["dm"] else convo["space"])
             # Their request / my promise: I owe. Their promise / my request: owed to me.
             direction = "i_owe" if (c["act"] == "request") != hit["sent_by_me"] else "owed_to_me"
-            found.append((hit, {"direction": direction, "who": who, "what": c["what"].strip(), "deadline": c["deadline"]}))
-            log(f"chat: {c['what'].strip()!r} quotes {hit['from']}: {' '.join(hit['text'].split())[:120]!r}")
+            what = c["what"].strip()
+            i = next(i for i, m in enumerate(msgs) if m is hit)
+            v = verify(place, msgs[max(0, i - 3) : i + 4], hit, what)
+            if not (v["concrete"] and v["open"]) or (v["doer"] == "writer") != (c["act"] == "promise"):
+                log(f"chat: dropped {what!r}: check says {v} for {' '.join(hit['text'].split())[:80]!r} ({direction})")
+                continue
+            found.append((hit, {"direction": direction, "who": who, "what": what, "deadline": c["deadline"]}))
+            log(f"chat: {what!r} quotes {hit['from']}: {' '.join(hit['text'].split())[:120]!r}")
     return found
 
 
@@ -550,21 +627,25 @@ The same conversation after it:
 Did {side} later do, deliver, answer or call off this specific item?
 A general acknowledgement ("ok", "noted", "yep I am clear now") or a reply about something else does not
 settle it, unless the item only asked for that confirmation.
-"evidence" copies the words of the one later message from {side} that settles it, exactly as written, or "" if none does."""
+"evidence" copies that one whole later message from {side} exactly as written, or "" if none settles it."""
+
+CONFIRM_PROMPT = """Open item on kuro's board: {title}
+It was set up by this message: "{quote}"
+Later {side} wrote: "{evidence}"
+Does this later message say the item is done, delivered, answered or no longer needed? Answer "done": true or false."""
 
 
-def resolve_chat(token, my_id):
+def resolve_chat(token, my_id, until):
     """Moves open Chat cards to Done once the side that owes them settled them later in the same DM
-    or thread. The model judges each card alone against its own conversation and quotes the settling
-    message, which must be verbatim there and from the owing side. A message quoted for several
-    cards is a generic ack ("yep I am clear now") and closes none of them.
-    Cards kuro or an agent moved out of Backlog are settled and never checked again."""
+    or thread (see settles). A message quoted for several cards is a generic ack ("yep I am clear
+    now") and closes none of them. Cards kuro or an agent moved out of Backlog are settled and never
+    checked again. Each card is one job in retry_queue; returns the cards still failing at `until`."""
     base = "https://chat.googleapis.com/v1"
     state = load("poll.json")
     settled = set(state.get("settled", []))
-    schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
     seen = set()  # several messages can share one card
     closes = []  # (card id, card, side, evidence, settling message)
+    jobs = []
     for key, cid in state.get("cards", {}).items():
         if not key.startswith("chat:") or cid in settled or cid in seen:
             continue
@@ -583,20 +664,18 @@ def resolve_chat(token, my_id):
         if "/dm/" not in card["text"]:  # DMs are one conversation; in rooms only the thread counts
             flt += f' AND thread.name = "{msg.get("thread", {}).get("name", "")}"'
         page = request("GET", f"{base}/{space}/messages", token, params={"filter": flt, "pageSize": 50})
-        later = [m for m in page.get("messages", []) if m.get("text") and m.get("sender", {}).get("type") != "BOT"][:20]
-        mine = "i-owe" in card["labels"]
-        owing = [m for m in later if (m["sender"].get("name") == f"users/{my_id}") == mine]
-        if not owing:
-            continue
-        side = "kuro" if mine else "the other person"
-        transcript = "\n".join(
-            f"{'kuro' if m['sender'].get('name') == f'users/{my_id}' else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later
-        )
-        reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=msg.get("text", "")[:MAX_BODY], side=side, later=transcript), schema)
-        evidence = quoted(reply["evidence"])
-        hit = next((m for m in owing if evidence and evidence in flat(m["text"])), None)
-        if hit:
-            closes.append((cid, card, side, reply["evidence"].strip(), hit["name"]))
+        later = [
+            {"mine": m["sender"].get("name") == f"users/{my_id}", "text": m["text"], "name": m["name"]}
+            for m in page.get("messages", [])
+            if m.get("text") and m.get("sender", {}).get("type") != "BOT"
+        ][:20]
+
+        def job(cid=cid, card=card, quote=msg.get("text", ""), later=later):
+            if hit := settles(card, quote, later, "/dm/" in card["text"]):
+                closes.append((cid, card, "kuro" if hit["mine"] else "the other person", hit["evidence"], hit["name"]))
+
+        jobs.append((f"chat resolve #{cid}", job))
+    failed = retry_queue(jobs, until)
     used = [c[4] for c in closes]
     for cid, card, side, evidence, settling in closes:
         if used.count(settling) > 1:
@@ -610,6 +689,33 @@ def resolve_chat(token, my_id):
         settled.add(cid)
         save("poll.json", {**load("poll.json"), "settled": sorted(settled)})
     save("poll.json", {**load("poll.json"), "settled": sorted(settled)})
+    return failed
+
+
+def settles(card, quote, later, dm):
+    """The later message ({mine, text, name} plus the model's "evidence") from the side that owes
+    the card which settles it, or None. The model must quote one whole later message from that side
+    (a "yep" inside a longer message settles nothing); in a DM it needs three words or more, since
+    a bare "yep" there may answer anything, while in a room thread every reply answers the thread.
+    A second yes/no call must then agree the message says the item is done or no longer needed."""
+    mine = "i-owe" in card["labels"]
+    owing = [m for m in later if m["mine"] == mine]
+    if not owing:
+        return None
+    side = "kuro" if mine else "the other person"
+    transcript = "\n".join(f"{'kuro' if m['mine'] else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later)
+    schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
+    reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=quote[:MAX_BODY], side=side, later=transcript), schema, think=RESOLVE_THINK)
+    evidence = norm(reply["evidence"])
+    hit = next((m for m in owing if evidence and evidence == norm(m["text"])), None)
+    if not hit or (dm and len(re.findall(r"\w+", hit["text"])) < 3):
+        return None
+    schema = {"type": "object", "properties": {"done": {"type": "boolean"}}, "required": ["done"]}
+    prompt = CONFIRM_PROMPT.format(title=card["title"], quote=" ".join(quote[:MAX_BODY].split()), side=side, evidence=" ".join(hit["text"][:MAX_BODY].split()))
+    if not llm(prompt, schema)["done"]:
+        log(f"keeping #{card.get('id')}: {card['title']}: the check says {hit['text'][:80]!r} does not settle it")
+        return None
+    return {**hit, "evidence": hit["text"].strip()}
 
 
 def chat_commitment(item, c, today):
@@ -783,6 +889,7 @@ def poll():
     today = dt.datetime.now().date()
     since = {k: dt.datetime.fromisoformat(state[k]) if k in state else now - FIRST_RUN_LOOKBACK for k in SOURCES}
     failed = []
+    until = retry_deadline()
 
     def advance(key, value):
         s = load("poll.json")
@@ -812,14 +919,18 @@ def poll():
             failed.append(f"meeting: {e}")
         try:
             convos, cursor = fetch_chat(token, since["chat"], my_id, my_names)
-            # A crash re-reads the whole window; cards already filed for a message are skipped.
-            for convo in convos:
-                file_cards([chat_commitment(m, c, today) for m, c in classify(convo, me)], now)
-            advance("chat", cursor or now.isoformat())
+            # Cards already filed for a message are skipped, so a re-read window or retried job files nothing twice.
+            jobs = [(f"chat classify {c['space']}", lambda c=c: file_cards([chat_commitment(m, x, today) for m, x in classify(c, me)], now)) for c in convos]
+            if left := retry_queue(jobs, until):
+                failed.append(f"chat: model failed until the deadline for {', '.join(left)}; the window is read again next run")
+            else:
+                advance("chat", cursor or now.isoformat())
         except Exception as e:
             failed.append(f"chat: {e}")
         try:
-            resolve_chat(token, my_id)
+            token, _ = access_token(credentials())  # the first one may have expired during a long classify
+            if left := resolve_chat(token, my_id, until):
+                failed.append(f"chat resolve: model failed until the deadline for {', '.join(left)}")
         except Exception as e:
             failed.append(f"chat resolve: {e}")
 
