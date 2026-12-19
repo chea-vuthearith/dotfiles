@@ -325,7 +325,10 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName !== "wait") {
       progressAt = Date.now();
       if (check) {
-        if (event.toolName !== "checkin") check.tools++;
+        if (event.toolName !== "checkin") {
+          check.tools++;
+          if (check.actions.length < 30) check.actions.push(waitingOn.slice(0, 160));
+        }
         const details = (event.result as { details?: { op?: unknown } } | undefined)?.details;
         if (event.toolName === "todo" && !event.isError && details?.op !== "view") check.todo = true;
       }
@@ -339,8 +342,15 @@ export default function (pi: ExtensionAPI) {
     sessionCtx = ctx;
     if (goalPending) void decideGoal(); // the turn that got the todo refresh is over
     if (check)
-      for (const m of event.messages as { role?: string; usage?: { totalTokens?: number; cost?: { total?: number } } }[]) {
-        if (m.role !== "assistant" || !m.usage) continue;
+      for (const m of event.messages as {
+        role?: string;
+        content?: string | { type: string; text?: string }[];
+        usage?: { totalTokens?: number; cost?: { total?: number } };
+      }[]) {
+        if (m.role !== "assistant") continue;
+        const text = typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => (c.type === "text" ? (c.text ?? "") : "")).join("");
+        if (text.trim()) check.reply = text.trim().slice(-1500);
+        if (!m.usage) continue;
         check.tokens += m.usage.totalTokens ?? 0;
         check.cost += m.usage.cost?.total ?? 0;
       }
@@ -364,29 +374,71 @@ export default function (pi: ExtensionAPI) {
       ],
     };
   });
-  // Every [self-check] and [stuck-check] goes to CHECKS_FILE with the outcome of the turn it caused, to judge whether
-  // they find real unfinished work (a working/assigned check-in plus at least one tool call) or only reconfirm.
-  type Check = { time: string; kind: "self" | "stuck"; why: string; tools: number; todo: boolean; tokens: number; cost: number };
+  // Every [self-check] and [stuck-check] goes to CHECKS_FILE with the outcome of the turn it caused. The local Ollama
+  // model (server; OLLAMA_URL elsewhere) judges whether the check was effective: it found and moved real unfinished
+  // work, or only reconfirmed. Where Ollama is unreachable, `effective` falls back to the heuristic (a
+  // working/assigned check-in plus at least one tool call) and `judge` says which decided.
+  type Check = {
+    time: string;
+    kind: "self" | "stuck";
+    why: string;
+    tools: number;
+    todo: boolean;
+    tokens: number;
+    cost: number;
+    actions: string[];
+    reply?: string;
+  };
   let check: (Check & { checkin?: { state: string; summary: string } }) | undefined;
+  const judgeCheck = async (c: Check & { checkin?: { state: string; summary: string } }) => {
+    const prompt =
+      `An AI coding agent got a periodic ${c.kind}-check (${c.why}) asking whether it still has unfinished assigned work.\n` +
+      `Its check-in: ${c.checkin ? `${c.checkin.state}: ${c.checkin.summary}` : "none"}\n` +
+      `Tool calls it made (${c.tools}):\n${c.actions.map((a) => `- ${a}`).join("\n") || "- none"}\n` +
+      `Its reply:\n${c.reply ?? "(none)"}\n\n` +
+      `First write "reason": one short sentence on what the check changed. Then "effective": true only if the agent ` +
+      `found or advanced real unfinished work (resumed, fixed, shipped or unblocked something); false if it only ` +
+      `re-confirmed status, repeated earlier findings or idled.`;
+    const res = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/chat`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: process.env.CHECK_JUDGE_MODEL ?? "qwen3:4b",
+        messages: [{ role: "user", content: prompt }],
+        // reason before verdict, and thinking on: without both, qwen3:4b called a pure status re-check effective
+        format: { type: "object", properties: { reason: { type: "string" }, effective: { type: "boolean" } }, required: ["reason", "effective"] },
+        stream: false,
+        think: true,
+        options: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (!res.ok) throw new Error(`ollama ${res.status}`);
+    const body: unknown = await res.json();
+    const content = body && typeof body === "object" && "message" in body && body.message && typeof body.message === "object" && "content" in body.message ? body.message.content : undefined;
+    const v: unknown = typeof content === "string" ? JSON.parse(content) : undefined;
+    if (!v || typeof v !== "object" || !("effective" in v) || typeof v.effective !== "boolean") throw new Error(`ollama: bad verdict ${String(content).slice(0, 200)}`);
+    return { effective: v.effective, reason: "reason" in v && typeof v.reason === "string" ? v.reason : "" };
+  };
   const logCheck = () => {
     if (!check) return;
-    const line = {
-      ...check,
-      host: hostname(),
-      session: sessionCtx?.sessionManager.getSessionId(),
-      cost: Math.round(check.cost * 10_000) / 10_000,
-      found: (check.checkin?.state === "working" || check.checkin?.state === "assigned") && check.tools > 0,
-    };
+    const c = check;
     check = undefined;
-    try {
-      appendFileSync(CHECKS_FILE, `${JSON.stringify(line)}\n`);
-    } catch (e) {
-      console.error(`telegram: check not logged: ${e}`);
-    }
+    const heuristic = (c.checkin?.state === "working" || c.checkin?.state === "assigned") && c.tools > 0;
+    const base = { ...c, host: hostname(), session: sessionCtx?.sessionManager.getSessionId(), cost: Math.round(c.cost * 10_000) / 10_000 };
+    void judgeCheck(c)
+      .then((v) => ({ effective: v.effective, reason: v.reason, judge: "ollama" }))
+      .catch((e: unknown) => ({ effective: heuristic, reason: `ollama unavailable: ${e}`, judge: "heuristic" }))
+      .then((verdict) => {
+        try {
+          appendFileSync(CHECKS_FILE, `${JSON.stringify({ ...base, ...verdict })}\n`);
+        } catch (e) {
+          console.error(`telegram: check not logged: ${e}`);
+        }
+      });
   };
   const sendCheck = (kind: Check["kind"], why: string, prompt: string) => {
     logCheck(); // a check still in flight is logged with what it did so far
-    check = { time: new Date().toISOString(), kind, why, tools: 0, todo: false, tokens: 0, cost: 0 };
+    check = { time: new Date().toISOString(), kind, why, tools: 0, todo: false, tokens: 0, cost: 0, actions: [] };
     pi.sendUserMessage(prompt).catch((e: unknown) => console.error(`telegram: ${kind}-check not sent: ${e}`));
   };
   // Running /away while already away also touches RECHECK_FILE: every session then checks at once, with every idle
