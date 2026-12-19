@@ -34,7 +34,10 @@ in {
     '';
     env = [
       "CREDENTIALS=${osConfig.sops.secrets.commitments-google.path}"
-      "MODEL=qwen3.5:4b"
+      # Claude Haiku on kuro's personal Pro login (`claude /login` with this config dir).
+      "CLAUDE=${pkgs.claude-code}/bin/claude"
+      "CLAUDE_CONFIG_DIR=/home/${username}/.config/commitments/claude"
+      "MODEL=haiku"
       "GH=${pkgs.gh}/bin/gh"
       # The board lib is the only Vikunja client; it imports only node builtins, so the lone file runs.
       # A wrapper: systemd splits Environment= values at spaces.
@@ -45,8 +48,8 @@ in {
     service = description: mode: {
       Unit = {
         Description = description;
-        # A changed unit must not be restarted on activation: a poll can run for many minutes on
-        # the local model, and home-manager's switch blocks on the restarted oneshot until it ends.
+        # A changed unit must not be restarted on activation: a poll can run for many minutes, and
+        # home-manager's switch blocks on the restarted oneshot until it ends.
         X-SwitchMethod = "keep-old";
       };
       Service = {
