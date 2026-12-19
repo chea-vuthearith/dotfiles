@@ -4,6 +4,9 @@
 // that carries no new work is cleared with `todo view`. Upstream declined a harness-level
 // fix (can1357/oh-my-pi#12023), and the prose rule in APPEND_SYSTEM.md alone was skipped.
 // Only interactive input arms it: subagents, tern-msg and extension messages never do.
+// Pure acknowledgements ("thanks", "cool") never arm it; "ok", "yes" and "no" still do,
+// since they often approve a proposal. An empty todo list does not lift it: a request that
+// arrives after everything was reported done is exactly the one that gets dropped.
 // @ts-nocheck
 
 const REASON =
@@ -35,6 +38,9 @@ function device(event) {
   return m ? m[1] : null;
 }
 
+// whole-message acknowledgements that never carry work
+const ACK = /^(thanks?( you)?|thx|ty|cool|nice|great|perfect|got it|👍)[\s.!]*$/i;
+
 export default function (pi) {
   let armed = false;
 
@@ -43,6 +49,7 @@ export default function (pi) {
     const text = (event.text ?? "").trim();
     // slash commands and `!` shell lines are handled by omp, not sent as instructions
     if (!text || text.startsWith("/") || text.startsWith("!")) return;
+    if (ACK.test(text)) return;
     armed = true;
   });
 
