@@ -26,7 +26,7 @@ Inputs (environment):
   CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token).
   STATE_DIRECTORY  systemd StateDirectory: poll.json, dispatch.json.
   BOARD            command prefix of the board CLI (bun .../board.ts), the only Vikunja client.
-  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen3:4b).
+  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen3.5:4b).
   GH               gh binary, logged in as kuro. Repo checkouts come from the board projects'
                    "repo:"/"path:" lines (cloned with gh if missing).
   DRY_RUN=1        print what would be created, change nothing.
@@ -476,11 +476,11 @@ def resolve_due(phrase, today, default_days):
 
 def llm(prompt, fmt):
     body = {
-        "model": os.environ.get("MODEL", "qwen3:4b"),
+        "model": os.environ.get("MODEL", "qwen3.5:4b"),
         "messages": [{"role": "user", "content": prompt}],
         "format": fmt,
         "stream": False,
-        "think": False,  # qwen3: no reasoning pass; it is slow on the 1050 Ti
+        "think": False,  # no reasoning pass; it is slow on the 1050 Ti
         "options": {"temperature": 0, "num_ctx": 8192},
     }
     url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"

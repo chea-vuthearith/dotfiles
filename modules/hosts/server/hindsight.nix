@@ -21,7 +21,7 @@
         environment = {
           # Local Ollama (ollama.nix); runs one request at a time on the 4 GB GPU.
           HINDSIGHT_API_LLM_PROVIDER = "ollama";
-          HINDSIGHT_API_LLM_MODEL = "qwen2.5:3b";
+          HINDSIGHT_API_LLM_MODEL = "qwen3.5:4b";
           HINDSIGHT_API_LLM_BASE_URL = "http://127.0.0.1:11434";
           HINDSIGHT_API_LLM_OLLAMA_NUM_CTX = "8192";
           HINDSIGHT_API_LLM_MAX_CONCURRENT = "1";

@@ -402,7 +402,7 @@ export default function (pi: ExtensionAPI) {
     const res = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/chat`, {
       method: "POST",
       body: JSON.stringify({
-        model: process.env.CHECK_JUDGE_MODEL ?? "qwen3:4b",
+        model: process.env.CHECK_JUDGE_MODEL ?? "qwen3.5:4b",
         messages: [{ role: "user", content: prompt }],
         // reason before verdict, and thinking on: without both, qwen3:4b called a pure status re-check effective
         format: { type: "object", properties: { reason: { type: "string" }, effective: { type: "boolean" } }, required: ["reason", "effective"] },
