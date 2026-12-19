@@ -174,6 +174,12 @@ in {
         github.enabled = true;
         # the "orchestrate" keyword's hidden notice says never stop until done; it fights the spec-cycle skill's wait for "go"
         magicKeywords.orchestrate = false;
+        # kuro is often away: no LLM recap of an idle terminal, no periodic "how complete are you" side
+        # requests to subagents; show per-turn token usage; compact idle sessions from 120K (default 200K)
+        recap.enabled = false;
+        task.completionProbe = false;
+        display.showTokenUsage = true;
+        compaction.idleThresholdTokens = 120000;
       };
     };
 
