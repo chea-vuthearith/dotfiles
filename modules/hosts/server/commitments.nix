@@ -2,8 +2,8 @@
   inherit (config) username;
 in {
   # What waits on kuro (./commitments.py): Google Chat (read-only), Gemini meeting notes and
-  # GitHub notifications become cards on the Vikunja board (repo project, else "Inbox"), every
-  # 10 min; a card kuro moves to Tasked goes to the repo's orchestrator agent in Tern (tab
+  # GitHub notifications become cards on the Vikunja board (repo project, else "Inbox"), nightly
+  # at midnight; a card kuro moves to Tasked goes to the repo's orchestrator agent in Tern (tab
   # orch-<repo>, revived or spawned with omp if dead or missing). `commitments run` polls now.
   #
   # Google side: project chea-commitments (Chat, People, Drive APIs on), Internal OAuth consent
@@ -65,7 +65,7 @@ in {
       commitments-dispatch = service "Send board cards moved to Tasked to repo orchestrators" "dispatch";
     };
     systemd.user.timers = {
-      commitments = timer "Poll commitments every 10 minutes" "*:0/10";
+      commitments = timer "Poll commitments nightly at midnight" "*-*-* 00:00:00";
       commitments-dispatch = timer "Dispatch Tasked board cards every minute" "*:*";
     };
   };
