@@ -162,8 +162,12 @@ in {
         # deliver every queued steer/follow-up message in one turn instead of one turn each
         steeringMode = "all";
         followUpMode = "all";
-        # inline tail of spilled tool output (default 500 lines, ~2.5K tokens); the rest stays readable as artifact://
-        tools.artifactTailLines = 200;
+        # Long tool output (nix eval traces, logs) spills to artifact:// past 4 KB, ~1K tokens (default 50 KB),
+        # keeping 1 KB of head and at most 3 KB / 60 lines of tail inline (defaults 20 KB, 20 KB, 500 lines)
+        tools.artifactSpillThreshold = 4;
+        tools.artifactHeadBytes = 1;
+        tools.artifactTailBytes = 3;
+        tools.artifactTailLines = 60;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
         # github tool: issues, PRs, diffs, search, checkout, push and Actions through gh, instead of raw gh in bash
