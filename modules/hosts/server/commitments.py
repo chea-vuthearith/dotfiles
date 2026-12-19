@@ -2,10 +2,15 @@
 on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator agent.
 
 Modes (`commitments MODE`, run by commitments.nix):
-  poll      every 10 min: new Chat messages (the local Ollama model decides request vs promise;
-            code decides the audience, direction and due date), action items naming kuro in new
-            "Notes by Gemini" docs, and GitHub notifications in groundup-ai repos that wait on him.
-            Each becomes a Backlog card in the matching repo project, else in "Inbox".
+  poll      nightly: new Chat messages (the local Ollama model decides request vs promise;
+            code decides the audience, direction and due date) and action items naming kuro in new
+            "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
+            Open Chat cards are then rechecked: when the side that owes it answered later in the same
+            DM or thread and the model quotes the words that settle it, the card moves to Done.
+            GitHub: review requests in groundup-ai repos and failing checks on kuro's own open PRs;
+            each becomes a card that goes straight to Tasked, so the repo's orchestrator drafts the
+            review (pending, never submitted) or fixes the checks, then moves the card to Review
+            for kuro.
   dispatch  every minute: a card in Tasked goes to its repo's live orchestrator (Tern tab
             orch-<repo> or an omp pane in the repo; a dead one is revived with omp --continue, a
             missing one spawned); Inbox cards need a repo-<name> label first. The orchestrator
@@ -251,7 +256,8 @@ def file_cards(found, now):
     for c in found:
         if c["id"] in cards:
             continue
-        dup = next(
+        # Review requests are one card per PR already; similar PR titles in one repo are different work.
+        dup = None if c.get("tasked") else next(
             (
                 r
                 for r in recent
@@ -269,7 +275,7 @@ def file_cards(found, now):
         if projects is None:
             projects = board("projects")
         project, reason = route(c, projects, ask=llm)
-        labels = [c["source"], "i-owe" if c["direction"] == "i_owe" else "owed-to-me"]
+        labels = [c["source"], "i-owe" if c["direction"] == "i_owe" else "owed-to-me", *c.get("labels", [])]
         head = [f"source: {c['source']}", f"link: {c['link']}", f"{'from' if c['direction'] == 'i_owe' else 'to'}: {c['who']}"]
         head += [f"direction: {'owe' if c['direction'] == 'i_owe' else 'owed'}", f"due: {c['due']}"]
         quote = "\n".join("> " + line for line in c["quote"].strip().splitlines()[:30])
@@ -278,6 +284,8 @@ def file_cards(found, now):
             continue
         card = board("add", project=project, title=c["title"][:250], text="\n".join(head) + "\n" + quote, labels=labels, due=f"{c['due']}T09:00:00{local_offset()}")
         board("note", task=card["id"], text=f"routed to {project}: {reason}")
+        if c.get("tasked"):
+            board("move", task=card["id"], state="Tasked")
         cards[c["id"]] = card["id"]
         recent.append({"card": card["id"], "who": c["who"], "what": c["what"], "at": now.isoformat()})
         save("poll.json", {**state, "recent": recent})  # after every card: a crash never re-creates one
@@ -505,6 +513,71 @@ def classify(item, me):
     return {"direction": "i_owe" if i_owe else "owed_to_me", "who": who, "what": reply["what"].strip(), "deadline": reply["deadline"]}
 
 
+RESOLVE_PROMPT = """kuro's board has this open item from Google Chat:
+{title}
+Original message:
+---
+{quote}
+---
+Later messages in the same conversation from {side}:
+---
+{later}
+---
+Do these later messages do, deliver, answer or call off what the item asks for?
+"evidence" copies the exact words from the later messages that show it, or "" if they do not."""
+
+
+def resolve_chat(token, my_id):
+    """Moves open Chat cards to Done once the side that owes them answered later in the same DM or
+    thread and the model quotes the settling words (checked against the text, like route()).
+    Cards kuro or an agent moved out of Backlog are settled and never checked again."""
+    base = "https://chat.googleapis.com/v1"
+    state = load("poll.json")
+    settled = set(state.get("settled", []))
+    schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
+    seen = set()  # several messages can share one card
+    for key, cid in state.get("cards", {}).items():
+        if not key.startswith("chat:") or cid in settled or cid in seen:
+            continue
+        seen.add(cid)
+        card = board("get", task=cid)
+        if card["state"] != "Backlog":
+            settled.add(cid)
+            continue
+        name = key.removeprefix("chat:")
+        try:
+            msg = request("GET", f"{base}/{name}", token)
+        except RuntimeError:
+            continue  # deleted or no longer visible
+        space = name.split("/messages/")[0]
+        flt = f'createTime > "{msg["createTime"]}"'
+        if "/dm/" not in card["text"]:  # DMs are one conversation; in rooms only the thread counts
+            flt += f' AND thread.name = "{msg.get("thread", {}).get("name", "")}"'
+        page = request("GET", f"{base}/{space}/messages", token, params={"filter": flt, "pageSize": 50})
+        mine = "i-owe" in card["labels"]
+        later = [
+            m["text"][:MAX_BODY]
+            for m in page.get("messages", [])
+            if m.get("text") and m.get("sender", {}).get("type") != "BOT" and (m["sender"].get("name") == f"users/{my_id}") == mine
+        ][:10]
+        if not later:
+            continue
+        side = "kuro" if mine else "the other person"
+        reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=msg.get("text", "")[:MAX_BODY], side=side, later="\n".join(later)), schema)
+        evidence = reply["evidence"].strip()
+        words = re.findall(r"[a-z0-9]{3,}", evidence.lower())
+        if not words or not all(w in "\n".join(later).lower() for w in words):
+            continue
+        log(f"{'would close' if DRY_RUN else 'closing'} #{cid}: {card['title']} <- {evidence[:80]!r}")
+        if DRY_RUN:
+            continue
+        board("note", task=cid, text=f"Resolved in chat by {side}:\n> {evidence[:500]}")
+        board("move", task=cid, state="Done")
+        settled.add(cid)
+        save("poll.json", {**load("poll.json"), "settled": sorted(settled)})
+    save("poll.json", {**load("poll.json"), "settled": sorted(settled)})
+
+
 def chat_commitment(item, c, today):
     # Something I owe defaults to the next working day; a follow-up waits longer. Only the
     # model's deadline phrase counts: stray weekday words elsewhere in the text are no deadline.
@@ -579,9 +652,9 @@ def fetch_meetings(token, since, my_names, today):
 
 
 def fetch_github(since, today):
-    """Notifications in groundup-ai repos that wait on kuro: review requests, assignments,
-    mentions, failed CI, and changes requested on his own PRs (by any reviewer whose latest
-    verdict is changes requested). Polled: kuro has no admin on these repos, so no webhooks."""
+    """Review requests on groundup-ai PRs (one card per PR) and failing checks on kuro's own open
+    PRs (one card per failing head commit); both go straight to Tasked. Polled: kuro has no admin
+    on these repos, so no webhooks. Assignments and mentions are left to GitHub."""
     token = subprocess.run([os.environ.get("GH", "gh"), "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
 
     def get(url, params=None):
@@ -595,46 +668,52 @@ def fetch_github(since, today):
     for page in range(1, 20):
         batch = get("https://api.github.com/notifications", {"all": "false", "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "per_page": 50, "page": page})
         for n in batch:
-            repo, reason, subject = n["repository"], n["reason"], n["subject"]
-            if repo["owner"]["login"] != GH_ORG:
+            repo, subject = n["repository"], n["subject"]
+            if repo["owner"]["login"] != GH_ORG or n["reason"] != "review_requested" or not subject.get("url"):
                 continue
-            who = repo["name"]
-            if reason == "author" and subject["type"] == "PullRequest" and subject.get("url"):
-                latest = {}
-                for r in get(subject["url"] + "/reviews", {"per_page": 100}) or []:
-                    if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-                        latest[r["user"]["login"]] = r["state"]
-                blockers = sorted(u for u, s in latest.items() if s == "CHANGES_REQUESTED")
-                if not blockers:
-                    continue
-                reason, who = "changes requested", ", ".join(blockers)
-            elif reason == "ci_activity":
-                if not re.search(r"\b(fail(ed|ure)?|cancell?ed|timed out)\b", subject["title"], re.I):
-                    continue
-                reason = "CI failed"
-            elif reason not in ("review_requested", "assign", "mention", "team_mention"):
-                continue
-            link = f"https://github.com/{repo['full_name']}"
-            if subject.get("url"):
-                link = subject["url"].replace("api.github.com/repos", "github.com").replace("/pulls/", "/pull/")
-            what = f"{reason.replace('_', ' ')}: {subject['title']}"
+            link = subject["url"].replace("api.github.com/repos", "github.com").replace("/pulls/", "/pull/")
             items.append(
                 {
-                    # A thread comes back when it changes; each update is new work.
-                    "id": f"gh:{n['id']}:{n['updated_at']}",
+                    "id": f"gh-review:{link}",  # one card per PR, however often the thread updates
                     "source": "github",
                     "direction": "i_owe",
-                    "who": who,
-                    "what": what,
-                    "title": f"{repo['name']}: {what}"[:250],
+                    "who": repo["name"],
+                    "what": f"review {subject['title']}",
+                    "title": f"{repo['name']}: review {subject['title']}"[:250],
                     "due": add_workdays(today, 1).isoformat(),
                     "link": link,
                     "repo": repo["name"],
-                    "quote": f"{repo['full_name']} ({subject['type']}): {subject['title']}",
+                    "quote": f"{repo['full_name']} PR: {subject['title']}",
+                    "labels": ["review-request", f"repo-{repo['name']}"],
+                    "tasked": True,
                 }
             )
         if len(batch) < 50:
             break
+    query = f"is:pr is:open author:@me org:{GH_ORG}"
+    for hit in get("https://api.github.com/search/issues", {"q": query, "per_page": 100})["items"]:
+        pr = get(hit["pull_request"]["url"])
+        repo, sha = pr["base"]["repo"], pr["head"]["sha"]
+        runs = get(f"{repo['url']}/commits/{sha}/check-runs", {"per_page": 100})["check_runs"]
+        failed = sorted({r["name"] for r in runs if r["conclusion"] in ("failure", "timed_out")})
+        if not failed:
+            continue
+        items.append(
+            {
+                "id": f"gh-ci:{pr['html_url']}:{sha}",  # a fix pushed and failing again is new work
+                "source": "github",
+                "direction": "i_owe",
+                "who": repo["name"],
+                "what": f"fix failing checks on {pr['title']}",
+                "title": f"{repo['name']}: fix CI on {pr['title']}"[:250],
+                "due": add_workdays(today, 1).isoformat(),
+                "link": pr["html_url"],
+                "repo": repo["name"],
+                "quote": f"{repo['full_name']} PR #{pr['number']} at {sha[:9]}: failing {', '.join(failed)[:400]}",
+                "labels": ["ci-fix", f"repo-{repo['name']}"],
+                "tasked": True,
+            }
+        )
     return items
 
 
@@ -688,6 +767,10 @@ def poll():
                 advance("chat", now.isoformat())
         except Exception as e:
             failed.append(f"chat: {e}")
+        try:
+            resolve_chat(token, my_id)
+        except Exception as e:
+            failed.append(f"chat resolve: {e}")
 
     for f in failed:
         log(f)
@@ -809,6 +892,22 @@ def send(repo, card, attempt):
             f"card #{card['id']} in board project {card['project']} ({card['url']}), moved to Tasked by kuro: "
             f"{card['title']}\nMove the card to Doing when you start (that is the ack).\n{card['text'][:1500]}"
         )
+        if "review-request" in card["labels"]:
+            task = (
+                f"card #{card['id']} in board project {card['project']} ({card['url']}): kuro was asked to review "
+                f"{card['title']}.\nMove the card to Doing now (that is the ack). Draft the review per skill://pr-review: "
+                "findings go to ONE pending draft review (pr_review_draft), never submitted. When the draft is up, "
+                "note its summary on the card and move the card to Review with pr=<the PR url>: kuro reviews your "
+                f"review and submits it himself.\n{card['text'][:1500]}"
+            )
+        if "ci-fix" in card["labels"]:
+            task = (
+                f"card #{card['id']} in board project {card['project']} ({card['url']}): checks fail on kuro's PR "
+                f"{card['title']}.\nMove the card to Doing now (that is the ack). Have an owner find the cause "
+                "(skill://systematic-debugging), fix it on the PR's branch, push, and wait for the checks to go green. "
+                "Then note the cause and fix on the card and move it to Review with pr=<the PR url>: kuro reviews "
+                f"the fix.\n{card['text'][:1500]}"
+            )
         tern_msg(block, "TASK", task)
         steps.append(f"TASK sent to block {block}")
     except Exception as e:

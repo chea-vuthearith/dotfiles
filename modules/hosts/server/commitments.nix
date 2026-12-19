@@ -1,10 +1,12 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # What waits on kuro (./commitments.py): Google Chat (read-only), Gemini meeting notes and
-  # GitHub notifications become cards on the Vikunja board (repo project, else "Inbox"), nightly
-  # at midnight; a card kuro moves to Tasked goes to the repo's orchestrator agent in Tern (tab
-  # orch-<repo>, revived or spawned with omp if dead or missing). `commitments run` polls now.
+  # What waits on kuro (./commitments.py): Google Chat (read-only) and Gemini meeting notes become
+  # cards on the Vikunja board (repo project, else "Inbox") nightly at midnight, and Chat cards
+  # answered later in the conversation move to Done. GitHub review requests go straight to Tasked:
+  # the repo's orchestrator drafts a pending review and hands the card to kuro in Review. A card in
+  # Tasked goes to the repo's orchestrator agent in Tern (tab orch-<repo>, revived or spawned with
+  # omp if dead or missing). `commitments run` polls now.
   #
   # Google side: project chea-commitments (Chat, People, Drive APIs on), Internal OAuth consent
   # screen, Desktop OAuth client commitments-cli, Chat API "Configuration" page filled in.
