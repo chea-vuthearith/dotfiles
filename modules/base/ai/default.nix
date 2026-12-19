@@ -12,7 +12,7 @@ in {
     osConfig,
     ...
   }: let
-    # Agent skills for omp and opencode.
+    # Agent skills for omp.
     # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
@@ -55,6 +55,9 @@ in {
     # trafilatura: HTML-to-text CLI that omp can use (previously a `uv tool` install).
     home.packages = [
       pkgs.python3Packages.trafilatura
+      # Claude Code and opencode: installed unconfigured, only as a fallback to omp
+      pkgs.claude-code
+      pkgs.opencode
       warmClaude
       pkgs.vale
       prPublish
@@ -254,17 +257,6 @@ in {
         Persistent = true;
       };
       Install.WantedBy = ["timers.target"];
-    };
-
-    programs = {
-      opencode = {
-        enable = true;
-        inherit skills;
-        context = agentRules;
-        settings = {
-          plugin = ["@mohak34/opencode-notifier@latest"];
-        };
-      };
     };
   };
 }
