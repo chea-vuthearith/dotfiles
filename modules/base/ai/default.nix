@@ -61,6 +61,9 @@ in {
       warmClaude
       pkgs.vale
       prPublish
+      # line checks behind ./omp/extensions/coding-standards.ts; also runnable by hand or in a repo's CI
+      (pkgs.writers.writePython3Bin "coding-standards" {flakeIgnore = ["E501" "E203" "E731" "W503" "W504"];}
+        ./coding-standards/check.py)
       # shell side of the omp `stack` tool (./omp/tools/stack.ts)
       (pkgs.writeShellApplication {
         name = "omp-stack";
@@ -228,6 +231,9 @@ in {
           };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
+          # checks every edit for slop (literal identities/paths, duplicated constants, type escapes) and refuses
+          # commits/pushes/PRs that add it; see ./coding-standards/check.py
+          "extensions/coding-standards.ts".source = ./omp/extensions/coding-standards.ts;
           # each typed user message blocks state-changing tools until it is recorded in todo or a board card
           "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
           # `todo` replies with what changed and the next open item instead of the whole list
