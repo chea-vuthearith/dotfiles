@@ -217,6 +217,8 @@ in {
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
           # each typed user message blocks state-changing tools until it is recorded in todo or a board card
           "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
+          # `todo` replies with what changed and the next open item instead of the whole list
+          "extensions/todo-diff.ts".source = ./omp/extensions/todo-diff.ts;
           # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
           "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
