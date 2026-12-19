@@ -57,6 +57,7 @@ DEDUPE_WINDOW = dt.timedelta(days=3)
 INBOX = "Inbox"
 SOURCES = ("github", "chat", "meeting")
 GH_ORG = "groundup-ai"
+QA_FAIL = "Tested - Fail"  # QA's label for a failed manual test; "Tested - Pass" replaces it after a retest
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
 # Audience of a Chat message, decided in code (see audience_chat).
@@ -652,9 +653,10 @@ def fetch_meetings(token, since, my_names, today):
 
 
 def fetch_github(since, today):
-    """Review requests on groundup-ai PRs (one card per PR) and failing checks on kuro's own open
-    PRs (one card per failing head commit); both go straight to Tasked. Polled: kuro has no admin
-    on these repos, so no webhooks. Assignments and mentions are left to GitHub."""
+    """Review requests on groundup-ai PRs (one card per PR), and failing checks (one card per failing
+    head commit) or a failed QA manual test (one card per time QA labels it QA_FAIL) on kuro's own
+    open PRs; all go straight to Tasked. Polled: kuro has no admin on these repos, so no webhooks.
+    Assignments and mentions are left to GitHub."""
     token = subprocess.run([os.environ.get("GH", "gh"), "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
 
     def get(url, params=None):
@@ -696,24 +698,44 @@ def fetch_github(since, today):
         repo, sha = pr["base"]["repo"], pr["head"]["sha"]
         runs = get(f"{repo['url']}/commits/{sha}/check-runs", {"per_page": 100})["check_runs"]
         failed = sorted({r["name"] for r in runs if r["conclusion"] in ("failure", "timed_out")})
-        if not failed:
-            continue
-        items.append(
-            {
-                "id": f"gh-ci:{pr['html_url']}:{sha}",  # a fix pushed and failing again is new work
-                "source": "github",
-                "direction": "i_owe",
-                "who": repo["name"],
-                "what": f"fix failing checks on {pr['title']}",
-                "title": f"{repo['name']}: fix CI on {pr['title']}"[:250],
-                "due": add_workdays(today, 1).isoformat(),
-                "link": pr["html_url"],
-                "repo": repo["name"],
-                "quote": f"{repo['full_name']} PR #{pr['number']} at {sha[:9]}: failing {', '.join(failed)[:400]}",
-                "labels": ["ci-fix", f"repo-{repo['name']}"],
-                "tasked": True,
-            }
-        )
+        fixes = []
+        if failed:
+            # a fix pushed and failing again is new work
+            fixes.append((f"gh-ci:{pr['html_url']}:{sha}", "CI", f"at {sha[:9]}: failing {', '.join(failed)}"))
+        if any(lb["name"] == QA_FAIL for lb in pr["labels"]):
+            # QA swaps the label to "Tested - Pass" after a good retest; a fresh fail label is new work
+            events = []
+            for page in range(1, 20):
+                batch = get(f"{repo['url']}/issues/{pr['number']}/timeline", {"per_page": 100, "page": page})
+                events += batch
+                if len(batch) < 100:
+                    break
+            labeled = [e for e in events if e.get("event") == "labeled" and e["label"]["name"] == QA_FAIL][-1]
+            report = [e for e in events if e.get("event") == "commented" and e["created_at"] <= labeled["created_at"] and e["user"]["login"] == labeled["actor"]["login"]]
+            fixes.append(
+                (
+                    f"gh-qa:{pr['html_url']}:{labeled['created_at']}",
+                    "QA",
+                    f"QA manual test failed ({labeled['actor']['login']} labeled {QA_FAIL!r}): {report[-1]['body'] if report else 'no report comment'}",
+                )
+            )
+        for id, kind, why in fixes:
+            items.append(
+                {
+                    "id": id,
+                    "source": "github",
+                    "direction": "i_owe",
+                    "who": repo["name"],
+                    "what": f"fix failing {kind} on {pr['title']}",
+                    "title": f"{repo['name']}: fix {kind} on {pr['title']}"[:250],
+                    "due": add_workdays(today, 1).isoformat(),
+                    "link": pr["html_url"],
+                    "repo": repo["name"],
+                    "quote": f"{repo['full_name']} PR #{pr['number']} {why}"[:900],
+                    "labels": ["ci-fix", f"repo-{repo['name']}"],
+                    "tasked": True,
+                }
+            )
     return items
 
 
@@ -902,11 +924,12 @@ def send(repo, card, attempt):
             )
         if "ci-fix" in card["labels"]:
             task = (
-                f"card #{card['id']} in board project {card['project']} ({card['url']}): checks fail on kuro's PR "
-                f"{card['title']}.\nMove the card to Doing now (that is the ack). Have an owner find the cause "
-                "(skill://systematic-debugging), fix it on the PR's branch, push, and wait for the checks to go green. "
-                "Then note the cause and fix on the card and move it to Review with pr=<the PR url>: kuro reviews "
-                f"the fix.\n{card['text'][:1500]}"
+                f"card #{card['id']} in board project {card['project']} ({card['url']}): checks or QA's manual test "
+                f"fail on kuro's PR {card['title']}.\nMove the card to Doing now (that is the ack). Have an owner find "
+                "the cause (skill://systematic-debugging; for QA, from QA's test report quoted below), fix it on the "
+                "PR's branch, push, and wait for the checks to go green. Then note the cause and fix on the card "
+                "(and, for QA, comment on the PR asking QA to retest) and move it to Review with pr=<the PR url>: "
+                f"kuro reviews the fix.\n{card['text'][:1500]}"
             )
         tern_msg(block, "TASK", task)
         steps.append(f"TASK sent to block {block}")
