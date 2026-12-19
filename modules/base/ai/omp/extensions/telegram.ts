@@ -486,11 +486,24 @@ export default function (pi: ExtensionAPI) {
     const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
     sendCheck("self", onChecklist ? "idle on checklist" : `idle with assignment: ${assignment}`, prompt);
   };
-  const poll = setInterval(tick, 60_000);
+  // Status bar: "away" while the flag is set or the lid is closed, in every session on this machine.
+  let ui: { setStatus(key: string, text: string | undefined): void } | undefined;
+  const showAway = () => ui?.setStatus("away", awayReason() ? "away" : undefined);
+  pi.on("session_start", (_event, ctx) => {
+    ui = ctx.ui;
+    showAway();
+  });
+  const poll = setInterval(() => {
+    tick();
+    showAway(); // the lid has no file to watch
+  }, 60_000);
   poll.unref();
   mkdirSync(path.dirname(AWAY_FILE), { recursive: true });
   const watcher = watch(path.dirname(AWAY_FILE), (_event, name) => {
-    if (name === path.basename(AWAY_FILE) || name === path.basename(RECHECK_FILE)) tick();
+    if (name === path.basename(AWAY_FILE) || name === path.basename(RECHECK_FILE)) {
+      tick();
+      showAway();
+    }
   });
   watcher.unref();
   pi.on("session_shutdown", () => {
