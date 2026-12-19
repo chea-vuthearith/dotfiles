@@ -212,6 +212,8 @@ in {
           };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
+          # each typed user message blocks state-changing tools until it is recorded in todo or a board card
+          "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
           # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
           "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md

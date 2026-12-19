@@ -1,0 +1,60 @@
+// Every message kuro types (interjections mid-turn included) arms a gate: until the agent
+// records it with a `todo` call or a board card, tools that change anything are refused.
+// Read-only tools stay open, so a plain question is answered without ceremony; a message
+// that carries no new work is cleared with `todo view`. Upstream declined a harness-level
+// fix (can1357/oh-my-pi#12023), and the prose rule in APPEND_SYSTEM.md alone was skipped.
+// Only interactive input arms it: subagents, tern-msg and extension messages never do.
+// @ts-nocheck
+
+const REASON =
+  "Blocked: kuro sent a message you have not recorded. Before any other action, call `todo`: " +
+  "`append` (or `init`) one item per instruction, `done`/`start`/`rm`/`drop` to reconcile a correction, " +
+  "or put deferred work on a board card. If the message holds no new work (an answer, thanks, a question " +
+  "you can answer from reading), call `todo` with `op: view`. Then retry this call.";
+
+// tools that cannot change state; read as `TABLE[name] === true` so inherited keys never match
+const READ_ONLY = {
+  read: true,
+  grep: true,
+  glob: true,
+  web_search: true,
+  ask: true,
+  wait: true,
+  context_notes: true,
+  lsp: true,
+  recall: true,
+  reflect: true,
+};
+// xd:// devices reachable through `write` that record work or only read
+const RECORDING_DEVICES = { board: true };
+const READ_ONLY_DEVICES = { lsp: true, recall: true, reflect: true, report_issue: true };
+
+function device(event) {
+  if (event.toolName !== "write") return null;
+  const m = /^xd:\/\/([a-z_]+)/.exec(event.input?.path ?? "");
+  return m ? m[1] : null;
+}
+
+export default function (pi) {
+  let armed = false;
+
+  pi.on("input", (event) => {
+    if (event.source !== "interactive") return;
+    const text = (event.text ?? "").trim();
+    // slash commands and `!` shell lines are handled by omp, not sent as instructions
+    if (!text || text.startsWith("/") || text.startsWith("!")) return;
+    armed = true;
+  });
+
+  pi.on("tool_call", (event) => {
+    if (!armed) return;
+    const name = event.toolName;
+    const dev = device(event);
+    if (name === "todo" || name === "board" || RECORDING_DEVICES[dev] === true) {
+      armed = false;
+      return;
+    }
+    if (READ_ONLY[name] === true || READ_ONLY_DEVICES[dev] === true) return;
+    return { block: true, reason: REASON };
+  });
+}

@@ -48,7 +48,7 @@ When the user says they sent you something on Telegram (a photo, a file, a messa
 
 # Ending a turn
 
-Triage every user instruction the moment it arrives, mid-task interjections included, before any other work. This overrides "skip trivial requests": a message carrying two or more instructions, or arriving while other work is open, always gets its `todo` call first.
+Triage every user instruction the moment it arrives, mid-task interjections included, before any other work. This overrides "skip trivial requests": a message carrying two or more instructions, or arriving while other work is open, always gets its `todo` call first. A typed user message blocks every tool except read-only ones until you call `todo` or write a board card; when the message holds no new work, `todo` `view` clears the block.
 
 - Worked on now: one checkable `todo` item per instruction (or the goal objective, when the user set one with `/goal`). `todo` holds only work in progress in this session; track every further step you mean to do there too.
 - Later, deferred or waiting on something: a board card at once (Backlog, or Blocked with the `blocker`), never an open todo. Pausing work moves its todo items to a card whose note names the step to resume with.
