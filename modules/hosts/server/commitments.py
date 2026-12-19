@@ -3,8 +3,8 @@ on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator
 
 Modes (`commitments MODE`, run by commitments.nix):
   poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
-            context (Claude Haiku via the Claude Code CLI lists the open commitments, each quoting the message that
-            sets it up; code checks the quote and decides the direction and due date) and action items naming kuro in new
+            context (Claude Haiku via the Claude Code CLI lists the open work commitments, each quoting the message that
+            sets it up; social and personal ones such as lunch or coffee are skipped; code checks the quote and decides the direction and due date) and action items naming kuro in new
             "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
             Open Chat cards are then rechecked one by one against their own DM or thread: when the
             side that owes it settled it later, the model quotes that whole message and a yes/no call
@@ -437,7 +437,9 @@ For each commitment:
 "quote" copies the words of the one message that sets it up exactly as written (without the [new] tag and name);
 "act" is "request" when the quoted message asks someone to do it, "promise" when its writer commits to doing it;
 "what" is a short imperative naming the concrete thing;
-"deadline" copies the words that say when it is due, exactly as written ("tomorrow", "by Nov 10"), or "" if none.
+"deadline" copies the words that say when it is due, exactly as written ("tomorrow", "by Nov 10"), or "" if none;
+"work" is true when it is about work, false when it is social or personal (lunch, dinner, coffee, drinks,
+hangouts, games, personal errands or favours).
 """
 
 
@@ -447,6 +449,7 @@ def convo_schema():
         "act": {"type": "string", "enum": ["request", "promise"]},
         "what": {"type": "string"},
         "deadline": {"type": "string"},
+        "work": {"type": "boolean"},
     }
     item = {"type": "object", "properties": props, "required": list(props)}
     return {"type": "object", "properties": {"commitments": {"type": "array", "items": item}}, "required": ["commitments"]}
@@ -577,8 +580,8 @@ def classify(convo, me):
             if not hit or len(re.findall(r"[a-z]{2,}", re.sub(r"\S*://\S*", "", q))) < 3:
                 log(f"chat: dropped {c['what']!r}: quote {c['quote'][:80]!r} is not a new message in {convo['space']} or too short")
                 continue
-            if hit["audience"] == OTHERS or hit["id"] in seen or not c["what"].strip():
-                continue  # addressed to someone else, or a second item from one message
+            if hit["audience"] == OTHERS or hit["id"] in seen or not c["what"].strip() or not c["work"]:
+                continue  # addressed to someone else, a second item from one message, or social/personal (kuro tracks work only)
             seen.add(hit["id"])
             # The quoted message's author is the counterpart; for kuro's own message, whoever he wrote to.
             who = hit["from"] if not hit["sent_by_me"] else ", ".join(hit["mentions"]) or (convo["peer"] if convo["dm"] else convo["space"])
