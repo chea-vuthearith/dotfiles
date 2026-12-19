@@ -24,6 +24,7 @@ The user follows work on the kanban board (`board` tool, one project per repo), 
 - start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
 - A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
 - Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
+- Blocked only once confirmed there is no way around: check the code, tools and access you already have; read the code rather than trust a subagent's "can't". A way around that needs extra privilege (sudo, privileged container, root on another host, a box's config): ask the user first, stating the way around and what it needs; never take it silently or report "blocked". The "Running tests" rule covers tests only.
 - A one-line `note` on each meaningful step: spec ready, tests pass, deploy waiting on the user.
 - Board unreachable: the tool errors; keep working and say so in your reply.
 
