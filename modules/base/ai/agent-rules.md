@@ -9,3 +9,7 @@ To tell or ask a separate, long-lived agent in another Tern pane something (a re
 # Skills
 
 Skills are declarative in dotfiles only. Propose a new or changed skill as a dotfiles PR under `modules/base/ai/skills/`; never write skills to `~/.omp`.
+
+# Output length
+
+The user does not read your working output. Unless you are answering the user's question, keep every message short: progress notes, loop and self-check turns, and status lines get one line or nothing. Full detail goes only in the final report the user asked for, or in a file.
