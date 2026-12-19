@@ -206,7 +206,8 @@ ROUTE_PROMPT = """A work item for kuro, from {source} ({place}):
 {quote}
 ---
 Which project does it belong to? Projects (code repositories): {projects}.
-Answer "{inbox}" unless the item clearly concerns one of them. "reason" is one short sentence."""
+First copy into "evidence" the exact words from the item that name or clearly point at that project's product
+(empty if none). Answer "{inbox}" when there is no such evidence. "reason" is one short sentence."""
 
 
 def route(c, projects, ask=None):
@@ -223,10 +224,17 @@ def route(c, projects, ask=None):
         if hits:
             return hits[0], f"project name {hits[0]!r} in the {'space/meeting name' if where == 'place' else 'message'}"
     if ask and repos:
-        schema = {"type": "object", "properties": {"project": {"type": "string", "enum": [*repos, INBOX]}, "reason": {"type": "string"}}, "required": ["project", "reason"]}
+        props = {"evidence": {"type": "string"}, "project": {"type": "string", "enum": [*repos, INBOX]}, "reason": {"type": "string"}}
+        schema = {"type": "object", "properties": props, "required": list(props)}
         try:
             r = ask(ROUTE_PROMPT.format(source=c["source"], place=c.get("place", ""), quote=c["quote"][:MAX_BODY], projects=", ".join(repos), inbox=INBOX), schema)
-            return r["project"], f"local model: {r['reason'].strip()}"
+            words = re.findall(r"[a-z0-9]{3,}", r["evidence"].lower())
+            evidence = r["evidence"].strip()
+            # The small model guesses a project for vague items ("fix this issue"); only evidence it quoted counts.
+            hay = (c["quote"] + " " + c.get("place", "")).lower()
+            if r["project"] == INBOX or not words or not all(w in hay for w in words):
+                return INBOX, f"local model found no evidence for a project ({r['reason'].strip()})"
+            return r["project"], f"local model: {r['reason'].strip()} (evidence: {evidence!r})"
         except Exception as e:
             return INBOX, f"local model failed ({e}); no project name matched"
     return INBOX, "no repo project matched"
