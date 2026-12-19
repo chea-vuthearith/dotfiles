@@ -35,7 +35,8 @@ in {
       "MODEL=qwen3:4b"
       "GH=${pkgs.gh}/bin/gh"
       # The board lib is the only Vikunja client; it imports only node builtins, so the lone file runs.
-      "BOARD=${pkgs.bun}/bin/bun ${../../base/ai/omp/lib/board.ts}"
+      # A wrapper: systemd splits Environment= values at spaces.
+      "BOARD=${pkgs.writeShellScript "board" ''exec ${pkgs.bun}/bin/bun ${../../base/ai/omp/lib/board.ts} "$@"''}"
       # dispatch runs tern, tern-msg (socat, jq) and omp from the user profile
       "PATH=/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
     ];
