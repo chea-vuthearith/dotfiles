@@ -43,7 +43,12 @@ in {
       "PATH=/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
     ];
     service = description: mode: {
-      Unit.Description = description;
+      Unit = {
+        Description = description;
+        # A changed unit must not be restarted on activation: a poll can run for many minutes on
+        # the local model, and home-manager's switch blocks on the restarted oneshot until it ends.
+        X-SwitchMethod = "keep-old";
+      };
       Service = {
         Type = "oneshot";
         ExecStart = "${commitments}/bin/commitments ${mode}";
