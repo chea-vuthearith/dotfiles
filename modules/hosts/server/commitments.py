@@ -3,9 +3,8 @@ on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator
 
 Modes (`commitments MODE`, run by commitments.nix):
   poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
-            context (the local Ollama model lists the open commitments, each quoting the message that
-            sets it up; code checks the quote, decides the direction and due date, and a second yes/no
-            call per item must agree it is concrete, open and owed that way) and action items naming kuro in new
+            context (Claude Haiku via the Claude Code CLI lists the open commitments, each quoting the message that
+            sets it up; code checks the quote and decides the direction and due date) and action items naming kuro in new
             "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
             Open Chat cards are then rechecked one by one against their own DM or thread: when the
             side that owes it settled it later, the model quotes that whole message and a yes/no call
@@ -30,7 +29,7 @@ Inputs (environment):
   CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token).
   STATE_DIRECTORY  systemd StateDirectory: poll.json, dispatch.json.
   BOARD            command prefix of the board CLI (bun .../board.ts), the only Vikunja client.
-  OLLAMA_URL, MODEL  local model (default http://127.0.0.1:11434, qwen3.5:4b).
+  CLAUDE, MODEL    Claude Code binary and model (default claude, haiku); CLAUDE_CONFIG_DIR holds kuro's login.
   GH               gh binary, logged in as kuro. Repo checkouts come from the board projects'
                    "repo:"/"path:" lines (cloned with gh if missing).
   DRY_RUN=1        print what would be created, change nothing.
@@ -47,6 +46,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -60,7 +60,7 @@ MAX_ITEMS = 200  # Chat messages per run; the rest wait for the next run
 CONTEXT_MSGS = 6  # earlier messages of a DM/thread shown to the model with the new ones
 CONVO_MSGS = 12  # new messages per model call; longer conversations are split into windows
 RETRY_UNTIL_HOUR = 7  # failed model calls are retried until 07:00 local
-RESOLVE_THINK = False  # reasoning pass for the resolve call (classify never thinks: too slow)
+CLAUDE_TIMEOUT = 300  # seconds per Claude Code call
 FOLLOW_UP_DAYS = 3  # working days to wait on someone who gave no deadline
 DEDUPE_WINDOW = dt.timedelta(days=3)
 INBOX = "Inbox"
@@ -227,7 +227,7 @@ First copy into "evidence" the exact words from the item that name or clearly po
 
 def route(c, projects, ask=None):
     """(project, reason): GitHub by repo; Chat and meetings by a project name in the space,
-    meeting title or text (longest name wins, so GinaV2-PMARS beats GinaV2), else the local model
+    meeting title or text (longest name wins, so GinaV2-PMARS beats GinaV2), else the model
     picks one or Inbox."""
     repos = [p for p in projects if p != INBOX]
     if c.get("repo"):
@@ -248,10 +248,10 @@ def route(c, projects, ask=None):
             # The small model guesses a project for vague items ("fix this issue"); only evidence it quoted counts.
             hay = (c["quote"] + " " + c.get("place", "")).lower()
             if r["project"] == INBOX or not words or not all(w in hay for w in words):
-                return INBOX, f"local model found no evidence for a project ({r['reason'].strip()})"
-            return r["project"], f"local model: {r['reason'].strip()} (evidence: {evidence!r})"
+                return INBOX, f"model found no evidence for a project ({r['reason'].strip()})"
+            return r["project"], f"model: {r['reason'].strip()} (evidence: {evidence!r})"
         except Exception as e:
-            return INBOX, f"local model failed ({e}); no project name matched"
+            return INBOX, f"model failed ({e}); no project name matched"
     return INBOX, "no repo project matched"
 
 
@@ -421,7 +421,7 @@ def fetch_chat(token, since, my_id, my_names):
 
 # ---------------------------------------------------------------- LLM
 
-# Small local model: it reads one conversation and quotes; who owes whom, the audience check and
+# The model reads one conversation and quotes; who owes whom, the audience check and
 # the date maths are done in code, and a quote that is not in the conversation drops the item.
 CONVO_PROMPT = """A Google Chat {place}. Lines marked [new] arrived since the last check; [earlier] lines are context.
 ---
@@ -502,26 +502,31 @@ def resolve_due(phrase, today, default_days):
 
 
 class LLMError(RuntimeError):
-    """Ollama failed (down, busy, killed, bad reply): the call is queued and retried (see retry_queue)."""
+    """Claude Code failed (usage limit, network, bad reply): the call is queued and retried (see retry_queue)."""
 
 
-def llm(prompt, fmt, think=False, num_ctx=4096):
-    body = {
-        "model": os.environ.get("MODEL", "qwen3.5:4b"),
-        "messages": [{"role": "user", "content": prompt}],
-        "format": fmt,
-        "stream": False,
-        "think": think,  # a reasoning pass is slow on the 1050 Ti: only where it helps
-        "options": {"temperature": 0, "num_ctx": num_ctx},
-    }
-    url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/api/chat"
+def llm(prompt, fmt):
+    """One Claude Code call (MODEL, default haiku) on kuro's own login (CLAUDE_CONFIG_DIR): prompt on
+    stdin, reply checked against the JSON schema `fmt`. No tools, MCP servers, settings, CLAUDE.md or
+    skills, and an empty working directory, so it sees nothing but the prompt."""
+    cmd = [
+        os.environ.get("CLAUDE", "claude"), "-p", "--model", os.environ.get("MODEL", "haiku"),
+        "--safe-mode", "--setting-sources", "", "--tools", "", "--strict-mcp-config",
+        "--disable-slash-commands", "--no-session-persistence",
+        "--system-prompt", "You read workplace chat and answer only in the requested JSON.",
+        "--output-format", "json", "--json-schema", json.dumps(fmt),
+    ]
     # One model call at a time, also across processes (a manual run next to the timer's).
-    with open(state_dir() / "ollama.lock", "a") as lock:
+    with open(state_dir() / "model.lock", "a") as lock, tempfile.TemporaryDirectory() as cwd:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            return json.loads(request("POST", url, body=body, timeout=900)["message"]["content"])
-        except (OSError, RuntimeError, ValueError, KeyError) as e:
-            raise LLMError(f"ollama: {e}") from None
+            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=CLAUDE_TIMEOUT)
+            out = json.loads(r.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            raise LLMError(f"claude: {e}") from None
+        if r.returncode or out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+            raise LLMError(f"claude: exit {r.returncode}, {out.get('subtype')}: {str(out.get('result'))[:200]}")
+        return out["structured_output"]
 
 
 def retry_queue(jobs, until):
@@ -554,36 +559,11 @@ def retry_deadline():
     return (end if end > now else end + dt.timedelta(1)).timestamp()
 
 
-VERIFY_PROMPT = """A Google Chat {place}.
----
-{transcript}
----
-The message marked >> was read as this open item: "{what}".
-Judge the >> message only, using the messages around it:
-"concrete": true if it asks for or promises a specific piece of work (do, send, check, review, fix, decide something);
-false for a remark, an answer, a question already answered, an offer that was declined, small talk or an acknowledgement.
-"open": false if a later message here shows it done, answered or no longer needed, else true.
-"doer": "writer" if the writer of the >> message says they will do it themselves, "reader" if it asks the people it is written to."""
-
-
-def verify(place, around, hit, what):
-    """The model's yes/no check of one candidate: {concrete, open, doer}."""
-    lines = [f"{'>>' if m is hit else '  '} {m['from']}: {' '.join(m['text'][:MAX_BODY].split())}" for m in around]
-    schema = {
-        "type": "object",
-        "properties": {"concrete": {"type": "boolean"}, "open": {"type": "boolean"}, "doer": {"type": "string", "enum": ["writer", "reader"]}},
-        "required": ["concrete", "open", "doer"],
-    }
-    return llm(VERIFY_PROMPT.format(place=place, transcript="\n".join(lines), what=what), schema)
-
-
 def classify(convo, me):
     """[(message, {direction, who, what, deadline})] for the open commitments the model finds in
     the conversation's new messages. Each must quote the message that sets it up: a quote that is
     not verbatim in one new message (paraphrase, invention, earlier context) or has under three
-    words besides links ("630", "usb hub", a bare doc link) drops the item. Each one left is checked
-    alone (verify): filed only if it is a concrete, still open request or promise and the model's
-    doer (writer or reader of the quoted message) agrees with the direction worked out in code. One card per quoted message."""
+    words besides links ("630", "usb hub", a bare doc link) drops the item. One card per quoted message."""
     msgs = convo["messages"]
     place = f"direct message between {me} and {convo['peer']}" if convo["dm"] else f'conversation in the group space "{convo["space"]}"'
     found, seen = [], set()
@@ -605,11 +585,6 @@ def classify(convo, me):
             # Their request / my promise: I owe. Their promise / my request: owed to me.
             direction = "i_owe" if (c["act"] == "request") != hit["sent_by_me"] else "owed_to_me"
             what = c["what"].strip()
-            i = next(i for i, m in enumerate(msgs) if m is hit)
-            v = verify(place, msgs[max(0, i - 3) : i + 4], hit, what)
-            if not (v["concrete"] and v["open"]) or (v["doer"] == "writer") != (c["act"] == "promise"):
-                log(f"chat: dropped {what!r}: check says {v} for {' '.join(hit['text'].split())[:80]!r} ({direction})")
-                continue
             found.append((hit, {"direction": direction, "who": who, "what": what, "deadline": c["deadline"]}))
             log(f"chat: {what!r} quotes {hit['from']}: {' '.join(hit['text'].split())[:120]!r}")
     return found
@@ -705,7 +680,7 @@ def settles(card, quote, later, dm):
     side = "kuro" if mine else "the other person"
     transcript = "\n".join(f"{'kuro' if m['mine'] else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later)
     schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
-    reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=quote[:MAX_BODY], side=side, later=transcript), schema, think=RESOLVE_THINK)
+    reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=quote[:MAX_BODY], side=side, later=transcript), schema)
     evidence = norm(reply["evidence"])
     hit = next((m for m in owing if evidence and evidence == norm(m["text"])), None)
     if not hit or (dm and len(re.findall(r"\w+", hit["text"])) < 3):
