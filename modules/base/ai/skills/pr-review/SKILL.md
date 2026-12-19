@@ -20,6 +20,9 @@ submits it. A pending review is visible only to its author until submitted.
    Read the changed files at the head commit for context, not only the hunks.
 2. Review. Each finding needs a file, a line in the diff, the problem, why it matters, and a fix.
    Skip style nits a formatter would catch. Verify a claim before writing it; mark guesses as such.
+   In a checkout of the head, run `coding-standards --base origin/<base>` and post each finding it
+   reports; then review what it cannot see: names of instances where a role belongs, one fact kept
+   in two places, state split across files.
 3. Post all findings with the `pr_review_draft` tool in one call: `pr`, `summary` (verdict, main
    risks, and findings with no diff line), and `findings` (`path`, `line`, optional `side`
    `RIGHT`/`LEFT` and `start_line`, `body`). `line` is the line number in the file and must be in a
