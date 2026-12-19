@@ -511,8 +511,8 @@ def llm(prompt, fmt):
 def classify(convo, me):
     """[(message, {direction, who, what, deadline})] for the open commitments the model finds in
     the conversation's new messages. Each must quote the message that sets it up: a quote that is
-    not verbatim in one new message (paraphrase, invention, earlier context) or is under three
-    words ("630", "usb hub") drops the item. One card per quoted message."""
+    not verbatim in one new message (paraphrase, invention, earlier context) or has under three
+    words besides links ("630", "usb hub", a bare doc link) drops the item. One card per quoted message."""
     msgs = convo["messages"]
     place = f"direct message between {me} and {convo['peer']}" if convo["dm"] else f'conversation in the group space "{convo["space"]}"'
     found, seen = [], set()
@@ -523,8 +523,8 @@ def classify(convo, me):
         for c in llm(CONVO_PROMPT.format(place=place, me=me, transcript="\n".join(lines)), convo_schema())["commitments"]:
             q = quoted(c["quote"])
             hit = next((m for m in fresh if q and (q in flat(m["text"]) or q in flat(f"{m['from']}: {m['text']}"))), None)
-            if not hit or len(re.findall(r"[a-z0-9]+", q)) < 3:
-                log(f"chat: dropped {c['what']!r}: quote {c['quote'][:80]!r} is not a new message in {convo['space']}")
+            if not hit or len(re.findall(r"[a-z]{2,}", re.sub(r"\S*://\S*", "", q))) < 3:
+                log(f"chat: dropped {c['what']!r}: quote {c['quote'][:80]!r} is not a new message in {convo['space']} or too short")
                 continue
             if hit["audience"] == OTHERS or hit["id"] in seen or not c["what"].strip():
                 continue  # addressed to someone else, or a second item from one message
