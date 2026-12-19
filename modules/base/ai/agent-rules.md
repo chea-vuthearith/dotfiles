@@ -8,7 +8,7 @@ To tell or ask a separate, long-lived agent in another Tern pane something (a re
 
 # Skills
 
-Skills are declarative in dotfiles only. Propose a new or changed skill as a dotfiles PR under `modules/base/ai/skills/`; never write skills to `~/.omp`.
+Skills you write by hand are declarative in dotfiles only. Propose a new or changed skill as a dotfiles PR under `modules/base/ai/skills/`; never write skills to `~/.omp`. The one exception is omp auto-learn, which may write to `~/.omp/agent/managed-skills` (only that dir).
 
 # Output length
 

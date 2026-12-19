@@ -138,8 +138,11 @@ in {
           quiet = true;
           checkUpdate = false;
         };
-        # skills stay declarative (modules/base/ai/skills/); autolearn would write unmanaged ones to ~/.omp/agent/managed-skills
-        autolearn.enabled = false;
+        # auto-learn: after a stop, capture lessons to memory and mint/enhance skills in ~/.omp/agent/managed-skills (no review step); autoContinue runs one private capture turn at each stop (extra tokens)
+        autolearn = {
+          enabled = true;
+          autoContinue = true;
+        };
         symbolPreset = "nerd";
         composer.shape = "pi";
         theme = {
