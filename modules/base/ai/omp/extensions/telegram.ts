@@ -53,7 +53,8 @@ const STUCK_PROMPT =
 // Away goals: /away reaches every main session on this machine through the shared flag. A working session (mid-turn,
 // or with running background jobs or subagents) is told to refresh its todo list; at that turn's end, open todos put
 // it in omp goal mode with this objective, so goal continuation keeps it working until the todos are done. Idle
-// sessions get nothing. A session with a goal of its own keeps it; /back leaves away goals running until they complete.
+// sessions get nothing. An active goal of its own is kept; a paused one is resumed instead (and a self-check repairs
+// paused or dropped goals of sessions with open todos). /back leaves away goals running until they complete.
 const AWAY_TODO_PROMPT =
   "[away] kuro is away. Update your todo list now: put back every unfinished step of what kuro assigned this " +
   "session, including work delegated to your subagents and background jobs and single steps still queued, each " +
@@ -275,34 +276,42 @@ export default function (pi: ExtensionAPI) {
   // `sessionModes` exists in interactive sessions only (undefined in RPC/print modes and subagents).
   const awayBegan = () => {
     const modes = sessionCtx?.sessionModes;
-    if (goalPending || !modes || modes.getState().goal.status !== "inactive") return;
+    if (goalPending || !modes || goalActive()) return;
     if (!busy && !sessionCtx?.getAsyncJobSnapshot()?.running.length) return;
     goalPending = true;
     // steers a streaming turn; starts one in a session idle on its background work
     pi.sendUserMessage(AWAY_TODO_PROMPT).catch((e: unknown) => console.error(`telegram: away todo refresh not sent: ${e}`));
   };
-  const decideGoal = async (tries = 0) => {
+  // Puts a session with open todos back in goal mode while away: a paused goal is resumed, an inactive one (none,
+  // dropped or completed) is entered with the away objective. Resolves true when the goal is active afterwards.
+  const decideGoal = async (tries = 0): Promise<boolean> => {
     goalPending = false;
     const ctx = sessionCtx;
     const modes = ctx?.sessionModes;
-    if (!ctx || !modes || !existsSync(AWAY_FILE) || modes.getState().goal.status !== "inactive") return;
+    if (!ctx || !modes || !existsSync(AWAY_FILE)) return false;
+    const status = modes.getState().goal.status;
+    if (status === "active") return true;
     const todos = latestTodos(ctx.sessionManager.getBranch() as Parameters<typeof latestTodos>[0]);
-    if (!todos.some((p) => p.tasks.some((t) => t.status === "pending" || t.status === "in_progress"))) return;
+    if (!todos.some((p) => p.tasks.some((t) => t.status === "pending" || t.status === "in_progress"))) return false;
     const marker: Record<string, string> = { completed: "x", in_progress: "/", abandoned: "-" };
     const list = todos
       .map((p) => [`# ${p.name}`, ...p.tasks.map((t) => `- [${marker[t.status] ?? " "}] ${t.content}`)].join("\n"))
       .join("\n\n");
-    const res = await modes.set({ mode: "goal", action: "enter", objective: `${AWAY_GOAL_OBJECTIVE}\n\nTodo list now:\n${list}` });
+    const res =
+      status === "paused"
+        ? await modes.set({ mode: "goal", action: "resume" })
+        : await modes.set({ mode: "goal", action: "enter", objective: `${AWAY_GOAL_OBJECTIVE}\n\nTodo list now:\n${list}` });
     if (!res.ok) {
       if (res.code === "busy" && tries < 60) setTimeout(() => decideGoal(tries + 1), 5_000).unref();
       else console.error(`telegram: away goal not set: ${res.code}: ${res.message}`);
-      return;
+      return false;
     }
     // omp schedules goal continuation only when it next waits for input; kick a session that went idle meanwhile
     setTimeout(() => {
       if (!busy && goalActive())
         pi.sendUserMessage(AWAY_GOAL_KICK).catch((e: unknown) => console.error(`telegram: away-goal kick not sent: ${e}`));
     }, 3_000).unref();
+    return true;
   };
   const describe = (name: string, args: unknown, intent?: string) =>
     `${name}${intent ? ` (${intent})` : ""}: ${JSON.stringify(args ?? {}).slice(0, 300)}`;
@@ -363,10 +372,10 @@ export default function (pi: ExtensionAPI) {
     logCheck();
     onChecklist = !checkedInDone;
   });
-  // The model can't see the away flag: while it is set, tell a main session without a goal that work given now
-  // starts with a check-in, which puts it in goal mode (see `checkin`).
+  // The model can't see the away flag: while it is set, tell a main session without an active goal that work given
+  // now starts with a check-in, which puts it in goal mode (see `checkin`).
   pi.on("before_agent_start", (event, ctx) => {
-    if (ctx.agent.kind !== "main" || !existsSync(AWAY_FILE) || ctx.sessionModes?.getState().goal.status !== "inactive") return;
+    if (ctx.agent.kind !== "main" || !existsSync(AWAY_FILE) || ctx.sessionModes?.getState().goal.status === "active") return;
     return {
       systemPrompt: [
         ...event.systemPrompt,
@@ -483,8 +492,14 @@ export default function (pi: ExtensionAPI) {
     nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
     // an active goal keeps the session working through omp's goal continuation: no self-check on top of it
     if (busy || goalActive() || !(onChecklist || assignment)) return;
-    const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
-    sendCheck("self", onChecklist ? "idle on checklist" : `idle with assignment: ${assignment}`, prompt);
+    // Repair goal state first: a paused or dropped goal with open todos goes back to goal mode without the model.
+    // Otherwise self-check, and repair again at that turn's end (its todos may have changed).
+    void decideGoal().then((on) => {
+      if (on || busy) return;
+      goalPending = true;
+      const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
+      sendCheck("self", onChecklist ? "idle on checklist" : `idle with assignment: ${assignment}`, prompt);
+    });
   };
   // Status bar: "away" while the flag is set or the lid is closed, in every session on this machine.
   let ui: { setStatus(key: string, text: string | undefined): void } | undefined;
@@ -600,7 +615,7 @@ export default function (pi: ExtensionAPI) {
       // While away, a check-in that takes on work (kuro messaged an idle session) joins goal mode like a session
       // that was busy at /away: refresh the todo in this turn, then the goal is set at its end.
       let awayLine = "";
-      if (state !== "done" && main && existsSync(AWAY_FILE) && sessionCtx?.sessionModes?.getState().goal.status === "inactive") {
+      if (state !== "done" && main && existsSync(AWAY_FILE) && sessionCtx?.sessionModes && !goalActive()) {
         goalPending = true;
         awayLine = `\n\n${AWAY_TODO_PROMPT} (Skip the update if you already did it this turn.) At the end of this turn, open todos put this session in goal mode.`;
       }
