@@ -96,8 +96,9 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   One card per PR/owner (`spawn_owner` creates it) and one for your own program (`board add` at setup). Owners
   move their own cards; you move yours and record every user decision, pause or agent change as a `note` in the
   same turn. Every user instruction is triaged at once as "Ending a turn" in the system prompt says: `todo` for
-  what you work on now, a card for anything later. Paused work: Blocked with the decision to resume on in
-  `blocker`, never an open todo.
+  every instruction except one you finish in one step right away (queued work gets an item even when it is one
+  step), a card for anything later. Paused work: Blocked with the decision to resume on in `blocker`, never an
+  open todo.
 - **Needs the user** = Blocked plus the `needs-you` label (`board move … state: Blocked, needs_user: true`), with
   what exactly they must do in `blocker`. Never keep a separate queue.
 - Answer status questions from `board list` / `board get`, never from the session notebook or recall. Each time
