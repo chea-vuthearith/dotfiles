@@ -1,7 +1,8 @@
 // Every message kuro types (interjections mid-turn included) arms a gate: until the agent
 // records it with a `todo` call or a board card, tools that change anything are refused.
 // Read-only tools stay open, so a plain question is answered without ceremony; a message
-// that carries no new work is cleared with `todo view`. Upstream declined a harness-level
+// asking only for one step done right away ("explain X"), or with no new work, is cleared
+// with `todo view` and gets no item; queued work always gets one. Upstream declined a harness-level
 // fix (can1357/oh-my-pi#12023), and the prose rule in APPEND_SYSTEM.md alone was skipped.
 // Only interactive input arms it: subagents, tern-msg and extension messages never do.
 // Pure acknowledgements ("thanks", "cool") never arm it; "ok", "yes" and "no" still do,
@@ -11,9 +12,10 @@
 
 const REASON =
   "Blocked: kuro sent a message you have not recorded. Before any other action, call `todo`: " +
-  "`append` (or `init`) one item per instruction, `done`/`start`/`rm`/`drop` to reconcile a correction, " +
-  "or put deferred work on a board card. If the message holds no new work (an answer, thanks, a question " +
-  "you can answer from reading), call `todo` with `op: view`. Then retry this call.";
+  "`append` (or `init`) one item per instruction, including any single step queued for a later turn, " +
+  "`done`/`start`/`rm`/`drop` to reconcile a correction, or put deferred work on a board card. If the message " +
+  "asks only for something you do in one step right now (such as \"explain X\"), or holds no new work (an " +
+  "answer, thanks), call `todo` with `op: view` and add no item. Then retry this call.";
 
 // tools that cannot change state; read as `TABLE[name] === true` so inherited keys never match
 const READ_ONLY = {

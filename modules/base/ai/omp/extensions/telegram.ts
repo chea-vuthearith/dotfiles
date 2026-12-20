@@ -56,8 +56,8 @@ const STUCK_PROMPT =
 // sessions get nothing. A session with a goal of its own keeps it; /back leaves away goals running until they complete.
 const AWAY_TODO_PROMPT =
   "[away] kuro is away. Update your todo list now: put back every unfinished step of what kuro assigned this " +
-  "session, including work delegated to your subagents and background jobs, each item checkable. Pull it from the " +
-  "conversation, your notes and your board cards. Then keep working.";
+  "session, including work delegated to your subagents and background jobs and single steps still queued, each " +
+  "item checkable. Pull it from the conversation, your notes and your board cards. Then keep working.";
 const AWAY_GOAL_OBJECTIVE =
   "kuro is away. Complete every item in your todo list: everything kuro assigned this session. Complete the goal " +
   "only when each item is done with direct evidence; items blocked on kuro go to Blocked with needs_user and count " +
