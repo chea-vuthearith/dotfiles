@@ -19,13 +19,13 @@ Everything you or your subagents generate follows the "State and artifacts" rule
 
 # Board
 
-The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Any long-running piece of work has a card (orchestrators and owners always; `board add` if you have none), and you update it the moment its state changes, not at the end:
+The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Any long-running piece of work has a card (orchestrators and owners always; `board add` if you have none). Update it at start, when blocked and at the end; no per-step notes:
 
 - start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
 - A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
 - Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
 - Blocked only once confirmed there is no way around: check the code, tools and access you already have; read the code rather than trust a subagent's "can't". A way around that needs extra privilege (sudo, privileged container, root on another host, a box's config): ask the user first, stating the way around and what it needs; never take it silently or report "blocked". The "Running tests" rule covers tests only.
-- A one-line `note` on each meaningful step: spec ready, tests pass, deploy waiting on the user.
+- The card's free text (`text` on add/update) is for the user, who has not seen the work: what the problem or feature is as a user sees it, why it matters, where it stands (branch/PR links, what was verified), and what the user must decide or do (a question if a decision). No bare SHAs or jargon without saying what they are; under ~150 words. Rewrite it whenever the state changes.
 - Board unreachable: the tool errors; keep working and say so in your reply.
 
 # Running tests
