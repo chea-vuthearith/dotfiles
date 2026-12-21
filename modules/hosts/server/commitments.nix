@@ -1,10 +1,10 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  # What waits on kuro (./commitments.py): Google Chat (read-only) and Gemini meeting notes become
+  # What waits on the user (./commitments.py): Google Chat (read-only) and Gemini meeting notes become
   # cards on the Vikunja board (repo project, else "Inbox") nightly at midnight, and Chat cards
   # answered later in the conversation move to Done. GitHub review requests go straight to Tasked:
-  # the repo's orchestrator drafts a pending review and hands the card to kuro in Review. A card in
+  # the repo's orchestrator drafts a pending review and hands the card to the user in Review. A card in
   # Tasked goes to the repo's orchestrator agent in Tern (tab orch-<repo>, revived or spawned with
   # omp if dead or missing). `commitments run` polls now.
   #
@@ -34,7 +34,7 @@ in {
     '';
     env = [
       "CREDENTIALS=${osConfig.sops.secrets.commitments-google.path}"
-      # Claude Haiku on kuro's personal Pro login (`claude /login` with this config dir).
+      # Claude Haiku on the user's personal Pro login (`claude /login` with this config dir).
       "CLAUDE=${pkgs.claude-code}/bin/claude"
       "CLAUDE_CONFIG_DIR=/home/${username}/.config/commitments/claude"
       "MODEL=haiku"

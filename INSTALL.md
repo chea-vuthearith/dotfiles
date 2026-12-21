@@ -41,8 +41,8 @@ Install:
 scripts/bootstrap.sh <host> --install /mnt
 ```
 
-`nixos-install` asks for the root password at the end. Give the checkout to kuro (it was cloned as root),
-set kuro's password, then reboot:
+`nixos-install` asks for the root password at the end. Give the checkout to the user (it was cloned as root),
+set the user's password, then reboot:
 
 ```sh
 nixos-enter --root /mnt -c 'chown -R kuro:users /home/kuro && passwd kuro'

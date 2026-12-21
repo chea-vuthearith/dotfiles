@@ -18,7 +18,7 @@ Dendritic layout: **flake-parts + import-tree, one file per feature**.
 ```
 flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-parts module
   feature file ─► flake.modules.nixos.<profile>       (NixOS module)
-               └► flake.modules.homeManager.<profile> (home-manager module for kuro)
+               └► flake.modules.homeManager.<profile> (home-manager module for the user)
   modules/hosts/<h>/default.nix ─► hosts.<h>.profiles = ["base" "desktop"]
   modules/flake/hosts.nix ─► nixosConfigurations.<h> = nixosSystem {
         modules of every profile in hosts.<h>.profiles ++ ["host-<h>"],

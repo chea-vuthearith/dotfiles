@@ -1,4 +1,4 @@
-// Every message kuro types (interjections mid-turn included) arms a gate: until the agent
+// Every message the user types (interjections mid-turn included) arms a gate: until the agent
 // records it with a `todo` call or a board card, tools that change anything are refused.
 // Read-only tools stay open, so a plain question is answered without ceremony; a message
 // asking only for one step done right away ("explain X"), or with no new work, is cleared
@@ -11,7 +11,7 @@
 // @ts-nocheck
 
 const REASON =
-  "Blocked: kuro sent a message you have not recorded. Before any other action, call `todo`: " +
+  "Blocked: the user sent a message you have not recorded. Before any other action, call `todo`: " +
   "`append` (or `init`) one item per instruction, including any single step queued for a later turn, " +
   "`done`/`start`/`rm`/`drop` to reconcile a correction, or put deferred work on a board card. If the message " +
   "asks only for something you do in one step right now (such as \"explain X\"), or holds no new work (an " +

@@ -177,7 +177,7 @@ in {
         github.enabled = true;
         # the "orchestrate" keyword's hidden notice says never stop until done; it fights the spec-cycle skill's wait for "go"
         magicKeywords.orchestrate = false;
-        # kuro is often away: no LLM recap of an idle terminal, no periodic "how complete are you" side
+        # the user is often away: no LLM recap of an idle terminal, no periodic "how complete are you" side
         # requests to subagents; show per-turn token usage; compact idle sessions from 120K (default 200K)
         recap.enabled = false;
         task.completionProbe = false;
@@ -192,7 +192,7 @@ in {
       # ./omp as one store dir, telegram's placeholders filled in: the files importing ../lib/board.ts
       # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
       # a module's imports from its real path and a file in its own store path could not reach lib/.
-      # chatId: kuro's user id (= private chat id), not secret; checkLid: lid closed = away, laptop only.
+      # chatId: the user's Telegram user id (= private chat id), not secret; checkLid: lid closed = away, laptop only.
       omp = pkgs.runCommand "omp-agent-files" {} ''
         cp -r --no-preserve=mode ${./omp} $out
         substituteInPlace $out/extensions/telegram.ts \
@@ -238,7 +238,7 @@ in {
           "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
           "tools/board.ts".source = "${omp}/tools/board.ts";
-          # `telegram` (urgent pings, reading what kuro sends the bot) and `checkin`; bot and chat in ./telegram.nix
+          # `telegram` (urgent pings, reading what the user sends the bot) and `checkin`; bot and chat in ./telegram.nix
           "extensions/telegram.ts".source = "${omp}/extensions/telegram.ts";
         };
       under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;

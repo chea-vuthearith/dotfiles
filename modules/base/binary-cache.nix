@@ -21,7 +21,7 @@ in {
 
     # Peers are not in the static nix.conf. nix-peer-probe asks each one for
     # /nix-cache-info and writes only the live ones to peers.conf, so every nix command
-    # (build, develop, shell, nixos-rebuild; root and kuro) skips a peer that is asleep,
+    # (build, develop, shell, nixos-rebuild; root and the user) skips a peer that is asleep,
     # off or away instead of waiting out connect-timeout on it.
     probe = pkgs.writeShellApplication {
       name = "nix-peer-probe";

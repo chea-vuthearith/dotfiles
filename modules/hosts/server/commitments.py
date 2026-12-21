@@ -1,19 +1,19 @@
-"""What waits on kuro: commitments from Google Chat, Gemini meeting notes and GitHub become cards
-on his Vikunja board, and cards he moves to Tasked go to the repo's orchestrator agent.
+"""What waits on the user: commitments from Google Chat, Gemini meeting notes and GitHub become cards
+on their Vikunja board, and cards they move to Tasked go to the repo's orchestrator agent.
 
 Modes (`commitments MODE`, run by commitments.nix):
   poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
             context (Claude Haiku via the Claude Code CLI lists the open work commitments, each quoting the message that
-            sets it up; social and personal ones such as lunch or coffee are skipped; code checks the quote and decides the direction and due date) and action items naming kuro in new
+            sets it up; social and personal ones such as lunch or coffee are skipped; code checks the quote and decides the direction and due date) and action items naming the user in new
             "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
             Open Chat cards are then rechecked one by one against their own DM or thread: when the
             side that owes it settled it later, the model quotes that whole message and a yes/no call
             agrees it settles the card, the card moves to Done. Model calls run one at a time; a
             conversation or card whose call fails is queued and retried with backoff until 07:00.
-            GitHub: review requests in groundup-ai repos and failing checks on kuro's own open PRs;
+            GitHub: review requests in groundup-ai repos and failing checks on the user's own open PRs;
             each becomes a card that goes straight to Tasked, so the repo's orchestrator drafts the
             review (pending, never submitted) or fixes the checks, then moves the card to Review
-            for kuro.
+            for the user.
   dispatch  every minute: a card in Tasked goes to its repo's live orchestrator (Tern tab
             orch-<repo> or an omp pane in the repo; a dead one is revived with omp --continue, a
             missing one spawned); Inbox cards need a repo-<name> label first. The orchestrator
@@ -29,8 +29,8 @@ Inputs (environment):
   CREDENTIALS      authorized-user JSON (client_id, client_secret, refresh_token).
   STATE_DIRECTORY  systemd StateDirectory: poll.json, dispatch.json.
   BOARD            command prefix of the board CLI (bun .../board.ts), the only Vikunja client.
-  CLAUDE, MODEL    Claude Code binary and model (default claude, haiku); CLAUDE_CONFIG_DIR holds kuro's login.
-  GH               gh binary, logged in as kuro. Repo checkouts come from the board projects'
+  CLAUDE, MODEL    Claude Code binary and model (default claude, haiku); CLAUDE_CONFIG_DIR holds the user's login.
+  GH               gh binary, logged in as the user. Repo checkouts come from the board projects'
                    "repo:"/"path:" lines (cloned with gh if missing).
   DRY_RUN=1        print what would be created, change nothing.
 """
@@ -172,7 +172,7 @@ def paged(token, url, key, params):
 
 
 def identity(token):
-    """(display name, words of kuro's names) for audience and action-item matching."""
+    """(display name, words of the user's names) for audience and action-item matching."""
     person = request("GET", "https://people.googleapis.com/v1/people/me", token, params={"personFields": "names,emailAddresses"})
     name = (person.get("names") or [{}])[0]
     me = name.get("displayName") or person["emailAddresses"][0]["value"]
@@ -216,7 +216,7 @@ def norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
-ROUTE_PROMPT = """A work item for kuro, from {source} ({place}):
+ROUTE_PROMPT = """A work item for the user, from {source} ({place}):
 ---
 {quote}
 ---
@@ -344,8 +344,8 @@ def audience_chat(space, msg, my_id, my_names):
 def fetch_chat(token, since, my_id, my_names):
     """(conversations, cursor). New messages (at most MAX_ITEMS, oldest first) grouped into
     conversations: a whole DM, a room's top-level flow or one room thread, each with up to
-    CONTEXT_MSGS earlier messages. Room conversations count only when kuro wrote in them or a new
-    message there is addressed to him. cursor is the newest message taken when the cap cut the
+    CONTEXT_MSGS earlier messages. Room conversations count only when the user wrote in them or a new
+    message there is addressed to them. cursor is the newest message taken when the cap cut the
     rest, else None."""
     base = "https://chat.googleapis.com/v1"
     stamp = since.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -389,7 +389,7 @@ def fetch_chat(token, since, my_id, my_names):
         is_dm = space.get("spaceType") == "DIRECT_MESSAGE"
         flow = key == space["name"]
         if not is_dm and not any(is_mine(m) or audience_chat(space, m, my_id, my_names) in (ME, ME_AND_OTHERS) for m in msgs):
-            continue  # room chatter kuro neither joined nor was addressed in
+            continue  # room chatter the user neither joined nor was addressed in
         flt = f'createTime < "{msgs[0]["createTime"]}"' + ("" if flow else f' AND thread.name = "{key}"')
         page = request("GET", f"{base}/{space['name']}/messages", token, params={"filter": flt, "orderBy": "createTime desc", "pageSize": 4 * CONTEXT_MSGS})
         earlier = [m for m in page.get("messages", []) if human(m) and (is_dm or not flow or not m.get("threadReply"))][:CONTEXT_MSGS][::-1]
@@ -415,7 +415,7 @@ def fetch_chat(token, since, my_id, my_names):
             }
 
         convos.append({"space": title, "dm": is_dm, "peer": peer, "messages": [entry(m, False) for m in earlier] + [entry(m, True) for m in msgs]})
-    log(f"chat: {len(new)} new messages since {since.isoformat()}, {len(convos)} conversations with kuro")
+    log(f"chat: {len(new)} new messages since {since.isoformat()}, {len(convos)} conversations with the user")
     return convos, cursor
 
 
@@ -509,7 +509,7 @@ class LLMError(RuntimeError):
 
 
 def llm(prompt, fmt):
-    """One Claude Code call (MODEL, default haiku) on kuro's own login (CLAUDE_CONFIG_DIR): prompt on
+    """One Claude Code call (MODEL, default haiku) on the user's own login (CLAUDE_CONFIG_DIR): prompt on
     stdin, reply checked against the JSON schema `fmt`. No tools, MCP servers, settings, CLAUDE.md or
     skills, and an empty working directory, so it sees nothing but the prompt."""
     cmd = [
@@ -581,9 +581,9 @@ def classify(convo, me):
                 log(f"chat: dropped {c['what']!r}: quote {c['quote'][:80]!r} is not a new message in {convo['space']} or too short")
                 continue
             if hit["audience"] == OTHERS or hit["id"] in seen or not c["what"].strip() or not c["work"]:
-                continue  # addressed to someone else, a second item from one message, or social/personal (kuro tracks work only)
+                continue  # addressed to someone else, a second item from one message, or social/personal (the user tracks work only)
             seen.add(hit["id"])
-            # The quoted message's author is the counterpart; for kuro's own message, whoever he wrote to.
+            # The quoted message's author is the counterpart; for the user's own message, whoever they wrote to.
             who = hit["from"] if not hit["sent_by_me"] else ", ".join(hit["mentions"]) or (convo["peer"] if convo["dm"] else convo["space"])
             # Their request / my promise: I owe. Their promise / my request: owed to me.
             direction = "i_owe" if (c["act"] == "request") != hit["sent_by_me"] else "owed_to_me"
@@ -593,7 +593,7 @@ def classify(convo, me):
     return found
 
 
-RESOLVE_PROMPT = """kuro's board has this open item from Google Chat: {title}
+RESOLVE_PROMPT = """The user's board has this open item from Google Chat: {title}
 It was set up by this message:
 ---
 {quote}
@@ -607,7 +607,7 @@ A general acknowledgement ("ok", "noted", "yep I am clear now") or a reply about
 settle it, unless the item only asked for that confirmation.
 "evidence" copies that one whole later message from {side} exactly as written, or "" if none settles it."""
 
-CONFIRM_PROMPT = """Open item on kuro's board: {title}
+CONFIRM_PROMPT = """Open item on the user's board: {title}
 It was set up by this message: "{quote}"
 Later {side} wrote: "{evidence}"
 Does this later message say the item is done, delivered, answered or no longer needed? Answer "done": true or false."""
@@ -616,7 +616,7 @@ Does this later message say the item is done, delivered, answered or no longer n
 def resolve_chat(token, my_id, until):
     """Moves open Chat cards to Done once the side that owes them settled them later in the same DM
     or thread (see settles). A message quoted for several cards is a generic ack ("yep I am clear
-    now") and closes none of them. Cards kuro or an agent moved out of Backlog are settled and never
+    now") and closes none of them. Cards the user or an agent moved out of Backlog are settled and never
     checked again. Each card is one job in retry_queue; returns the cards still failing at `until`."""
     base = "https://chat.googleapis.com/v1"
     state = load("poll.json")
@@ -650,7 +650,7 @@ def resolve_chat(token, my_id, until):
 
         def job(cid=cid, card=card, quote=msg.get("text", ""), later=later):
             if hit := settles(card, quote, later, "/dm/" in card["text"]):
-                closes.append((cid, card, "kuro" if hit["mine"] else "the other person", hit["evidence"], hit["name"]))
+                closes.append((cid, card, "the user" if hit["mine"] else "the other person", hit["evidence"], hit["name"]))
 
         jobs.append((f"chat resolve #{cid}", job))
     failed = retry_queue(jobs, until)
@@ -680,8 +680,8 @@ def settles(card, quote, later, dm):
     owing = [m for m in later if m["mine"] == mine]
     if not owing:
         return None
-    side = "kuro" if mine else "the other person"
-    transcript = "\n".join(f"{'kuro' if m['mine'] else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later)
+    side = "the user" if mine else "the other person"
+    transcript = "\n".join(f"{'the user' if m['mine'] else 'the other person'}: {' '.join(m['text'][:MAX_BODY].split())}" for m in later)
     schema = {"type": "object", "properties": {"evidence": {"type": "string"}}, "required": ["evidence"]}
     reply = llm(RESOLVE_PROMPT.format(title=card["title"], quote=quote[:MAX_BODY], side=side, later=transcript), schema)
     evidence = norm(reply["evidence"])
@@ -719,7 +719,7 @@ def chat_commitment(item, c, today):
 
 
 def fetch_meetings(token, since, my_names, today):
-    """Action items naming kuro in "Notes by Gemini" docs created since `since`. The docs end
+    """Action items naming the user in "Notes by Gemini" docs created since `since`. The docs end
     with a "Suggested next steps" list of "<Name> will ..." lines. Yields (createdTime, items)
     per doc, so a bad doc is skipped alone."""
     q = f"name contains 'Notes by Gemini' and mimeType = 'application/vnd.google-apps.document' and createdTime > '{since.strftime('%Y-%m-%dT%H:%M:%S')}' and trashed = false"
@@ -771,8 +771,8 @@ def fetch_meetings(token, since, my_names, today):
 
 def fetch_github(since, today):
     """Review requests on groundup-ai PRs (one card per PR), and failing checks (one card per failing
-    head commit) or a failed QA manual test (one card per time QA labels it QA_FAIL) on kuro's own
-    open PRs; all go straight to Tasked. Polled: kuro has no admin on these repos, so no webhooks.
+    head commit) or a failed QA manual test (one card per time QA labels it QA_FAIL) on the user's own
+    open PRs; all go straight to Tasked. Polled: the user has no admin on these repos, so no webhooks.
     Assignments and mentions are left to GitHub."""
     token = subprocess.run([os.environ.get("GH", "gh"), "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -919,8 +919,8 @@ def poll():
 
 
 ORCH_BRIEF = """You are the orchestrator for the {repo} repo ({path}). Read skill://orchestrator and follow it: \
-state in ~/.local/state/omp-orchestrator/{repo}/. Tasks arrive from kuro's board as tern-msg TASK messages; \
-for each, plan and brief owners per the skill and ask kuro (spec-cycle) before code changes."""
+state in ~/.local/state/omp-orchestrator/{repo}/. Tasks arrive from the user's board as tern-msg TASK messages; \
+for each, plan and brief owners per the skill and ask the user (spec-cycle) before code changes."""
 ACK_TIMEOUT = dt.timedelta(minutes=15)
 INBOX_WAIT = 120  # seconds for omp's inbox socket after a start
 
@@ -1029,27 +1029,27 @@ def send(repo, card, attempt):
         if fresh:
             tern_msg(block, "INFO", ORCH_BRIEF.format(repo=repo, path=path))
         task = (
-            f"card #{card['id']} in board project {card['project']} ({card['url']}), moved to Tasked by kuro: "
+            f"card #{card['id']} in board project {card['project']} ({card['url']}), moved to Tasked by the user: "
             f"{card['title']}\nMove the card to Doing when you start (that is the ack). Run `board get` on it first: "
-            "the blocker it had and kuro's newest comments may hold his decision.\n"
+            "the blocker it had and the user's newest comments may hold their decision.\n"
             f"{card['text'][:1500]}"
         )
         if "review-request" in card["labels"]:
             task = (
-                f"card #{card['id']} in board project {card['project']} ({card['url']}): kuro was asked to review "
+                f"card #{card['id']} in board project {card['project']} ({card['url']}): the user was asked to review "
                 f"{card['title']}.\nMove the card to Doing now (that is the ack). Draft the review per skill://pr-review: "
                 "findings go to ONE pending draft review (pr_review_draft), never submitted. When the draft is up, "
-                "note its summary on the card and move the card to Review with pr=<the PR url>: kuro reviews your "
-                f"review and submits it himself.\n{card['text'][:1500]}"
+                "note its summary on the card and move the card to Review with pr=<the PR url>: the user reviews your "
+                f"review and submits it themselves.\n{card['text'][:1500]}"
             )
         if "ci-fix" in card["labels"]:
             task = (
                 f"card #{card['id']} in board project {card['project']} ({card['url']}): checks or QA's manual test "
-                f"fail on kuro's PR {card['title']}.\nMove the card to Doing now (that is the ack). Have an owner find "
+                f"fail on the user's PR {card['title']}.\nMove the card to Doing now (that is the ack). Have an owner find "
                 "the cause (skill://systematic-debugging; for QA, from QA's test report quoted below), fix it on the "
                 "PR's branch, push, and wait for the checks to go green. Then note the cause and fix on the card "
                 "(and, for QA, comment on the PR asking QA to retest) and move it to Review with pr=<the PR url>: "
-                f"kuro reviews the fix.\n{card['text'][:1500]}"
+                f"the user reviews the fix.\n{card['text'][:1500]}"
             )
         tern_msg(block, "TASK", task)
         steps.append(f"TASK sent to block {block}")
@@ -1065,7 +1065,7 @@ def block_card(card, reason):
 
 
 def dispatch():
-    """Cards kuro moves to Tasked go to their repo's orchestrator (Inbox cards need a repo-<name>
+    """Cards the user moves to Tasked go to their repo's orchestrator (Inbox cards need a repo-<name>
     label). The orchestrator acks by moving the card to Doing; without an ack in ACK_TIMEOUT the
     send is retried once, then the card goes to Blocked + needs-you. Every attempt is a card note.
     No lock is held: the unit is a oneshot (never overlaps itself) and dispatch.json (cards awaiting
