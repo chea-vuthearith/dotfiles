@@ -10,6 +10,8 @@ A PR belongs to a GitHub stack (chain of PRs, each based on the one below). Sign
 - `gh pr merge N` fails: "This pull request is part of a stack and must be merged using the asynchronous merge REST API".
 - REST `PUT /repos/O/R/pulls/N/merge` returns 403 "Merging stacked PRs via this endpoint is not supported".
 
+Before creating a stack: work that supersedes an open feature PR belongs on that PR's branch, not stacked on it; stack only independently mergeable, genuinely separate PRs.
+
 ## The tool
 `stack {action, repo?, prs?, confirm?}`; `prs` are PR numbers, bottom to top. `repo` is a path in the repo
 (a worktree, never a checkout the user forbids touching); rebase and sync act on the stack of its checked-out branch.
