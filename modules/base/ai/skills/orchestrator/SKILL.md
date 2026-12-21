@@ -66,6 +66,7 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 # Worktrees: only via `wt add/rm` (never `git worktree add` or `omp worktree`); `wt rm` extras before finishing
 # Base / branch: {base} / {branch}; draft PR with base {base}, never merge
 # Protocol: skill://orchestrator/owner-protocol.md
+# Repo rules: read {worktree}/AGENTS.md first (task subagents don't receive it), plus the docs it links for the files you touch
 # Required reading: skill://pr-description, skill://writing, skill://no-workarounds
 # Host: check `hostname`; unless it is `desktop`, run locally only quick, light work; builds, test suites, browsers, containers and model runs go to `desktop` (`GroundupDev` for Groundup work). Never run tests with privilege on a host.
 # Backward compatibility only for what production runs; none between PRs of this stack (no fallback or shim for a lower PR's unmerged state).
