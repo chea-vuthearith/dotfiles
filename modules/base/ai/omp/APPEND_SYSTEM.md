@@ -6,6 +6,8 @@ To move this interactive session into a new worktree, ALWAYS use the `tern_workt
 - Call it as the LAST action of the turn, then end the turn: the session move (`/move`) runs only once you are idle. After the move you receive a "continue" prompt in the worktree; resume the remaining work there.
 - It works only inside Tern (`TERN_PANE` set). Outside Tern, say so and stop; do not fall back to manual steps unless the user asks.
 
+Don't stack branches unnecessarily. When new work supersedes an open feature PR (same feature, redesigned or extended), put it on that PR's branch and overwrite the old code there; don't open a new branch stacked on top. Stack only when the lower PR is independently mergeable and the upper one is genuinely separate work.
+
 # Moving to another machine
 
 When asked to move yourself (session or pane) to another machine, or when a `[tern-ship]` or `[herdr-ship]` message asks you to, use `tern-ship` inside Tern (`TERN_PANE` set) or `herdr-ship` inside herdr. In neither, say so and stop.

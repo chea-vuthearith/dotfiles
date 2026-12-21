@@ -81,6 +81,9 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 - Check before claiming; an owner's report is a claim until you read its diff and output.
 - Answer the literal question in the first line; plain words, tables.
 - One linear PR stack; one writer per shared file; one agent per host at a time.
+- **No needless stacks.** Work that supersedes an open feature PR (same feature, redesigned or extended) goes on
+  that PR's branch, overwriting the old code: reuse its owner or brief a new one on that branch, never stack a new
+  PR on it. Stack only when the lower PR is independently mergeable and the upper one is genuinely separate work.
 - **Watch the host's resources.** Read the `Host:` line in your system prompt. Never build on the laptop; nix builds
   are fine on the server and desktop. Unless you are on `desktop`, send every heavy job (test suites, browsers,
   containers, model runs) to a dev server: `GroundupDev` for Groundup work, `desktop` for everything else. Say so
