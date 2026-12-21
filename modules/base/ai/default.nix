@@ -86,7 +86,7 @@ in {
         modelRoles = {
           vision = "google-antigravity/gemini-3.7-flash";
           # interactive: judgment and language, minimal wait/scratchpad
-          default = "anthropic/claude-opus-5-5:low";
+          default = "anthropic/claude-opus-5-5:medium";
           # fast/cheap utility + prewalk handoff target
           smol = "anthropic/claude-haiku-5-5:high";
           # escape hatch when low-opus isn't enough
