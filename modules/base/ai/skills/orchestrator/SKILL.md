@@ -95,7 +95,11 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   Doing when you start.
   One card per PR/owner (`spawn_owner` creates it) and one for your own program (`board add` at setup). Owners
   move their own cards; you move yours and record every user decision, pause or agent change as a `note` in the
-  same turn. Every user instruction is triaged at once as "Ending a turn" in the system prompt says: `todo` for
+  same turn. Card text (`board add`/`update`) is plain prose for the user, who has not seen the work: the problem
+  or feature as a user sees it, why it matters, where it stands (branch/PR links, what was verified) and what the
+  user must decide or do (a question if a decision); no bare SHAs or unexplained jargon; under ~150 words;
+  rewritten when the state changes. Every user instruction is triaged at once as "Ending a turn" in the system
+  prompt says: `todo` for
   every instruction except one you finish in one step right away (queued work gets an item even when it is one
   step), a card for anything later. Paused work: Blocked with the decision to resume on in `blocker`, never an
   open todo.

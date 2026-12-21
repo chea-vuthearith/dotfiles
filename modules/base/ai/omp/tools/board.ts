@@ -16,8 +16,11 @@ const factory: CustomToolFactory = (pi) => {
       "The kanban board that tracks agent work (one project per repo; the user reads it instead of asking for status). " +
       "Update your card the moment its state changes: start (or a card you are tasked with, in Tasked) → move Doing; blocked → move Blocked with `blocker` " +
       `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); PR opened → ` +
-      "move Review with `pr`; finished → move Done. Add a short `note` at each meaningful step (spec ready, tests pass, " +
-      "deploy waiting on the user). Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
+      "move Review with `pr`; finished → move Done. Update it at start, when blocked and at the end only; no per-step notes. " +
+      "The card's free text (add/update `text`) is for the user, who has not seen the work: what the problem or feature is " +
+      "as a user sees it, why it matters, where it stands (branch/PR links, what was verified) and what the user must " +
+      "decide or do (a question if a decision); no bare SHAs or jargon without saying what they are; under ~150 words. " +
+      "Rewrite it whenever the state changes. Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
       "add {project?, title, fields?, text?, labels?}, move {task, state, blocker?, needs_user?, pr?}, update {task, fields?, " +
       `title?, text?}, note {task, text}, stale {project?, hours} (Doing, and Blocked without ${NEEDS_USER}, with no ` +
       "check-in for `hours`). `project` defaults to the current repo's name. Card fields: " +
@@ -29,7 +32,12 @@ const factory: CustomToolFactory = (pi) => {
       task: z.number().int().optional().describe("Card id (the #number)"),
       state: z.enum(STATES).optional(),
       title: z.string().optional(),
-      text: z.string().optional().describe("note: the note; add/update: the card's free text"),
+      text: z
+        .string()
+        .optional()
+        .describe(
+          "note: the note; add/update: the card's free text, plain prose for the user (problem as they see it, why it matters, where it stands, what they must do; under ~150 words)",
+        ),
       fields: z
         .record(z.enum(FIELDS), z.string())
         .optional()
