@@ -140,6 +140,8 @@ reads it in Vikunja's web UI; agents only go through this tool, so the backend c
 
 Card fields (`owner`, `session`, `branch`, `worktree`, `pr`, `blocker`, `checkin`) are `key: value` lines at the
 top of the Vikunja description, above a rule; the free text sits below it. Every write stamps `checkin`.
+Free text and notes take light Markdown (blank-line paragraphs, `- ` bullets, `### ` headings, `**bold**`,
+`` `code` ``, bare URLs), stored as the rich text Vikunja's editor shows; `get` turns it back into Markdown.
 Filter for work waiting on the user with the `needs-you` label.
 
 Config: `~/.config/board/config.json` `{"url": "http://server:3456", "tokenFile": "/run/secrets/vikunja-token"}`

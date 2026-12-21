@@ -117,23 +117,64 @@ function parseDescription(html: string): { fields: Fields; text: string } {
 
 function renderDescription(fields: Fields, text: string): string {
   const head = FIELDS.filter((k) => fields[k]).map((k) => `<p>${k}: ${linkify(escapeHtml(fields[k]!))}</p>`).join("");
-  const body = text
-    .split("\n")
-    .filter((l) => l.trim())
-    .map((l) => `<p>${linkify(escapeHtml(l))}</p>`)
-    .join("");
-  return `${head}<hr>${body}`;
+  return `${head}<hr>${markdown(text)}`;
+}
+
+/** Light Markdown to the HTML Vikunja's editor shows: blank-line paragraphs (lines inside one join with <br>),
+ * `- ` bullets, `### ` headings, **bold**, `code`, bare URLs as links; everything else is escaped. */
+function markdown(text: string): string {
+  const out: string[] = [];
+  let para: string[] = [];
+  let list: string[] = [];
+  const flush = () => {
+    if (para.length) out.push(`<p>${para.join("<br>")}</p>`);
+    if (list.length) out.push(`<ul>${list.map((l) => `<li><p>${l}</p></li>`).join("")}</ul>`);
+    para = [];
+    list = [];
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const h = /^#{1,6} (.*)$/.exec(line);
+    const li = /^[-*] (.*)$/.exec(line);
+    if (!line) flush();
+    else if (h) {
+      flush();
+      out.push(`<h3>${inline(h[1])}</h3>`);
+    } else if (li) {
+      if (para.length) flush();
+      list.push(inline(li[1]));
+    } else {
+      if (list.length) flush();
+      para.push(inline(line));
+    }
+  }
+  flush();
+  return out.join("");
+}
+
+function inline(s: string): string {
+  return linkify(escapeHtml(s))
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 }
 
 /** URLs in already-escaped text become clickable in the web UI; htmlToText drops the tags again. */
 function linkify(escaped: string): string {
-  return escaped.replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replaceAll('"', "&quot;")}">${u}</a>`);
+  return escaped.replace(/https?:\/\/[^\s<`*]+/g, (u) => `<a href="${u.replaceAll('"', "&quot;")}">${u}</a>`);
 }
 
+/** Back to the Markdown `markdown` takes, so `board get` reads like what was written. */
 function htmlToText(html: string): string {
   return html
-    .replace(/<br\s*\/?>|<\/p>/g, "\n")
+    .replace(/<h\d[^>]*>/g, "### ")
+    .replace(/<li[^>]*>/g, "- ")
+    .replace(/<\/?strong>|<\/?b>/g, "**")
+    .replace(/<\/?code>/g, "`")
+    .replace(/<br\s*\/?>|<\/li>/g, "\n")
+    .replace(/<\/p>|<\/h\d>|<\/ul>|<\/ol>/g, "\n\n")
     .replace(/<[^>]+>/g, "")
+    .replace(/\n\s*\n(?=- )/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
@@ -396,7 +437,7 @@ export class Board {
   }
 
   async note(id: number, text: string): Promise<void> {
-    await this.#api("PUT", `/tasks/${id}/comments`, { comment: escapeHtml(text) });
+    await this.#api("PUT", `/tasks/${id}/comments`, { comment: markdown(text) });
     await this.update(id, {});
   }
 
