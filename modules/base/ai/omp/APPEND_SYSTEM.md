@@ -25,7 +25,7 @@ The user follows work on the kanban board (`board` tool, one project per repo), 
 - A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
 - Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
 - Blocked only once confirmed there is no way around: check the code, tools and access you already have; read the code rather than trust a subagent's "can't". A way around that needs extra privilege (sudo, privileged container, root on another host, a box's config): ask the user first, stating the way around and what it needs; never take it silently or report "blocked". The "Running tests" rule covers tests only.
-- The card's free text (`text` on add/update) is for the user, who has not seen the work: what the problem or feature is as a user sees it, why it matters, where it stands (branch/PR links, what was verified), and what the user must decide or do (a question if a decision). No bare SHAs or jargon without saying what they are; under ~150 words. Rewrite it whenever the state changes.
+- The card's free text (`text` on add/update) is for the user, who has not seen the work: what the problem or feature is as a user sees it, why it matters, where it stands (branch/PR links, what was verified), and what the user must decide or do (a question if a decision). No bare SHAs or jargon without saying what they are; under ~150 words. Rewrite it whenever the state changes. It takes light Markdown, shown as rich text; write it as `**What**`, `**Why it matters**`, `**Where it stands**`, `**Next**`.
 - Board unreachable: the tool errors; keep working and say so in your reply.
 
 # Running tests

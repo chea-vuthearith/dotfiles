@@ -20,7 +20,9 @@ const factory: CustomToolFactory = (pi) => {
       "The card's free text (add/update `text`) is for the user, who has not seen the work: what the problem or feature is " +
       "as a user sees it, why it matters, where it stands (branch/PR links, what was verified) and what the user must " +
       "decide or do (a question if a decision); no bare SHAs or jargon without saying what they are; under ~150 words. " +
-      "Rewrite it whenever the state changes. Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
+      "Rewrite it whenever the state changes. Text and notes take light Markdown (blank-line paragraphs, `- ` bullets, " +
+      "`### ` headings, **bold**, `code`, bare URLs); write the card text as **What**, **Why it matters**, **Where it stands**, **Next**. " +
+      "Actions: list {project?, state?} (open cards; state Done for the history), get {task}, " +
       "add {project?, title, fields?, text?, labels?}, move {task, state, blocker?, needs_user?, pr?}, update {task, fields?, " +
       `title?, text?}, note {task, text}, stale {project?, hours} (Doing, and Blocked without ${NEEDS_USER}, with no ` +
       "check-in for `hours`). `project` defaults to the current repo's name. Card fields: " +
@@ -36,7 +38,7 @@ const factory: CustomToolFactory = (pi) => {
         .string()
         .optional()
         .describe(
-          "note: the note; add/update: the card's free text, plain prose for the user (problem as they see it, why it matters, where it stands, what they must do; under ~150 words)",
+          "note: the note; add/update: the card's free text, for the user: **What**, **Why it matters**, **Where it stands**, **Next**; under ~150 words. Light Markdown (paragraphs, - bullets, ### headings, **bold**, `code`, URLs) renders as Vikunja rich text",
         ),
       fields: z
         .record(z.enum(FIELDS), z.string())
