@@ -1030,7 +1030,9 @@ def send(repo, card, attempt):
             tern_msg(block, "INFO", ORCH_BRIEF.format(repo=repo, path=path))
         task = (
             f"card #{card['id']} in board project {card['project']} ({card['url']}), moved to Tasked by kuro: "
-            f"{card['title']}\nMove the card to Doing when you start (that is the ack).\n{card['text'][:1500]}"
+            f"{card['title']}\nMove the card to Doing when you start (that is the ack). Run `board get` on it first: "
+            "the blocker it had and kuro's newest comments may hold his decision.\n"
+            f"{card['text'][:1500]}"
         )
         if "review-request" in card["labels"]:
             task = (
