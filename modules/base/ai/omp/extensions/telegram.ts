@@ -1,18 +1,18 @@
-// omp extension: `telegram` tool. Agents ping kuro on Telegram (@cheaserverbot) only while he is away
-// from this machine, or with `force` whenever he explicitly told the agent to ping him; a ping can carry a file (sendDocument).
+// omp extension: `telegram` tool. Agents ping the user on Telegram (@cheaserverbot) only while they are away
+// from this machine, or with `force` whenever they explicitly told the agent to ping them; a ping can carry a file (sendDocument).
 // Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
-// or the away flag, which kuro sets with /away and clears with /back in any omp session. The flag is per machine
+// or the away flag, which the user sets with /away and clears with /back in any omp session. The flag is per machine
 // (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
 // While it is set, each top-level session that went idle is on a checklist: every SELF_CHECK_MINUTES it gets a
 // [self-check] turn until it calls the `checkin` tool with state "done". Working sessions get no message.
 // Every check-in is appended to CHECKINS_FILE (per machine) as an audit trail.
 //
-// Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings kuro (away or not) and sets the
+// Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings the user (away or not) and sets the
 // away flag. The form stays open: omp's `ask.timeout` (auto-submit) stays off.
 //
-// `telegram read` fetches what kuro sent the bot (text, photos, documents) via getUpdates, downloads the
+// `telegram read` fetches what the user sent the bot (text, photos, documents) via getUpdates, downloads the
 // files into INBOX_DIR/<date>/ on this machine and then acknowledges the updates. The bot is shared by
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
@@ -214,7 +214,7 @@ function lastAssignment(session: string): string | undefined {
 export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
-  // kuro's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it.
+  // The user's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it.
   // While it is set, a session that finishes a turn and goes idle joins the checklist. Every SELF_CHECK_MINUTES an
   // idle session on the checklist gets a [self-check] turn, so work in flight with no live owner (a parked
   // subagent's "watcher", a detached run) is noticed. A turn that ends after a `checkin` with state "done" takes it

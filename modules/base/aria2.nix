@@ -5,7 +5,7 @@ in {
     home.packages = [pkgs.aria2];
   };
   flake.modules.nixos.desktop = {config, ...}: {
-    # 0440 group aria2: the daemon reads it via LoadCredential, kuro (in aria2) for RPC clients.
+    # 0440 group aria2: the daemon reads it via LoadCredential, the user (in aria2) for RPC clients.
     sops.secrets.aria2-rpc = {
       group = "aria2";
       mode = "0440";

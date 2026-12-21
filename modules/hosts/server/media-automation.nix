@@ -170,7 +170,7 @@ in {
     };
 
     # Same btrfs volume as the library so imports are hardlinks. setgid dirs + umask 002
-    # keep everything group media and writable by both services and kuro; jellyfin reads
+    # keep everything group media and writable by both services and the user; jellyfin reads
     # via the world r-x bits.
     systemd.tmpfiles.rules = ["d ${downloads} 2775 qbittorrent media -"];
 

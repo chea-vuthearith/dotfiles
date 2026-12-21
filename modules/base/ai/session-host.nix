@@ -10,7 +10,7 @@
       inherit hostName;
       role =
         {
-          laptop = "kuro's laptop: no builds here, build on desktop or server";
+          laptop = "the user's laptop: no builds here, build on desktop or server";
           desktop = "workstation, builds and heavy jobs OK";
           server = "headless server, no GUI, low on RAM: nix builds OK, heavy jobs (test suites, browsers, containers, model runs) go to desktop";
         }
