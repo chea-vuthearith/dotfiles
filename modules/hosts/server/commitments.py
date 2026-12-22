@@ -5,12 +5,13 @@ Modes (`commitments MODE`, run by commitments.nix):
   poll      nightly: new Chat messages, grouped by DM / room thread with some earlier messages as
             context (Claude Haiku via the Claude Code CLI lists the open work commitments, each quoting the message that
             sets it up; social and personal ones such as lunch or coffee are skipped; code checks the quote and decides the direction and due date) and action items naming the user in new
-            "Notes by Gemini" docs become Backlog cards in the matching repo project, else "Inbox".
+            "Notes by Gemini" docs become Backlog cards in the matching repo project, else the Inbox (Vikunja project 1).
             Open Chat cards are then rechecked one by one against their own DM or thread: when the
             side that owes it settled it later, the model quotes that whole message and a yes/no call
             agrees it settles the card, the card moves to Done. Model calls run one at a time; a
             conversation or card whose call fails is queued and retried with backoff until 07:00.
-            GitHub: review requests in groundup-ai repos and failing checks on the user's own open PRs;
+            GitHub: review requests in groundup-ai repos (skipped once the user has a draft or submitted
+            review on the PR) and failing checks on the user's own open PRs;
             each becomes a card that goes straight to Tasked, so the repo's orchestrator drafts the
             review (pending, never submitted) or fixes the checks, then moves the card to Review
             for the user.
@@ -783,12 +784,18 @@ def fetch_github(since, today):
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read() or b"null")
 
+    me = get("https://api.github.com/user")["login"]
     items = []
     for page in range(1, 20):
         batch = get("https://api.github.com/notifications", {"all": "false", "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "per_page": 50, "page": page})
         for n in batch:
             repo, subject = n["repository"], n["subject"]
             if repo["owner"]["login"] != GH_ORG or n["reason"] != "review_requested" or not subject.get("url"):
+                continue
+            # A review of mine already exists, a draft (PENDING, visible only to me) or submitted: no card.
+            reviews = get(subject["url"] + "/reviews", {"per_page": 100})
+            if any((r.get("user") or {}).get("login") == me for r in reviews):
+                log("already reviewed:", subject["url"])
                 continue
             link = subject["url"].replace("api.github.com/repos", "github.com").replace("/pulls/", "/pull/")
             items.append(
