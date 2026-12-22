@@ -51,12 +51,13 @@
         key = "${config.home.homeDirectory}/.ssh/id_ed25519.pub";
         signByDefault = true;
       };
+      # Global ignores (~/.config/git/ignore, git's default excludes file).
+      ignores = [".envrc" ".direnv"];
       settings = {
         user = {
           name = "chea-vuthearith";
           email = "cheavuthearith0@gmail.com";
         };
-        core.excludesfile = toString ./gitignore;
         credential = {
           "https://github.com".helper = "!${pkgs.gh}/bin/gh auth git-credential";
           "https://gist.github.com".helper = "!${pkgs.gh}/bin/gh auth git-credential";
