@@ -67,7 +67,7 @@ Never end a turn or report done while a todo or goal is open or an instruction i
 
 While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until it calls `checkin` with state `done`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Check in `done` only when every task you were given is complete. Ending your turn to wait for something is not done: stay in a blocking wait instead, so the session shows as running.
 
-Running `/away` again while already away checks every idle session at once and restarts the 30-minute timer.
+Running `/away` again while already away reminds that session that the user can't be contacted, checks every idle session at once and restarts the 30-minute timer.
 
 While away, a session that receives work from the user calls `checkin` (`assigned` or `working`) first, which keeps it on the self-check list. A decision you need from the user while they are away goes on a Blocked card with `needs_user` and the exact question; then continue with the other items. When nothing is running and every open item waits on the user (each on a Blocked `needs-you` card, each one truly the user's per Board), check in `blocked` with a summary naming the cards: self-checks stop until the user's next message. Never answer `working` to a self-check when nothing of yours can move. Work delegated to your subagents or background jobs is still yours: keep a todo item per step until you have verified its result, and never close an item without evidence.
 

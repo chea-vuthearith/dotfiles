@@ -35,6 +35,10 @@ const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const CHECKINS_FILE = path.join(path.dirname(AWAY_FILE), "checkins.jsonl");
 const CHECKS_FILE = path.join(path.dirname(AWAY_FILE), "checks.jsonl"); // every self- and stuck-check, with its outcome
+const AWAY_PROMPT =
+  "The user is away now and can't be contacted. Don't use `ask` and don't end a turn on a question: decide yourself " +
+  "and keep working. Send a `telegram` ping only when you are truly blocked without them. When a message gives you " +
+  "work, call `checkin` (`assigned`) before anything else.";
 const SELF_CHECK_MINUTES = 30;
 const SELF_CHECK_PROMPT =
   "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
@@ -307,14 +311,13 @@ export default function (pi: ExtensionAPI) {
     logCheck();
     onChecklist = !checkedInDone;
   });
-  // The model can't see the away flag: while it is set, tell a main session that work given now starts with a
-  // check-in, which keeps it on the self-check list (see `checkin`).
+  // The model can't see the away flag: while it is set, every turn of a main session is told what away means.
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.agent.kind !== "main" || !existsSync(AWAY_FILE)) return;
     return {
       systemPrompt: [
         ...event.systemPrompt,
-        "The user is away now. If this message gives you work, call `checkin` (`assigned`) before anything else.",
+        AWAY_PROMPT,
       ],
     };
   });
@@ -453,14 +456,22 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed; idle omp sessions self-check every 30 min until they check in done. Again while away: check every idle session now",
+    description: "You are leaving: Telegram pings allowed; idle omp sessions self-check every 30 min until they check in done. Again while away: remind this session you can't be contacted and check every idle session now",
     handler: async (args, ctx) => {
       const again = existsSync(AWAY_FILE);
       setAway(args.trim() || "left unattended");
-      if (again) writeFileSync(RECHECK_FILE, `${new Date().toISOString()}\n`);
+      if (again) {
+        // Before the recheck, so this session's own self-check already has it. Idle: added to the context without
+        // starting a turn. Mid-run: an aside, which doesn't skip the remaining tool calls as a steer would.
+        pi.sendMessage(
+          { customType: "away-reminder", content: AWAY_PROMPT, display: true, attribution: "agent" },
+          ctx.isIdle() ? {} : { deliverAs: "aside" },
+        );
+        writeFileSync(RECHECK_FILE, `${new Date().toISOString()}\n`);
+      }
       ctx.ui.notify(
         again
-          ? "Away again: every idle session self-checks now; the 30-min timer restarts."
+          ? "Away again: this session is reminded, every idle session self-checks now; the 30-min timer restarts."
           : `Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
         "info",
       );
