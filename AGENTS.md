@@ -36,7 +36,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 - `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
-- `scripts/maintain.sh` – manual helper; `wallpapers/` – stylix image.
+- `wallpapers/` – stylix image.
 
 ## Development Commands
 ```sh
