@@ -19,7 +19,8 @@ submits it. A pending review is visible only to its author until submitted.
 1. Read the PR: `gh pr view <n> --json title,body,baseRefName,files` and `gh pr diff <n>`.
    Read the changed files at the head commit for context, not only the hunks.
 2. Review. Each finding needs a file, a line in the diff, the problem, why it matters, and a fix.
-   Flag added or touched code comments that break the "Code comments" rule in `RULES.md`.
+   Flag code comments and compatibility code that break the rules in `RULES.md`; check the repo's
+   production record before accepting compatibility code.
    Skip style nits a formatter would catch. Verify a claim before writing it; mark guesses as such.
 3. Post all findings with the `pr_review_draft` tool in one call: `pr`, `summary` (verdict, main
    risks, and findings with no diff line), and `findings` (`path`, `line`, optional `side`

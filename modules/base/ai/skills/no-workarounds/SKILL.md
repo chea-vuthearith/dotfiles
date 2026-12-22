@@ -29,7 +29,8 @@ Stop and rethink when a change does any of these:
 - Walks a paged or cursor API one request at a time to fill a dropdown or chart.
 - Ignores or overwrites a parameter it was given (page, filter, company).
 - Adds a second paging style, hook, component or endpoint beside one that does the same job.
-- Wraps an old API "for compatibility" with one caller left. Migrate the caller and delete the wrapper.
+- Adds compatibility code that the "Backwards compatibility" rule in `RULES.md` does not allow, or wraps an old API
+  with one caller left. Migrate the caller and delete the wrapper.
 - Catches an error and carries on, or shows a generic message for every error.
 - Waits a fixed time (`sleep`, `setTimeout`, `waitForTimeout`) instead of waiting for the event.
 - Grows an allowlist, a lint ignore or a type cast to get a check to pass.

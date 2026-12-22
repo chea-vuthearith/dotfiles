@@ -71,7 +71,6 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 # Repo rules: read {worktree}/AGENTS.md first (task subagents don't receive it), plus the docs it links for the files you touch
 # Required reading: skill://pr-description, skill://writing, skill://no-workarounds
 # Host: check `hostname`; unless it is `desktop`, run locally only quick, light work; builds, test suites, browsers, containers and model runs go to `desktop` (`GroundupDev` for Groundup work). Never run tests with privilege on a host.
-# Backward compatibility only for what production runs; none between PRs of this stack (no fallback or shim for a lower PR's unmerged state).
 # Fix the cause in the layer that owns it. No workarounds, shims or second ways of doing the same thing. If the existing code is a workaround, say so in your report instead of copying it.
 # Decisions already made: {decisions}
 # Start from: {start_from}
@@ -90,9 +89,6 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   are fine on the server and desktop. Unless you are on `desktop`, send every heavy job (test suites, browsers,
   containers, model runs) to a dev server: `GroundupDev` for Groundup work, `desktop` for everything else. Say so
   in every brief.
-- **Backward compatibility only for what is deployed in production** (the versions, formats and data the live
-  boxes run), not for `main` or tags nothing runs. Never between PRs of one stack: a PR needs no fallback, shim or
-  version check for a lower PR's unmerged state. Say so in every brief and check it in every review.
 - Never merge, tag, release or touch production hosts without the user's explicit go for that action.
 - After a restart: `omp --restore <session>`, then `board list` and `plan.md`.
 - **Track on the board, never in memory or files.** The `board` tool (Vikunja, one project per repo; buckets
