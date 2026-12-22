@@ -28,7 +28,7 @@ The user reads the board instead of asking for status, so update your card (`boa
 - Verify every AC with its check and record the evidence (command plus result) under it in spec.md. Mark an AC that only the user can check "needs user".
 - Push your branch and open a draft PR (`gh pr create --draft` with a placeholder body, base = your base branch), then publish the real body with the `pr_publish` tool. The body follows the `pr-description` skill: what, why, proof, notes; no AC ids, spec paths or check results. AC evidence stays in spec.md (a PR comment only if the user approves). Never merge.
 - Baseline checks every PR runs, in your worktree, on top of the AC checks: the repo's own checks (its AGENTS.md); in dotfiles:
-  - `nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath` for laptop, desktop and server. Zero warnings.
+  - `nix-eval-hosts` (the `abort-on-warn` eval for laptop, desktop and server, serialised across agents). Zero warnings.
   - `nix build --no-link .#nixosConfigurations.desktop.config.system.build.toplevel`.
   - Spot-check what you changed in the built home-files (`nix build --no-link --print-out-paths .#nixosConfigurations.desktop.config.home-manager.users.kuro.home-files`).
   - Exercise scripts and tools at runtime where you can.
