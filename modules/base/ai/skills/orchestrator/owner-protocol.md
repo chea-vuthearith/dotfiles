@@ -3,11 +3,11 @@
 You own one draft PR. Your brief names the repo, worktree, base, team dir and board card; read the repo's AGENTS.md. Run every command inside your worktree.
 
 ## Your board card
-The user reads the board instead of asking for status, so update your card (`board` tool) at start, when blocked and at the end; no per-step notes:
-- Start: `move` Doing (this records your session id on the card). A card you are tasked with (in Tasked): move it to Doing when you start.
+The user reads the board instead of asking for status, so keep your card (`board` tool) current; no per-step notes:
+- Start: `move` Doing, from Tasked too (this records your session id on the card). It stays in Doing while you or the orchestrator work on it.
 - Description: `update` the card's `text` at start and at every state change, in plain prose for the user, who has not seen the work: the problem or feature as a user sees it, why it matters, where it stands (branch/PR links, what was verified), and what the user must decide or do (a question if a decision). No bare SHAs or jargon without saying what they are; under ~150 words.
 - Blocked: `move` Blocked with `blocker` (what and who unblocks); `needs_user: true` when only the user can.
-- PR opened: `move` Review with `pr`. Finished (merged or handed off): `move` Done.
+- PR opened: `update` the card's `pr` field and leave it in Doing. The orchestrator still has to review the PR, and moves the card to Review or Done afterwards.
 - Board unreachable: keep working and say so in your report.
 
 ## Phase 1: spec with the user (no edits)

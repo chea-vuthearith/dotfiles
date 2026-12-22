@@ -93,11 +93,13 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 - After a restart: `omp --restore <session>`, then `board list` and `plan.md`.
 - **Track on the board, never in memory or files.** The `board` tool (Vikunja, one project per repo; buckets
   Backlog, Tasked, Doing, Blocked, Review, Done) is the only tracker; the user reads it instead of asking for status.
-  The user moves a card to Tasked to hand it to the repo's orchestrator; a card you are tasked with: move it to
-  Doing when you start.
+  Doing matches your `todo` list, as the Board rules in the system prompt say: every open item has its card in
+  Doing, and a card you are not planning to work on now leaves it. The user moves a card to Tasked to hand it to
+  the repo's orchestrator; move it to Doing when you start.
   One card per PR/owner (`spawn_owner` creates it) and one for your own program (`board add` at setup). Owners
-  move their own cards; you move yours and record every user decision, pause or agent change as a `note` in the
-  same turn. Card text (`board add`/`update`) is plain prose for the user, who has not seen the work: the problem
+  move their own cards to Doing and Blocked; you move them to Review or Done when your todo items for them close.
+  Record every user decision, pause or agent change as a `note` on your own card in the same turn.
+  Card text (`board add`/`update`) is plain prose for the user, who has not seen the work: the problem
   or feature as a user sees it, why it matters, where it stands (branch/PR links, what was verified) and what the
   user must decide or do (a question if a decision); no bare SHAs or unexplained jargon; under ~150 words;
   rewritten when the state changes. Every user instruction is triaged at once as "Ending a turn" in the system

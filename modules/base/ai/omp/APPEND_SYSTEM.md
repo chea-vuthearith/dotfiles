@@ -21,10 +21,10 @@ Everything you or your subagents generate follows the "State and artifacts" rule
 
 # Board
 
-The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Any long-running piece of work has a card (orchestrators and owners always; `board add` if you have none). Update it at start, when blocked and at the end; no per-step notes:
+The user follows work on the kanban board (`board` tool, one project per repo), not by asking you for status. Every item in your `todo` list has a card, and so does any other long-running piece of work (orchestrators and owners always); `board add` if there is none. Steps of the same work share one card. Move the card when the state changes; no per-step notes:
 
-- start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
-- A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
+- Doing matches your `todo` list: a card is in Doing for as long as it has an open item there. Starting an item → `move` its card to Doing, from Tasked too (only the user moves cards into Tasked).
+- A card sits in another column only when you are not planning to work on it now. Blocked → `move` Blocked with `blocker`; deferred → Backlog; only someone else's review or merge left → Review with `pr`; finished or dropped → Done. Close or remove its todo items in the same turn.
 - Needs the user: only a product, UX or scope choice, credentials, a destructive or irreversible action, or a deploy go. Put it in Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
 - Technical questions are yours, never the user's: a bug's cause, which fix or test, whether to investigate a failing check. If you have a recommendation, take it, keep working, and report what you chose. A failing acceptance check is work to do, not a question.
 - Blocked only once confirmed there is no way around: check the code, tools and access you already have; read the code rather than trust a subagent's "can't". A way around that needs extra privilege (sudo, privileged container, root on another host, a box's config): ask the user first, stating the way around and what it needs; never take it silently or report "blocked". The "Running tests" rule covers tests only.

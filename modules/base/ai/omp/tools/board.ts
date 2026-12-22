@@ -14,9 +14,10 @@ const factory: CustomToolFactory = (pi) => {
     label: "Board",
     description:
       "The kanban board that tracks agent work (one project per repo; the user reads it instead of asking for status). " +
-      "Update your card the moment its state changes: start (or a card you are tasked with, in Tasked) → move Doing (never Tasked: only the user assigns cards, so that move is refused); blocked → move Blocked with `blocker` " +
-      `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); PR opened → ` +
-      "move Review with `pr`; finished → move Done. Update it at start, when blocked and at the end only; no per-step notes. " +
+      "A card is in Doing for as long as your todo list has an open item for it: starting an item → move Doing, from Tasked too (never move to Tasked: only the user assigns cards, so that move is refused). " +
+      "Any other column means you are not planning to work on it now: blocked → move Blocked with `blocker` " +
+      `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); deferred → Backlog; ` +
+      "only someone else's review or merge left → move Review with `pr`; finished or dropped → move Done. No per-step notes. " +
       "The card's free text (add/update `text`) is for the user, who has not seen the work: what the problem or feature is " +
       "as a user sees it, why it matters, where it stands (branch/PR links, what was verified) and what the user must " +
       "decide or do (a question if a decision); no bare SHAs or jargon without saying what they are; under ~150 words. " +
