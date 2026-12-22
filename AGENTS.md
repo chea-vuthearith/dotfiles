@@ -42,7 +42,10 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 ```sh
 # build a host (no --impure; hardware configs are in-repo)
 nix build --no-link .#nixosConfigurations.<laptop|desktop|server>.config.system.build.toplevel
-# fail on any evaluation warning
+# fail on any evaluation warning: all three hosts, one eval at a time across agents
+# (flock; parallel ~1 GB evals get killed by earlyoom on the server)
+nix-eval-hosts              # or: nix-eval-hosts server
+# the eval it runs per host:
 nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath
 # inspect a merged value
 nix eval --json .#nixosConfigurations.<h>.config.users.users.kuro.extraGroups
