@@ -10,6 +10,10 @@ To tell or ask a separate, long-lived agent in another Tern pane something (a re
 
 Skills you write by hand are declarative in dotfiles only. Propose a new or changed skill as a dotfiles PR under `modules/base/ai/skills/`; never write skills to `~/.omp`. The one exception is omp auto-learn, which may write to `~/.omp/agent/managed-skills` (only that dir).
 
+# Bug fixes
+
+- Bug fixed: grep the repo for the same pattern (same call, same file type, same encoding/format assumption) and fix or list every other instance before calling it done.
+
 # Output length
 
 The user does not read your working output. Unless you are answering the user's question, keep every message short: progress notes, loop and self-check turns, and status lines get one line or nothing. Full detail goes only in the final report the user asked for, or in a file.
