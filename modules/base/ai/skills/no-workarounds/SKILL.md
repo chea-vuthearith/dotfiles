@@ -39,7 +39,7 @@ Stop and rethink when a change does any of these:
 
 ## When a stopgap is unavoidable
 Only with the user's agreement, and only with all three:
-- An issue number and the condition that removes it, in the code comment.
+- An issue number and the condition that removes it, in a one-line code comment.
 - A guard that stops copies (a lint rule, a test, or a check script that fails on new uses).
 - A task in the current plan to remove it. A stopgap with no removal task is a permanent design.
 
