@@ -238,6 +238,8 @@ in {
           "extensions/todo-diff.ts".source = ./omp/extensions/todo-diff.ts;
           # goal continuations: drop the objective's stale todo snapshot and the steer's duplicate copy
           "extensions/goal-trim.ts".source = ./omp/extensions/goal-trim.ts;
+          # omp drops AGENTS.md from subagent prompts; this puts it back
+          "extensions/subagent-agents-md.ts".source = ./omp/extensions/subagent-agents-md.ts;
           # orchestrator: worktree + board card + brief per owner; see ./omp/tools/README.md
           "tools/spawn-owner.ts".source = "${omp}/tools/spawn-owner.ts";
           # the agents' kanban board (Vikunja through ./omp/lib/board.ts); see ./omp/tools/README.md
