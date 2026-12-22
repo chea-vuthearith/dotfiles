@@ -311,9 +311,10 @@ export default function (pi: ExtensionAPI) {
     logCheck();
     onChecklist = !checkedInDone;
   });
-  // The model can't see the away flag: while it is set, every turn of a main session is told what away means.
+  // The model can't see the away flag: while it is set, every turn of an interactive main session is told what away
+  // means. Print and RPC runs are not, and have no `checkin`.
   pi.on("before_agent_start", (event, ctx) => {
-    if (ctx.agent.kind !== "main" || !existsSync(AWAY_FILE)) return;
+    if (!ctx.hasUI || ctx.agent.kind !== "main" || !existsSync(AWAY_FILE)) return;
     return {
       systemPrompt: [
         ...event.systemPrompt,
@@ -433,9 +434,11 @@ export default function (pi: ExtensionAPI) {
   // Status bar: "away" while the flag is set or the lid is closed, in every session on this machine.
   let ui: { setStatus(key: string, text: string | undefined): void } | undefined;
   const showAway = () => ui?.setStatus("away", awayReason() ? "away" : undefined);
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", async (_event, ctx) => {
     ui = ctx.ui;
     showAway();
+    // print and RPC runs end with their prompt and never get a self-check, so a check-in there is a wasted turn
+    if (!ctx.hasUI) await pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "checkin"));
   });
   const poll = setInterval(() => {
     tick();
