@@ -224,7 +224,9 @@ export default function (pi: ExtensionAPI) {
   // restored from CHECKINS_FILE when the session is resumed in a new omp process.
   // A working session gets no message, except when it has made no progress for STUCK_HOURS: no tool other than
   // `wait` finished, so it has been waiting on the same thing (a wait, a long bash, a background resume) that long.
-  // Then it gets a [stuck-check] naming what it waits on.
+  // Then it gets a [stuck-check] naming what it waits on. A session in an omp retry saga (a 429, a usage limit
+  // under retry.waitForUsageReset, any auto-retry wait: `auto_retry_start` until `auto_retry_end`) is not stuck:
+  // it gets no stuck-check, and its no-progress timer restarts when the saga ends.
   // Subagent sessions load this extension too but are skipped: their owner checks them, and a self-check sent
   // after one finished revives it.
   let main = false; // known from the first turn; a session that never ran a turn has nothing in flight
@@ -235,6 +237,7 @@ export default function (pi: ExtensionAPI) {
   let restored = false;
   let progressAt = Date.now(); // last turn start or finished tool other than `wait`
   let waitingOn = "nothing yet"; // the latest tool started, or the latest wait result
+  let retrying = false; // between omp's auto_retry_start and auto_retry_end
   let sessionCtx: ExtensionContext | undefined; // latest context, for the timers
   const describe = (name: string, args: unknown, intent?: string) =>
     `${name}${intent ? ` (${intent})` : ""}: ${JSON.stringify(args ?? {}).slice(0, 300)}`;
@@ -252,6 +255,13 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("tool_execution_start", (event) => {
     waitingOn = describe(event.toolName, event.args, event.intent);
+  });
+  pi.on("auto_retry_start", () => {
+    retrying = true;
+  });
+  pi.on("auto_retry_end", () => {
+    retrying = false;
+    progressAt = Date.now();
   });
   pi.on("tool_execution_end", (event) => {
     if (event.toolName !== "wait") {
@@ -393,7 +403,7 @@ export default function (pi: ExtensionAPI) {
       nextCheck = undefined;
       return;
     }
-    if (busy && Date.now() - progressAt >= STUCK_HOURS * 3_600_000) {
+    if (busy && !retrying && Date.now() - progressAt >= STUCK_HOURS * 3_600_000) {
       const why = waitingFor();
       progressAt = Date.now(); // next stuck-check after another STUCK_HOURS without progress
       sendCheck("stuck", why, STUCK_PROMPT + why);
