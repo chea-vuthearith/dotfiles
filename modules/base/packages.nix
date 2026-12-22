@@ -3,7 +3,6 @@
     environment.systemPackages = with pkgs; [
       wget
       git
-      linux-firmware
       sshpass
     ];
   };
