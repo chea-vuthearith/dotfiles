@@ -133,7 +133,7 @@ reads it in Vikunja's web UI; agents only go through this tool, so the backend c
 | `list` | `project?`, `state?` | open cards (all but Done) with state, labels and fields; `state: Done` for the history |
 | `get` | `task` | one card, its text, notes and URL |
 | `add` | `project?`, `title`, `fields?`, `text?`, `labels?` | new card in Backlog; `session` defaults to the caller's |
-| `move` | `task`, `state`, `blocker?`, `needs_user?`, `pr?` | Blocked needs `blocker`; `needs_user` adds the `needs-you` label; leaving Blocked clears both; Doing records the caller's session |
+| `move` | `task`, `state`, `blocker?`, `needs_user?`, `pr?` | Blocked needs `blocker`; `needs_user` adds the `needs-you` label; leaving Blocked clears both; Doing records the caller's session; Tasked is refused (only the user assigns cards, and Vikunja does not record who moved one) |
 | `update` | `task`, `fields?`, `title?`, `text?` | set fields (empty string clears one) |
 | `note` | `task`, `text` | comment on the card |
 | `stale` | `project?`, `hours` | Doing cards, and Blocked ones without `needs-you`, with no check-in for `hours` |

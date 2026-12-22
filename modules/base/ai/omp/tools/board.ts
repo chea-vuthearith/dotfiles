@@ -14,7 +14,7 @@ const factory: CustomToolFactory = (pi) => {
     label: "Board",
     description:
       "The kanban board that tracks agent work (one project per repo; the user reads it instead of asking for status). " +
-      "Update your card the moment its state changes: start (or a card you are tasked with, in Tasked) → move Doing; blocked → move Blocked with `blocker` " +
+      "Update your card the moment its state changes: start (or a card you are tasked with, in Tasked) → move Doing (never Tasked: only the user assigns cards, so that move is refused); blocked → move Blocked with `blocker` " +
       `(add needs_user: true when only the user can unblock it; that sets the \`${NEEDS_USER}\` label); PR opened → ` +
       "move Review with `pr`; finished → move Done. Update it at start, when blocked and at the end only; no per-step notes. " +
       "The card's free text (add/update `text`) is for the user, who has not seen the work: what the problem or feature is " +
@@ -82,6 +82,10 @@ const factory: CustomToolFactory = (pi) => {
         }
         case "move": {
           const state = need(p.state, "state");
+          // The dispatcher treats every card in Tasked as the user's assignment, and Vikunja does not record who moved it.
+          if (state === "Tasked") {
+            throw new Error("board move: only the user moves cards to Tasked (it assigns the card to the repo's orchestrator); if you are starting the work, move it to Doing");
+          }
           // Whoever starts the work owns the card from now on: its session is the one to wake or resume.
           const fields = state === "Doing" ? { session: ctx.sessionManager.getSessionId() } : {};
           text = formatCard(await board.move(need(p.task, "task"), state, { blocker: p.blocker, needsUser: p.needs_user, pr: p.pr, fields }));
