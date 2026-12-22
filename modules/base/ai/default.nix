@@ -159,7 +159,14 @@ in {
         hindsight.apiUrl = "http://server:8888";
         defaultThinkingLevel = "auto";
         checkpoint.enabled = true;
-        retry.waitForUsageReset = true;
+        retry = {
+          waitForUsageReset = true;
+          # never run on paid usage credits: once a plan limit is fully used, refuse the request
+          # (fails open when omp cannot read the usage; the account's own credits switch is the hard stop)
+          usageAwareFallback = true;
+          usageReservePolicy = "fail-closed";
+          usageReservePct = 0;
+        };
         # never spend saved Claude resets on a weekly block ("unset" would prompt each time)
         claudeResets.autoRedeemWeekly = "no";
         # deliver every queued steer/follow-up message in one turn instead of one turn each
