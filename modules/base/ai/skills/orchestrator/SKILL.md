@@ -19,6 +19,8 @@ is no exception.
   private `ControlPath` for the jump host.
 - Every brief that opens or edits a PR lists `skill://pr-description` and `skill://writing` as required
   reading. A brief that adds commits to an open PR also requires updating its title and body to cover them.
+- Every brief says: decide technical questions yourself (bug cause, fix or test choice, whether to
+  investigate a failure) and report what you chose; ask only for what the Board rules list as the user's.
 - Your PR review covers the title and body against `pr-description`, not only the diff.
 
 Classification, the spec format and the **Your turn:** prompts follow the `spec-cycle` skill; read it first.

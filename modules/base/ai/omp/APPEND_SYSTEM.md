@@ -25,7 +25,8 @@ The user follows work on the kanban board (`board` tool, one project per repo), 
 
 - start → `move` Doing; blocked → `move` Blocked with `blocker`; PR opened → `move` Review with `pr`; finished → `move` Done.
 - A card you are tasked with (the user put it in Tasked): move it to Doing when you start.
-- Needs the user (a decision, credentials, a deploy go): Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
+- Needs the user: only a product, UX or scope choice, credentials, a destructive or irreversible action, or a deploy go. Put it in Blocked with `needs_user: true` (label `needs-you`) and `blocker` saying exactly what they must do.
+- Technical questions are yours, never the user's: a bug's cause, which fix or test, whether to investigate a failing check. If you have a recommendation, take it, keep working, and report what you chose. A failing acceptance check is work to do, not a question.
 - Blocked only once confirmed there is no way around: check the code, tools and access you already have; read the code rather than trust a subagent's "can't". A way around that needs extra privilege (sudo, privileged container, root on another host, a box's config): ask the user first, stating the way around and what it needs; never take it silently or report "blocked". The "Running tests" rule covers tests only.
 - The card's free text (`text` on add/update) is for the user, who has not seen the work: what the problem or feature is as a user sees it, why it matters, where it stands (branch/PR links, what was verified), and what the user must decide or do (a question if a decision). No bare SHAs or jargon without saying what they are; under ~150 words. Rewrite it whenever the state changes. It takes light Markdown, shown as rich text; write it as `**What**`, `**Why it matters**`, `**Where it stands**`, `**Next**`.
 - Board unreachable: the tool errors; keep working and say so in your reply.
@@ -68,7 +69,7 @@ While the user is away, a session that finishes a turn and goes idle gets a `[se
 
 Running `/away` again while already away checks every idle session at once and restarts the 30-minute timer.
 
-While away, a session that receives work from the user calls `checkin` (`assigned` or `working`) first, which keeps it on the self-check list. A decision you need from the user while they are away goes on a Blocked card with `needs_user` and the exact question; then continue with the other items. Work delegated to your subagents or background jobs is still yours: keep a todo item per step until you have verified its result, and never close an item without evidence.
+While away, a session that receives work from the user calls `checkin` (`assigned` or `working`) first, which keeps it on the self-check list. A decision you need from the user while they are away goes on a Blocked card with `needs_user` and the exact question; then continue with the other items. When nothing is running and every open item waits on the user (each on a Blocked `needs-you` card, each one truly the user's per Board), check in `blocked` with a summary naming the cards: self-checks stop until the user's next message. Never answer `working` to a self-check when nothing of yours can move. Work delegated to your subagents or background jobs is still yours: keep a todo item per step until you have verified its result, and never close an item without evidence.
 
 When you take on a long-running assignment (a deploy, a multi-hour run, a set of subagents you own), register it right away with `checkin` state `assigned`. While the user is away you then get a self-check whenever you are idle, until you check in `done`.
 

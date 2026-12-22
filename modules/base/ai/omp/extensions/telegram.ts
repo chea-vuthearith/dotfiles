@@ -6,7 +6,8 @@
 // or the away flag, which the user sets with /away and clears with /back in any omp session. The flag is per machine
 // (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
 // While it is set, each top-level session that went idle is on a checklist: every SELF_CHECK_MINUTES it gets a
-// [self-check] turn until it calls the `checkin` tool with state "done". Working sessions get no message.
+// [self-check] turn until it calls the `checkin` tool with state "done" or "blocked" (only the user can move it).
+// Working sessions get no message.
 // Every check-in is appended to CHECKINS_FILE (per machine) as an audit trail.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings the user (away or not) and sets the
@@ -40,9 +41,11 @@ const SELF_CHECK_PROMPT =
   "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
   "agent's watcher and waits are gone. Revive or restart any owner that is missing and act on finished results. " +
   "This is not the user: they stay away. Then call the `checkin` tool once and end your turn: state \"done\" only " +
-  "if every task you were given is complete (results delivered, nothing left to run or wait for), otherwise " +
-  "\"working\". Waiting is not done: if you still wait on something, stay in a blocking wait (the session then " +
-  "shows as running) instead of ending your turn. Until you check in \"done\" you are asked again every 30 minutes. " +
+  "if every task you were given is complete (results delivered, nothing left to run or wait for); \"blocked\" if " +
+  "nothing is running and every open item waits on a user decision already on a Blocked needs-you card (decide " +
+  "technical questions yourself first); otherwise \"working\". Waiting is not done: if you still wait on something, " +
+  "stay in a blocking wait (the session then shows as running) instead of ending your turn. Until you check in " +
+  "\"done\" or \"blocked\" you are asked again every 30 minutes. " +
   "No report: nobody reads it. Your whole reply is at most one line; the checkin summary is the record.";
 const STUCK_HOURS = 3;
 const STUCK_PROMPT =
@@ -203,7 +206,7 @@ function lastAssignment(session: string): string | undefined {
       const entry = JSON.parse(line) as { session?: string; state?: string; summary?: string };
       if (entry.session !== session) continue;
       if (entry.state === "assigned") found = entry.summary;
-      if (entry.state === "done") found = undefined;
+      if (entry.state === "done" || entry.state === "blocked") found = undefined;
     } catch {
       // a torn line from a crash: skip it
     }
@@ -479,21 +482,24 @@ export default function (pi: ExtensionAPI) {
     description:
       "Away-mode check-ins (the user is away and self-checks run). `assigned`: register a long-running assignment " +
       "you own (a deploy, a multi-hour run, a set of subagents) right when you take it on; while the user is away " +
-      "you then get a [self-check] every 30 minutes whenever you are idle, until you check in `done`. At the end " +
-      "of every [self-check], call it once, then end your turn: `done` only when all assigned work is finished and " +
-      "its results delivered, with nothing left to run or wait for (this also clears a registered assignment); " +
-      "waiting on something is `working`, and you are asked again in 30 minutes. While the user is away, call it " +
-      "(`assigned` or `working`) first whenever they give you work: it then keeps this session on the self-check list.",
+      "you then get a [self-check] every 30 minutes whenever you are idle, until you check in `done` or `blocked`. " +
+      "At the end of every [self-check], call it once, then end your turn: `done` only when all assigned work is " +
+      "finished and its results delivered, with nothing left to run or wait for (this also clears a registered " +
+      "assignment); `blocked` when nothing is running and every open item waits on a user decision already on a " +
+      "Blocked needs-you card (technical questions are yours to decide, never a blocker); this also stops " +
+      "self-checks until the user's next message; waiting on anything else is `working`, and you are asked again " +
+      "in 30 minutes. While the user is away, call it (`assigned` or `working`) first whenever they give you work: " +
+      "it then keeps this session on the self-check list.",
     parameters: z.object({
-      state: z.enum(["assigned", "working", "done"]),
+      state: z.enum(["assigned", "working", "blocked", "done"]),
       summary: z
         .string()
-        .describe("One line: the assignment (assigned), what is finished (done), or what is still open and who owns it (working)"),
+        .describe("One line: the assignment (assigned), what is finished (done), the needs-you cards waited on (blocked), or what is still open and who owns it (working)"),
     }),
     async execute(_id, { state, summary }, _signal, _onUpdate, ctx) {
       if (state === "assigned") assignment = summary.trim();
-      if (state === "done") assignment = undefined;
-      checkedInDone = state === "done";
+      if (state === "done" || state === "blocked") assignment = undefined;
+      checkedInDone = state === "done" || state === "blocked";
       if (check) check.checkin = { state, summary: summary.trim() };
       const entry = {
         time: new Date().toISOString(),
@@ -513,6 +519,7 @@ export default function (pi: ExtensionAPI) {
         assigned: "Assignment registered: while the user is away you are checked whenever you are idle, until you check in done.",
         working: "Checked in working. End your turn or keep working.",
         done: "Checked in done. End your turn.",
+        blocked: "Checked in blocked on the user: no more self-checks until their next message. End your turn.",
       };
       // The check-in also goes on this session's board card as a note (which keeps the card off `board stale`);
       // moves stay explicit `board move` calls: done here means this turn's work, not the PR.
