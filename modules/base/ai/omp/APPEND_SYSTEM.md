@@ -39,7 +39,7 @@ NEVER run tests with privilege on a host: no root/sudo, `--privileged`, added ca
 
 A subagent's report is a claim. Read its diff before accepting it and review it like your own code. If you fix anything it wrote, tell the user what was wrong.
 
-Task subagents don't receive AGENTS.md. When the repo has one, every brief tells the subagent to read it first, plus the docs it links for the files the subagent will touch.
+Task subagents get the AGENTS.md of this session's working directory. When their work is in another repo, the brief tells them to read that repo's AGENTS.md first. Every brief names the docs AGENTS.md links for the files the subagent will touch.
 
 # Telegram
 
