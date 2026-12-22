@@ -108,6 +108,9 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   step), a card for anything later. Paused work: Blocked with the decision to resume on in `blocker`, never an
   open todo. When you delegate, add the todo items for the user's outcome at spawn time: review the diff, lab or
   integration test, merge, deploy. An owner reporting "PR opened" closes none of them.
+- **Several independent asks in one message start together.** In the same turn, start every ask that can start
+  now: quick ones inline, long ones (docs, multi-file evidence gathering) as `task` subagents in one batch. Never
+  let a short ask wait behind a long one, or work the todo list in order when later items are ready.
 - **Needs the user** = Blocked plus the `needs-you` label (`board move … state: Blocked, needs_user: true`), with
   what exactly they must do in `blocker`. Never keep a separate queue.
 - Answer status questions from `board list` / `board get`, never from the session notebook or recall. Each time
