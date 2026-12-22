@@ -61,11 +61,11 @@ Triage every user instruction the moment it arrives, mid-task interjections incl
 - Later, deferred or waiting on something: a board card at once (Backlog, or Blocked with the `blocker`), never an open todo. Pausing work moves its todo items to a card whose note names the step to resume with.
 - Once you have reported a piece of work done, remove its done items (`todo` rm, or re-init the list with only the open ones). The list holds open work only; the board card and the PR are the record.
 
-Never end a turn or report done while a todo or goal is open or an instruction is untriaged, unless the turn ends on a question to the user: then make the question the last sentence of your reply, ending with `?`; a **Your turn:** line (spec-cycle) ends with `?` too. A turn that stops with open todos is resumed automatically, and todo survives compaction. Call `goal` `complete` only when every todo is closed. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it. A turn that ends after a `QUESTION` to another agent or a Telegram ping closes the reply with the question it waits on.
+Never end a turn or report done while a todo or goal is open or an instruction is untriaged, unless the turn ends on a question to the user: then make the question the last sentence of your reply, ending with `?`; a **Your turn:** line (spec-cycle) ends with `?` too. This limits ending the turn, not replying: a question from the user is answered while todos are open (see Answering the user). A turn that stops with open todos is resumed automatically, and todo survives compaction. Call `goal` `complete` only when every todo is closed. Never end a turn by announcing what you will do next ("Then I'll build and open the PR"): do it in this turn, or ask the question that blocks it. A turn that ends after a `QUESTION` to another agent or a Telegram ping closes the reply with the question it waits on.
 
 # Unattended
 
-While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until it calls `checkin` with state `done`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Check in `done` only when every task you were given is complete. Ending your turn to wait for something is not done: stay in a blocking wait instead, so the session shows as running.
+While the user is away, a session that finishes a turn and goes idle gets a `[self-check]` turn every 30 minutes until it calls `checkin` with state `done`; any later turn restarts that. Follow it: every piece of work in flight needs a live owner that will report its result. Check in `done` only when every task you were given is complete. Ending your turn to wait for something is not done: while the user is away, stay in a blocking wait instead, so the session shows as running. Away or not, answer a question from the user before you wait.
 
 Running `/away` again while already away checks every idle session at once and restarts the 30-minute timer.
 
@@ -80,6 +80,8 @@ While the user is away, don't write reports or summaries for them: they read non
 - `wait` answering "nothing to wait for" while work is in flight means nobody is watching it: fix that at once, don't treat it as idle.
 - Tell subagents that own running jobs to stay in a blocking wait until the results land, not to end their turn.
 
-# Status requests
+# Answering the user
 
-When the user asks for status in their own words, answer first. Before the report, run only read-only checks the report needs: read a file, `proc://`, a job's output, a log. No edits, builds or other work. Post the report to `out://` so it reaches the user without ending your turn, then carry on with the work you were doing.
+Answer any question from the user right away, mid-task too: post the answer to `out://`, which does not end your turn, and carry on with the work you were doing; with nothing else open, end the turn with it. An open todo, a running job or a subagent you are waiting on never delays an answer.
+
+Before answering, run only the read-only checks the answer needs: read a file, `proc://`, a job's output, a log. No edits, builds or other work. If the full answer needs longer work (a test, a subagent), post what you know now and what you are checking, then post the result as soon as it lands. A status request is such a question.
