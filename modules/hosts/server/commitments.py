@@ -40,6 +40,7 @@ import base64
 import datetime as dt
 import difflib
 import fcntl
+import io
 import json
 import os
 import re
@@ -722,18 +723,14 @@ def chat_commitment(item, c, today):
 def fetch_meetings(token, since, my_names, today):
     """Action items naming the user in "Notes by Gemini" docs created since `since`. The docs end
     with a "Suggested next steps" list of "<Name> will ..." lines. Yields (createdTime, items)
-    per doc, so a bad doc is skipped alone."""
+    per doc. A failed export raises, so the caller's cursor stays before that doc and the next
+    run reads it again."""
     q = f"name contains 'Notes by Gemini' and mimeType = 'application/vnd.google-apps.document' and createdTime > '{since.strftime('%Y-%m-%dT%H:%M:%S')}' and trashed = false"
     files = paged(token, "https://www.googleapis.com/drive/v3/files", "files", {"q": q, "orderBy": "createdTime", "fields": "nextPageToken,files(id,name,webViewLink,createdTime)"})
     for f in files:
-        try:
-            req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{f['id']}/export?mimeType=text/plain", headers={"Authorization": f"Bearer {token}"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                text = r.read().decode("utf-8-sig")
-        except Exception as e:
-            log(f"meeting {f['name']}: {e}")
-            yield f["createdTime"], []
-            continue
+        req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{f['id']}/export?mimeType=text/plain", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            text = r.read().decode("utf-8-sig")
         # "Next steps" (older docs: "Suggested next steps") lists "* [[First] Last] Action: detail" lines,
         # up to the "Want to see more?" footer.
         steps = re.split(r"(?im)^\s*(?:suggested )?next steps\s*$", text, maxsplit=1)
@@ -1135,6 +1132,32 @@ def selftest():
     assert route({"repo": "other"}, projects)[0] == INBOX
     assert route({"place": "GinaV2 PMARS standup", "quote": ""}, projects)[0] == "GinaV2-PMARS"
     assert route({"place": "random", "quote": "hi"}, projects)[0] == INBOX
+    # A doc whose export fails must stop the meeting pass, so the cursor stays before it.
+    docs = [{"id": f"d{i}", "name": f"Sync {i} - Notes by Gemini", "webViewLink": "", "createdTime": f"2026-12-0{i}T10:00:00Z"} for i in (1, 2, 3)]
+    real_paged, real_urlopen = globals()["paged"], urllib.request.urlopen
+
+    class Doc(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=None):
+        if "/d2/" in req.full_url:
+            raise TimeoutError("export timed out")
+        return Doc(b"Next steps\n")
+
+    globals()["paged"], urllib.request.urlopen = (lambda *a: docs), urlopen
+    seen = []
+    try:
+        for created, _ in fetch_meetings("t", dt.datetime(2026, 12, 1), ["Chea"], dt.date(2026, 12, 1)):
+            seen.append(created)
+    except TimeoutError:
+        pass
+    finally:
+        globals()["paged"], urllib.request.urlopen = real_paged, real_urlopen
+    assert seen == [docs[0]["createdTime"]], f"selftest: meeting cursor passed a failed export: {seen}"
     print("selftest ok")
 
 
