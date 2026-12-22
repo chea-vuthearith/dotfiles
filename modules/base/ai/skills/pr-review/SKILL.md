@@ -20,6 +20,12 @@ submits it. A pending review is visible only to its author until submitted.
    Read the changed files at the head commit for context, not only the hunks.
 2. Review. Each finding needs a file, a line in the diff, the problem, why it matters, and a fix.
    Skip style nits a formatter would catch. Verify a claim before writing it; mark guesses as such.
+   If the PR adds or changes a pure function that takes a numeric range, bounds, units or a
+   time span, write property tests for it outside the PR. Copy the file to `/tmp` and use
+   `hypothesis` (Python, `uvx --with hypothesis`) or `fast-check` (TypeScript, `bun add -d`). Then
+   test what a caller relies on: lower bound below upper bound, swapped inputs, no unit rollover
+   ("60 minutes", "12 months"), round trips, monotonic output. A failing property is a finding
+   only after you reproduce the shrunk counterexample and check the callers reach it.
 3. Post all findings with the `pr_review_draft` tool in one call: `pr`, `summary` (verdict, main
    risks, and findings with no diff line), and `findings` (`path`, `line`, optional `side`
    `RIGHT`/`LEFT` and `start_line`, `body`). `line` is the line number in the file and must be in a
