@@ -14,7 +14,8 @@ For a medium or complex change, write a spec before touching files and get the u
 - **Goal**: one paragraph. **Non-goals.**
 - **Acceptance criteria**: numbered AC1…, each testable ("WHEN <trigger> THE <thing> SHALL <response>").
 - **Design**: files, interfaces, decisions and rejected alternatives.
-- **Tasks**: ordered, each naming its ACs.
+- **Tasks**: ordered, each naming its ACs, the files it touches and the exact command that verifies it. A task
+  whose mechanism is unproven (hardware, vendor format, external API) is a spike that comes first and blocks the rest.
 - **Verification**: one check per AC (a command, or "user checks X").
 - **Open questions**: numbered.
 
