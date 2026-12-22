@@ -106,7 +106,8 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
   prompt says: `todo` for
   every instruction except one you finish in one step right away (queued work gets an item even when it is one
   step), a card for anything later. Paused work: Blocked with the decision to resume on in `blocker`, never an
-  open todo.
+  open todo. When you delegate, add the todo items for the user's outcome at spawn time: review the diff, lab or
+  integration test, merge, deploy. An owner reporting "PR opened" closes none of them.
 - **Needs the user** = Blocked plus the `needs-you` label (`board move … state: Blocked, needs_user: true`), with
   what exactly they must do in `blocker`. Never keep a separate queue.
 - Answer status questions from `board list` / `board get`, never from the session notebook or recall. Each time
