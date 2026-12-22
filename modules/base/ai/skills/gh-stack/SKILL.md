@@ -32,9 +32,5 @@ Before creating a stack: work that supersedes an open feature PR belongs on that
 5. rebase/sync are refused while the trunk branch's checkout (`~/dotfiles` for `main`) is behind the remote: `gh stack` would
    fast-forward it, and `~/dotfiles` moves only by `nsw`. Ask the user to run `nsw` there, then retry.
 
-## Compatibility inside a stack
-Keep backward compatibility only for what production runs, not for `main` or tags nothing runs. A PR in the stack
-needs none for another stack PR's unmerged state (old format, flag, path): production never runs it. Delete such code.
-
 ## After a merge
 GitHub retargets the next PR in the stack onto the base branch; PRs above it are unchanged.
