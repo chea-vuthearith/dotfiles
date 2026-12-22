@@ -211,6 +211,8 @@ in {
           # omp's Python LSP is ty only; pyright stays installed for nvim/zed
           "lsp.json".source = ./omp/lsp.json;
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
+          # Unlike APPEND_SYSTEM.md, omp also gives RULES.md to task subagents.
+          "RULES.md".source = ./omp/RULES.md;
           # tern-msg delivers to omp through this socket instead of typing into the prompt
           "extensions/inbox.ts".source = ./omp/extensions/inbox.ts;
           # herdr's omp integration (state reporting + session resume), generated from the
