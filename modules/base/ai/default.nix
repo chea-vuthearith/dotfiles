@@ -86,14 +86,14 @@ in {
         modelRoles = {
           vision = "google-antigravity/gemini-3.7-flash";
           # interactive: judgment and language, minimal wait/scratchpad
-          default = "anthropic/claude-opus-5-5:medium";
+          default = "anthropic/claude-opus-5-6:medium";
           # fast/cheap utility + prewalk handoff target
           smol = "anthropic/claude-haiku-5-5:high";
           # escape hatch when low-opus isn't enough
-          slow = "anthropic/claude-opus-5-5:high";
-          plan = "anthropic/claude-opus-5-5:high";
+          slow = "anthropic/claude-opus-5-6:high";
+          plan = "anthropic/claude-opus-5-6:high";
           # task subagent: plans and writes code on opus-low (no prewalk to haiku)
-          task = "anthropic/claude-opus-5-5:low";
+          task = "anthropic/claude-opus-5-6:low";
           # frequent, trivial outputs
           commit = "anthropic/claude-haiku-5-5:high";
           tiny = "anthropic/claude-haiku-5-5:high";
@@ -109,7 +109,7 @@ in {
           enabled = true;
           # fixed triggers per model: opus compact at 327k, haiku at 475k
           modelThresholds = {
-            "anthropic/claude-opus-5-5" = "f327000";
+            "anthropic/claude-opus-5-6" = "f327000";
             "anthropic/claude-haiku-5-5" = "f475000";
             "anthropic/claude-fable-5-2" = "f327000";
           };
