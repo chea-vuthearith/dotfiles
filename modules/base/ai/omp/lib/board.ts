@@ -16,6 +16,9 @@ export const NEEDS_USER = "needs-you";
 export const FIELDS = ["owner", "session", "branch", "worktree", "pr", "blocker", "checkin"] as const;
 export type Field = (typeof FIELDS)[number];
 export type Fields = Partial<Record<Field, string>>;
+/** Cards with no repo go to the user's Vikunja default project (id 1, titled "Inbox"); never looked up by title or created. */
+export const INBOX = "Inbox";
+const INBOX_ID = 1;
 
 export interface Card {
   id: number;
@@ -257,11 +260,15 @@ export class Board {
   }
 
   async #findOrCreateProject(name: string): Promise<Project> {
-    const all = await this.#all<{ id: number; title: string; description: string }>(`/projects?s=${encodeURIComponent(name)}`);
-    const found = all.find((p) => p.title === name);
-    let id = found?.id;
-    if (id === undefined) id = (await this.#api<{ id: number }>("PUT", "/projects", { title: name })).id;
-    await this.#recordRepo(id, name, found?.description ?? "");
+    let id: number;
+    if (name === INBOX) {
+      id = INBOX_ID;
+    } else {
+      const all = await this.#all<{ id: number; title: string; description: string }>(`/projects?s=${encodeURIComponent(name)}`);
+      const found = all.find((p) => p.title === name);
+      id = found?.id ?? (await this.#api<{ id: number }>("PUT", "/projects", { title: name })).id;
+      await this.#recordRepo(id, name, found?.description ?? "");
+    }
     const views = await this.#api<{ id: number; view_kind: string; done_bucket_id: number }[]>("GET", `/projects/${id}/views`);
     const view = views.find((v) => v.view_kind === "kanban");
     if (!view) throw new BoardError(`board: project ${name} has no kanban view`);
@@ -383,7 +390,7 @@ export class Board {
 
   /** Names of all existing projects (none is created). */
   async projects(): Promise<string[]> {
-    return (await this.#all<{ title: string }>("/projects")).map((p) => p.title);
+    return [...new Set((await this.#all<{ title: string }>("/projects")).map((p) => p.title))];
   }
 
   async #moveBucket(p: Project, id: number, state: State): Promise<void> {
