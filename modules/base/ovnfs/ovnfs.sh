@@ -40,7 +40,8 @@ if [[ -z $own ]]; then
       exit 1
       ;;
     "" | help | version | completion | config | serve) ;;
-    *) systemctl --user start ovnfs.service || true ;;
+    # no fallback: without the unit, ovnfs would start a daemon of its own, outside the limits
+    *) systemctl --user start ovnfs.service ;;
   esac
 fi
 exec @ovnfs@ "$@"
