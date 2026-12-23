@@ -10,7 +10,7 @@
 - If you find yourself in `~/dotfiles` with changes or off `main`, stop and move the work to a worktree before continuing.
 
 ## Project Overview
-NixOS + home-manager configuration for one user (`kuro`) on four hosts: `laptop`, `desktop` (both workstation, Hyprland + DankMaterialShell), `server` (headless old laptop) and `pi` (Raspberry Pi 4 camera recorder, not set up yet). One flake, `x86_64-linux` except `pi` (`aarch64-linux`, `hosts.<h>.system`), nixpkgs `nixos-unstable`.
+NixOS + home-manager configuration for one user (`kuro`) on four hosts: `laptop`, `desktop` (both workstation, Hyprland + DankMaterialShell), `server` (headless old laptop) and `pi` (Raspberry Pi 4 camera recorder). One flake, `x86_64-linux` except `pi` (`aarch64-linux`, `hosts.<h>.system`), nixpkgs `nixos-unstable`.
 
 ## Architecture & Data Flow
 Dendritic layout: **flake-parts + import-tree, one file per feature**.
@@ -25,14 +25,14 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
         home-manager.users.kuro.imports = matching homeManager modules }
 ```
 
-- Profiles: `core` (all hosts: nix, sops, tailscale, user, zram/earlyoom), `base` (all but `pi`: shell, agent tooling, languages), `desktop` (laptop + desktop), `host-<name>` (one host). Missing profile/class combos are skipped silently.
+- Profiles: `core` (all hosts: nix, sops, tailscale, mDNS, user, zram/earlyoom), `base` (all but `pi`: shell, agent tooling, languages), `desktop` (laptop + desktop), `host-<name>` (one host). Missing profile/class combos are skipped silently.
 - A feature owns **everything** about itself in one file, across classes and profiles: packages, overlay, `nix.settings` caches, firewall ports, user groups, HM config, aliases. Example: `modules/base/aria2.nix` publishes `homeManager.base` (CLI), `nixos.desktop` (daemon + `aria2` group) and `homeManager.desktop` (secret, symlink).
 - Never define the same feature in two files or per host when it can be shared. Host files hold only real differences (hardware, monitors, IPs, power).
 - Flake-level options (`modules/flake/meta.nix`): `config.username` (`"kuro"`), `config.repoDir` (`/home/kuro/dotfiles`). Read them in the **outer** function.
 
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
-- `modules/base/` – every host but `pi`, plus the `core` files (`nix`, `secrets`, `storage`, `tailscale`, `users`): nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp), `langs/*` (toolchains + LSPs).
+- `modules/base/` – every host but `pi`, plus the `core` files (`mdns`, `nix`, `secrets`, `storage`, `tailscale`, `users`): nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp), `langs/*` (toolchains + LSPs).
 - `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, `omp/RULES.md` (rules that also reach task subagents), and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
@@ -42,7 +42,8 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 ```sh
 # build a host (no --impure; hardware configs are in-repo)
 nix build --no-link .#nixosConfigurations.<laptop|desktop|server>.config.system.build.toplevel
-# `pi` is aarch64: evaluate it anywhere; scripts/pi-image.sh builds its disk image under emulation
+# `pi` is aarch64: evaluate it anywhere; scripts/pi-install.sh (on the server) installs it onto a USB disk;
+# deploy it running, from the server: nixos-rebuild switch --flake .#pi --build-host pi.local --target-host pi.local --sudo --ask-sudo-password
 # fail on any evaluation warning
 nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath
 # inspect a merged value
@@ -95,8 +96,9 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - Secrets use **sops-nix** (`modules/base/secrets.nix`): `secrets.yaml` (age-encrypted, recipients in its `.sops.yaml`) lives in the secrets repo and is decrypted to `/run/secrets/<name>` on activation. Each feature declares its own `sops.secrets.<name>` and reads `config.sops.secrets.<name>.path` (aria2, harmonia, server hindsight). One shared age key (the admin key, backed up in Bitwarden) is the only recipient and sits on every host at `/var/lib/sops-nix/key.txt` (`scripts/sops-setup.sh` installs and verifies it; `generateKey = false`). Edit with `./edit.sh` in the secrets repo (reads the host key via sudo), then bump the lock.
 - Store mesh (`modules/base/binary-cache.nix`): every host serves its store via harmonia on `:5080` (signed with the shared `harmonia-key`) and substitutes from the other two at `<host>.local`, so only on the same LAN (mDNS via systemd-resolved in `modules/base/mdns.nix`; never Tailscale). Only peers that answer the `nix-peer-probe` service (boot, every 5 min, NetworkManager events, start of `nsw`) are used: it writes them to `/run/nix-peers/peers.conf`, which nix.conf `!include`s, and restarts nix-daemon when that file changes. Each host still builds locally (no `buildMachines`: offloaded builds OOMed the server). Add new hosts to its `hosts` list.
 - Fresh machine (no GitHub SSH yet): `scripts/bootstrap.sh <host>` (installed system) or `scripts/bootstrap.sh <host> --install /mnt` (installer ISO) overrides the input with `bootstrap/secrets-stub` (`sshConfig = ""`, empty `secrets.yaml`, `bootstrap = true`; lock file untouched). `secrets.nix` then skips sops validation/decryption, so sops consumers stay down until the shared key is placed and a real `nsw` runs. Keep the stub's attributes in sync with every `inputs.secrets.*` use.
-- Hand-placed by choice, never committed or in sops: `/etc/wireguard/wg0.conf`, `/var/lib/tailscale/authkey` (rotating; only needed while logged out).
-- Remote access is Tailscale SSH (MagicDNS names `laptop`, `desktop`, `server`); no OpenSSH server is configured.
+- Hand-placed by choice, never committed or in sops: `/etc/wireguard/wg0.conf`, `/var/lib/tailscale/authkey` (rotating; only needed while logged out), `/etc/wireguard/pi-link/{server,pi}.key` (root, 600; both on the server, the Pi's also on the Pi).
+- Link server<->Pi (`modules/hosts/pi/link.nix`, `config.piLink`): WireGuard over the home network for the recordings share and time. Off on the server while `piPublicKey` is null; a host without its key file skips it. New keys: as root, `umask 077; wg genkey > <host>.key` in that directory, put `wg pubkey < <host>.key` into `piLink`, copy `pi.key` to the Pi, deploy both.
+- Remote access is Tailscale SSH (MagicDNS names = host names). Only `pi` also runs OpenSSH (`ssh pi.local`, keys only), for when its Tailscale is logged out.
 - New files must be `git add`ed before flake evaluation sees them.
 - `hyprctl` from a nix shell may need `env -u LD_LIBRARY_PATH hyprctl ...`; test dispatchers live with `hyprctl dispatch 'hl.dsp.window.resize({x = -100, y = 0, relative = true})'`.
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.

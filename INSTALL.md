@@ -54,23 +54,29 @@ instead. That runs `nixos-rebuild switch`.
 
 ### Raspberry Pi (`pi`)
 
-Not tried on the hardware yet. `scripts/pi-image.sh` builds the disk image; the same image goes on an SD
-card or a USB SSD:
+Attach the disk (USB SSD, or an SD card in a USB reader) to the server and install onto it. This erases the
+disk; the script stops unless name, model and size match:
 
 ```sh
-scripts/pi-image.sh                                    # writes ~/pi-image/*.img.zst
-zstd -dc ~/pi-image/*.img.zst | sudo dd of=/dev/<disk> bs=4M conv=fsync status=progress
+lsblk -bdo NAME,MODEL,SIZE,TRAN; ls -l /dev/disk/by-id/usb-*
+scripts/pi-install.sh /dev/disk/by-id/usb-<name> '<model>' <bytes>
 ```
 
-Before the first boot, mount the partition labelled `NIXOS_SD` and place three root-only files on it:
+It copies the shared age key, the Pi's WireGuard key and the server's password hash for `kuro` onto the disk.
+Then, on the Pi:
 
-```sh
-sudo mount -L NIXOS_SD /mnt
-sudo install -Dm600 <age key file> /mnt/var/lib/sops-nix/key.txt
-sudo install -Dm600 /dev/stdin /mnt/var/lib/tailscale/authkey <<< 'tskey-auth-...'
-mkpasswd -m yescrypt | sudo install -Dm600 /dev/stdin /mnt/var/lib/kuro-password
-sudo umount /mnt
-```
+1. Plug the disk into a blue USB port, then the network cable, then power. No SD card.
+2. After about 3 minutes, `ssh pi.local` from the server (key login; `sudo` asks for the server's password).
+3. `tailscale login`, and open the printed link. In the Tailscale admin console, turn off key expiry for `pi`.
+
+**The Pi does not start.** A Pi 4 made before late 2020 may have a bootloader that cannot start from USB. With a
+screen on the HDMI port next to the power socket and no SD card, the bootloader shows what it tries; an old one
+never lists USB, or shows nothing. To update it:
+
+1. In Raspberry Pi Imager choose Raspberry Pi 4, then **Misc utility images**, **Bootloader**, **USB Boot**, and
+   write it to any SD card. The card is erased.
+2. Unplug the SSD, insert the card, power the Pi. A steadily fast-blinking green light or a green screen means done.
+3. Remove power and card, plug the SSD in again, power on.
 
 ## 2. First boot
 

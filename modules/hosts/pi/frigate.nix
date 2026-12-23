@@ -1,4 +1,5 @@
-let
+{config, ...}: let
+  inherit (config) piLink;
   # The ids that own the existing recordings on the server's disk. NFS maps by number, so both
   # hosts pin them.
   ids = {
@@ -15,7 +16,7 @@ in {
   # Frigate NVR for the Hikvision DS-IPC-B12HV2-IA (PoE, 1080p H.265 + G.711 audio), recording
   # only: motion but no object detection. go2rtc holds the only camera connection and restreams it on
   # 127.0.0.1:8554; Frigate copies the main stream to disk without decoding it.
-  # Recordings go to the server's HDD over NFS (base/storage-share.nix); the database, which must
+  # Recordings go to the server's HDD over NFS (hosts/server/frigate-share.nix); the database, which must
   # not live on NFS, stays on the Pi's own disk. UI: http://pi/ over the tailnet, Frigate login required.
   flake.modules.nixos.host-pi = {
     config,
@@ -128,6 +129,31 @@ in {
       };
     };
 
+    # Only this folder of the server's disk is exported, only over the link (link.nix).
+    fileSystems.${recordings} = {
+      device = "${piLink.server}:${recordings}";
+      fsType = "nfs";
+      options = [
+        "nfsvers=4.2"
+        "nosuid"
+        "nodev"
+        "noexec"
+        "noatime"
+        # Mounted on first access, so an absent server never delays boot.
+        "nofail"
+        "noauto"
+        "x-systemd.automount"
+        "x-systemd.mount-timeout=10s"
+        # A lost connection gives an I/O error within about 30 s instead of a hang. A slow
+        # disk does not: NFSv4 keeps waiting while the connection is up.
+        "soft"
+        "timeo=30"
+        "retrans=1"
+        # Stopped in reverse: unmount while the link is still up.
+        "x-systemd.after=wireguard-${piLink.interface}.service"
+      ];
+    };
+
     # Open segments are written here every second and moved to the share when complete.
     fileSystems."/var/cache/frigate" = {
       device = "tmpfs";
@@ -154,7 +180,7 @@ in {
       wantedBy = ["multi-user.target"];
       # The Pi has no clock battery, and segments are named by time.
       wants = ["time-sync.target"];
-      after = ["time-sync.target" "tailscaled.service"];
+      after = ["time-sync.target" "wireguard-${piLink.interface}.service"];
       upholds = ["frigate.service"];
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
