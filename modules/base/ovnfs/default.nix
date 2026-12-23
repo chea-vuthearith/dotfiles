@@ -63,6 +63,13 @@
       flakeIgnore = ["E501" "W503"];
       makeWrapperArgs = ["--prefix" "PATH" ":" (lib.makeBinPath [pkgs.ovnfs-unwrapped pkgs.git])];
     } (builtins.readFile ./ovnfs-gc.py);
+    ovnfs-ready = pkgs.writeShellScript "ovnfs-ready" ''
+      for _ in {1..200}; do
+        ${lib.getExe pkgs.netcat} -zU "$1" 2>/dev/null && exit
+        ${pkgs.coreutils}/bin/sleep 0.1
+      done
+      exit 1
+    '';
     # Last line of defence, as ovnfs has no quota: below 3 GiB free, with over 1 GiB of ovnfs state, stop the
     # daemon. What the checkouts hold is on disk already; processes inside them get errors. The next
     # `ovnfs` command (or login) starts it again.
@@ -107,6 +114,8 @@
         };
         Service = {
           ExecStart = "${ovnfs} serve --idle-exit 0";
+          # Started means it answers: an `ovnfs` command that comes earlier starts a second daemon, which fails.
+          ExecStartPost = "${ovnfs-ready} %S/ovnfs/admin.sock";
           # the first stop refuses while a process is inside a checkout, the second forces the unmount
           ExecStop = "${pkgs.runtimeShell} -c '${ovnfs} stop || ${ovnfs} stop'";
           Restart = "always";
