@@ -161,6 +161,9 @@ in {
         # document id. The default, full-session, re-sent the whole transcript every 3 turns (up to 3.8 MB): on the
         # local model a save outgrew Hindsight's 1 h task limit, and the queue never drained.
         hindsight.retainMode = "last-turn";
+        # Off: every new directory, throwaway ones included, got two mental models and two long local-model jobs
+        # (693 for 346 directories), which kept saves waiting. In a repo that deserves them: /memory mm seed.
+        hindsight.mentalModelAutoSeed = false;
         defaultThinkingLevel = "auto";
         checkpoint.enabled = true;
         # at a plan limit, wait for the reset. Needs usage credits off in the Claude account: with them on the
