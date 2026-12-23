@@ -1,11 +1,6 @@
-# Tern: Stencil's terminal. Closed source; every build.stencil.so download (the updater's too)
-# needs a Stencil login, so the tarball comes from requireFile. Every host pins it (below), so
-# garbage collection never drops it and rebuilds never need the network; the server's harmonia
-# cache serves it to the LAN. To bump: download the Linux x86_64 build from
-# https://build.stencil.so/tern, update version + sha256 below, run
-# `nix-store --add-fixed sha256 tern.tar.gz` on the server and `nsw` there first; the desktop
-# and laptop then fetch it from server.local on their `nsw`.
-# Tern's self-updater cannot write to the store; updates come through this file.
+# Tern: Stencil's terminal, fetched from its public downloads. Its self-updater cannot write to
+# the store; updates come through this file. To bump: take `file.url` and `file.sha256` from
+# https://build.stencil.so/api/products/tern/versions/<version>/linux-x86_64.
 #
 # Every host runs `tern remote serve` (UDP 8376, tailnet only: tailscale0 is the trusted
 # interface), so a Tern window on one host can attach to the sessions of the others. Logins are
@@ -25,14 +20,12 @@
   # herdr's prefix (base/herdr/config.toml), so its key table carries over
   prefix = "alt+w";
 in {
-  flake.modules.nixos.base = {pkgs, ...}: {
+  flake.modules.nixos.base = {...}: {
     # PAM service of `tern remote serve` logins (`tern remote install` writes /etc/pam.d/tern);
     # without it PAM falls back to NixOS's `other`, which denies everything
     security.pam.services.tern = {};
     # the user manager from boot, so tern-daemon (below) runs before any login
     users.users.${username}.linger = true;
-    # keep the tarball in every host's system closure: never garbage-collected; the server serves it
-    system.extraDependencies = [pkgs.tern.src];
     nixpkgs.overlays = [
       (final: _prev: {
         # ABKit: Stencil's WPE WebKit engine for Tern's browser blocks (and omp's webkit browser).
@@ -70,15 +63,11 @@ in {
         tern = final.stdenv.mkDerivation (finalAttrs: {
           pname = "tern";
           version = "0.9.41";
-          src = final.requireFile {
+          src = final.fetchurl {
+            # the name keeps the store path, so units running this build do not restart
             name = "tern.tar.gz";
-            sha256 = "1i354j708wjj3wjqvdp1l3nwja97qvsa6br40291m9a38cp4bm2l";
-            message = ''
-              Tern ${finalAttrs.version} is behind a Stencil login. Download the Linux x86_64
-              build from https://build.stencil.so/tern, then on the server run:
-                nix-store --add-fixed sha256 tern.tar.gz
-              and `nsw` it (the desktop and laptop substitute it from server.local).
-            '';
+            url = "https://dl.stencil.so/builds/tern/20261201-103505-efce075/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
+            hash = "sha256-VNRFLkNDpRqSACQvo/TGJynJ7aDhto0lH1JyBI4kZcQ=";
           };
           sourceRoot = "tern";
           nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems final.makeBinaryWrapper];
