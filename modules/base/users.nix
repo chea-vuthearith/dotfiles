@@ -1,7 +1,7 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  flake.modules.nixos.base = {pkgs, ...}: {
+  flake.modules.nixos.core = {pkgs, ...}: {
     security.sudo = {
       enable = true;
       extraConfig = ''

@@ -22,7 +22,7 @@
   in
     inputs.nixpkgs.lib.nixosSystem {
       lib = hostLib;
-      system = "x86_64-linux";
+      inherit (host) system;
       modules =
         pick "nixos"
         ++ [
@@ -41,9 +41,16 @@ in {
   options.hosts = lib.mkOption {
     description = "NixOS hosts, keyed by hostname.";
     type = lib.types.attrsOf (lib.types.submodule {
-      options.profiles = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        description = "flake.modules names to import, e.g. [\"base\" \"desktop\"].";
+      options = {
+        system = lib.mkOption {
+          type = lib.types.str;
+          default = "x86_64-linux";
+          description = "Platform the host runs on.";
+        };
+        profiles = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          description = "flake.modules names to import, e.g. [\"core\" \"base\" \"desktop\"].";
+        };
       };
     });
   };

@@ -1,5 +1,5 @@
 {config, ...}: {
-  hosts.server.profiles = ["base"];
+  hosts.server.profiles = ["core" "base"];
   flake.modules.nixos.host-server = {
     # Headless host: user timers (warm-claude) have to fire without a login session.
     users.users.${config.username}.linger = true;

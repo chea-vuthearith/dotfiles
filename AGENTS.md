@@ -10,7 +10,7 @@
 - If you find yourself in `~/dotfiles` with changes or off `main`, stop and move the work to a worktree before continuing.
 
 ## Project Overview
-NixOS + home-manager configuration for one user (`kuro`) on three hosts: `laptop`, `desktop` (both workstation, Hyprland + DankMaterialShell) and `server` (headless old laptop). One flake, all hosts `x86_64-linux`, nixpkgs `nixos-unstable`.
+NixOS + home-manager configuration for one user (`kuro`) on four hosts: `laptop`, `desktop` (both workstation, Hyprland + DankMaterialShell), `server` (headless old laptop) and `pi` (Raspberry Pi 4 camera recorder, not set up yet). One flake, `x86_64-linux` except `pi` (`aarch64-linux`, `hosts.<h>.system`), nixpkgs `nixos-unstable`.
 
 ## Architecture & Data Flow
 Dendritic layout: **flake-parts + import-tree, one file per feature**.
@@ -19,20 +19,20 @@ Dendritic layout: **flake-parts + import-tree, one file per feature**.
 flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-parts module
   feature file ─► flake.modules.nixos.<profile>       (NixOS module)
                └► flake.modules.homeManager.<profile> (home-manager module for the user)
-  modules/hosts/<h>/default.nix ─► hosts.<h>.profiles = ["base" "desktop"]
+  modules/hosts/<h>/default.nix ─► hosts.<h>.profiles = ["core" "base" "desktop"]
   modules/flake/hosts.nix ─► nixosConfigurations.<h> = nixosSystem {
         modules of every profile in hosts.<h>.profiles ++ ["host-<h>"],
         home-manager.users.kuro.imports = matching homeManager modules }
 ```
 
-- Profiles: `base` (all hosts), `desktop` (laptop + desktop), `host-<name>` (one host). Missing profile/class combos are skipped silently.
+- Profiles: `core` (all hosts: nix, sops, tailscale, user, zram/earlyoom), `base` (all but `pi`: shell, agent tooling, languages), `desktop` (laptop + desktop), `host-<name>` (one host). Missing profile/class combos are skipped silently.
 - A feature owns **everything** about itself in one file, across classes and profiles: packages, overlay, `nix.settings` caches, firewall ports, user groups, HM config, aliases. Example: `modules/base/aria2.nix` publishes `homeManager.base` (CLI), `nixos.desktop` (daemon + `aria2` group) and `homeManager.desktop` (secret, symlink).
 - Never define the same feature in two files or per host when it can be shared. Host files hold only real differences (hardware, monitors, IPs, power).
 - Flake-level options (`modules/flake/meta.nix`): `config.username` (`"kuro"`), `config.repoDir` (`/home/kuro/dotfiles`). Read them in the **outer** function.
 
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
-- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp), `langs/*` (toolchains + LSPs).
+- `modules/base/` – every host but `pi`, plus the `core` files (`nix`, `secrets`, `storage`, `tailscale`, `users`): nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp), `langs/*` (toolchains + LSPs).
 - `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, `omp/RULES.md` (rules that also reach task subagents), and agent skills in `skills/` plus upstream `herdr`.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
@@ -42,6 +42,7 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 ```sh
 # build a host (no --impure; hardware configs are in-repo)
 nix build --no-link .#nixosConfigurations.<laptop|desktop|server>.config.system.build.toplevel
+# `pi` is aarch64: evaluate it anywhere; scripts/pi-image.sh builds its disk image under emulation
 # fail on any evaluation warning
 nix eval --no-eval-cache --option abort-on-warn true --raw .#nixosConfigurations.<h>.config.system.build.toplevel.drvPath
 # inspect a merged value
@@ -101,4 +102,4 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.
 
 ## Testing & QA
-No tests, CI or `checks`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).
+No tests, CI or `checks`. Before pushing, build and run the `abort-on-warn` eval for all hosts (commands above; `core` files affect all four, other `base/` files all but `pi`; `pi` is evaluated only), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).

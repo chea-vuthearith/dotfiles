@@ -9,7 +9,8 @@
 # those keys are listed in `mobileKeys` and allowed by fingerprint.
 {config, ...}: let
   inherit (config) username;
-  hostNames = builtins.attrNames config.hosts;
+  # hosts that run Tern (`base`)
+  hostNames = builtins.filter (h: builtins.elem "base" config.hosts.${h}.profiles) (builtins.attrNames config.hosts);
   # Who may log in through `tern remote serve`: this tailnet's owner, as the local user.
   tailscaleLogin = "cheavuthearith0@gmail.com";
   # Tern mobile device keys (the app's Add host › This device › Copy), with their fingerprints

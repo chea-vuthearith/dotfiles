@@ -1,7 +1,7 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  flake.modules.nixos.base = {...}: {
+  flake.modules.nixos.core = {...}: {
     nixpkgs.config.allowUnfree = true;
     nix = {
       settings = {

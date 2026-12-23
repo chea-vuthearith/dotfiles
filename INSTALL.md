@@ -52,6 +52,26 @@ reboot
 If NixOS is already installed (any config), clone to `~/dotfiles` and run `scripts/bootstrap.sh <host>`
 instead. That runs `nixos-rebuild switch`.
 
+### Raspberry Pi (`pi`)
+
+Not tried on the hardware yet. `scripts/pi-image.sh` builds the disk image; the same image goes on an SD
+card or a USB SSD:
+
+```sh
+scripts/pi-image.sh                                    # writes ~/pi-image/*.img.zst
+zstd -dc ~/pi-image/*.img.zst | sudo dd of=/dev/<disk> bs=4M conv=fsync status=progress
+```
+
+Before the first boot, mount the partition labelled `NIXOS_SD` and place three root-only files on it:
+
+```sh
+sudo mount -L NIXOS_SD /mnt
+sudo install -Dm600 <age key file> /mnt/var/lib/sops-nix/key.txt
+sudo install -Dm600 /dev/stdin /mnt/var/lib/tailscale/authkey <<< 'tskey-auth-...'
+mkpasswd -m yescrypt | sudo install -Dm600 /dev/stdin /mnt/var/lib/kuro-password
+sudo umount /mnt
+```
+
 ## 2. First boot
 
 Log in as `kuro`. The hot-reload symlinks already resolve because `~/dotfiles` exists. Commit any hardware
