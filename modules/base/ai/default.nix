@@ -157,6 +157,10 @@ in {
         };
         memory.backend = "hindsight";
         hindsight.apiUrl = "http://server:8888";
+        # Retain only the last 3 turns plus 2 of overlap (median ~8k chars, 3 extraction calls), each under its own
+        # document id. The default, full-session, re-sent the whole transcript every 3 turns (up to 3.8 MB): on the
+        # local model a save outgrew Hindsight's 1 h task limit, and the queue never drained.
+        hindsight.retainMode = "last-turn";
         defaultThinkingLevel = "auto";
         checkpoint.enabled = true;
         # at a plan limit, wait for the reset. Needs usage credits off in the Claude account: with them on the
