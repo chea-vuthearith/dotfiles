@@ -1,6 +1,7 @@
-# Tern: Stencil's terminal, fetched from its public downloads. Its self-updater cannot write to
-# the store; updates come through this file. To bump: take `file.url` and `file.sha256` from
-# https://build.stencil.so/api/products/tern/versions/<version>/linux-x86_64.
+# Tern: Stencil's terminal, fetched from its GitHub releases. Its self-updater cannot write to
+# the store; updates come through this file (each release lists its hashes in SHA256SUMS.txt).
+# A `tern remote serve` of a newer build replaces the running daemon in place as it starts:
+# panes and their programs stay, windows reconnect.
 #
 # Every host runs `tern remote serve` (UDP 8376, tailnet only: tailscale0 is the trusted
 # interface), so a Tern window on one host can attach to the sessions of the others. Logins are
@@ -62,12 +63,10 @@ in {
 
         tern = final.stdenv.mkDerivation (finalAttrs: {
           pname = "tern";
-          version = "0.9.41";
+          version = "1.0.2";
           src = final.fetchurl {
-            # the name keeps the store path, so units running this build do not restart
-            name = "tern.tar.gz";
-            url = "https://dl.stencil.so/builds/tern/20261201-103505-efce075/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
-            hash = "sha256-VNRFLkNDpRqSACQvo/TGJynJ7aDhto0lH1JyBI4kZcQ=";
+            url = "https://github.com/stencil-hq/tern/releases/download/v${finalAttrs.version}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
+            hash = "sha256-NGXfcuDQF6ykElnilY/edklBXGs4fJDXm1Hfv5K0Bbo=";
           };
           sourceRoot = "tern";
           nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems final.makeBinaryWrapper];
@@ -108,8 +107,8 @@ in {
           ];
           meta = {
             description = "Stencil's multiplexing terminal";
-            homepage = "https://build.stencil.so/tern";
-            license = final.lib.licenses.unfree;
+            homepage = "https://github.com/stencil-hq/tern";
+            license = final.lib.licenses.mit;
             sourceProvenance = [final.lib.sourceTypes.binaryNativeCode];
             platforms = ["x86_64-linux"];
             mainProgram = "tern";
