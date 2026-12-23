@@ -56,7 +56,7 @@ wipefs -qa "$disk"
 sfdisk -q --wipe always --wipe-partitions always "$disk" <<EOF
 label: dos
 start=4MiB, size=512MiB, type=c, bootable
-type=83
+start=516MiB, type=83
 EOF
 udevadm settle
 mkfs.vfat -F 32 -n PI-BOOT "$disk-part1" >/dev/null
@@ -67,8 +67,11 @@ mount -o umask=0077 "$disk-part1" "$mnt/boot"
 
 echo "Installing the system"
 nix copy --derivation --no-check-sigs --to "$mnt" "$system"
+# A user namespace that maps every system user, so nix can use its build users inside. Bash starts
+# again once the ids are mapped: only then does it get root's rights in the namespace.
 # shellcheck disable=SC2016  # expanded by the inner shell
-env mnt="$mnt" system="$system" hook="$hook" qemu="$qemu" unshare --user --map-root-user --mount --pid --fork bash -euo pipefail -c '
+env mnt="$mnt" system="$system" hook="$hook" qemu="$qemu" \
+  unshare --user --mount bash -c 'until [[ $(id -u) == 0 ]]; do sleep 0.1; done; exec bash -euo pipefail -c "$1"' _ '
   mount -t binfmt_misc none /proc/sys/fs/binfmt_misc
   # ELF header of a 64-bit little-endian aarch64 program. F: open the emulator now, so the
   # build sandbox and the chroot do not have to contain it.
@@ -76,7 +79,7 @@ env mnt="$mnt" system="$system" hook="$hook" qemu="$qemu" unshare --user --map-r
   mask="\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\x00\xff\xfe\xff\xff\xff"
   printf %s ":aarch64:M::$magic:$mask:$qemu/bin/qemu-aarch64:F" >/proc/sys/fs/binfmt_misc/register
 
-  out=$(nix build --store "$mnt" --option build-users-group "" --option extra-platforms aarch64-linux \
+  out=$(nix build --store "$mnt" --option extra-platforms aarch64-linux \
     --option filter-syscalls false --option keep-outputs false --cores 2 --max-jobs 2 \
     --no-link --print-out-paths "$system^out")
   nix-env --store "$mnt" -p "$mnt/nix/var/nix/profiles/system" --set "$out"
@@ -85,7 +88,12 @@ env mnt="$mnt" system="$system" hook="$hook" qemu="$qemu" unshare --user --map-r
   mount --rbind /proc "$mnt/proc"
   mount --rbind /dev "$mnt/dev"
   chroot "$mnt" "$hook" "$out"
-'
+' &
+builder=$!
+until [[ $(readlink /proc/$builder/ns/user) != "$(readlink /proc/$$/ns/user)" ]]; do sleep 0.1; done
+echo "0 0 65536" >/proc/$builder/uid_map
+echo "0 0 65536" >/proc/$builder/gid_map
+wait $builder
 touch "$mnt/etc/NIXOS"
 nix-collect-garbage --store "$mnt" >/dev/null
 

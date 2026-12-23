@@ -173,35 +173,44 @@ in {
     ];
 
     # Frigate's cleanup threads die for good on the first I/O error, and it would record onto
-    # the Pi's own disk if the share were missing at start. So it runs only while this unit is up:
-    # BindsTo stops it when the share stops answering, Upholds starts it again afterwards.
+    # the Pi's own disk if the share were missing at start. So nothing but this unit starts it,
+    # and it runs only while the share answers. The Pi has no clock battery and segments are
+    # named by time, so the first start also waits for a time server (link.nix).
     systemd.services.frigate-storage = {
       description = "Run Frigate only while the recordings share answers";
       wantedBy = ["multi-user.target"];
-      # The Pi has no clock battery, and segments are named by time.
-      wants = ["time-sync.target"];
-      after = ["time-sync.target" "wireguard-${piLink.interface}.service"];
-      upholds = ["frigate.service"];
-      unitConfig.StartLimitIntervalSec = 0;
+      path = [config.systemd.package];
+      script = ''
+        state=
+        while true; do
+          if [[ ! -e /run/systemd/timesync/synchronized ]]; then
+            new="waiting for a time server"
+          elif ! ${storageUp}; then
+            new="${recordings} does not answer"
+          else
+            new=up
+          fi
+          [[ $new == "$state" ]] || echo "$new"
+          state=$new
+          if [[ $state == up ]]; then
+            systemctl start --no-block frigate
+          else
+            systemctl stop frigate
+          fi
+          sleep 10
+        done
+      '';
       serviceConfig = {
-        ExecStartPre = storageUp;
-        ExecStart = pkgs.writeShellScript "frigate-storage-watch" ''
-          while ${storageUp}; do ${pkgs.coreutils}/bin/sleep 10; done
-          echo "${recordings} stopped answering" >&2
-          exit 1
-        '';
         Restart = "always";
         RestartSec = "10s";
       };
     };
-    systemd.additionalUpstreamSystemUnits = ["systemd-time-wait-sync.service"];
-    systemd.services.systemd-time-wait-sync.wantedBy = ["time-sync.target"];
-
     systemd.services.frigate = {
-      bindsTo = ["frigate-storage.service"];
-      after = ["frigate-storage.service"];
       wantedBy = lib.mkForce []; # started by frigate-storage
-      serviceConfig.ReadWritePaths = [recordings];
+      serviceConfig = {
+        ExecStartPre = lib.mkBefore [storageUp];
+        ReadWritePaths = [recordings];
+      };
     };
     systemd.services.go2rtc = {
       serviceConfig.EnvironmentFile = config.sops.templates.go2rtc-env.path;
