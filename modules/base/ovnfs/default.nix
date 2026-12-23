@@ -2,9 +2,9 @@
 # in under a second without copying it. One FUSE daemon per user serves them all; its state (what the
 # checkouts wrote) is in ~/.local/state/ovnfs. `ovnfs help` for the commands.
 #
-# `ovnfs` is a zsh alias, not a package on PATH: omp turns its ovnfs support on for every agent as soon as
-# it finds the binary there (a prompt section that says to use it instead of git worktrees, and ovnfs-backed
-# isolated subagents). ovnfs-gc has no such effect and is on PATH.
+# omp turns its own ovnfs support on for every agent when it finds the binary (a prompt section that says to
+# use it instead of git worktrees, and ovnfs-backed isolated subagents); `ovnfs.path` in ai/default.nix keeps
+# that off. Agents use ovnfs through the skill in ai/skills/ovnfs.
 #
 # To bump: version + hash (ovnfs_<version>_checksums.txt on the GitHub release). omp speaks one admin protocol
 # generation (`ovnfs --json status`: "version"); check it against omp's src/ovnfs/client.ts. ovnfs-gc reads
@@ -88,8 +88,7 @@
       '';
     };
   in {
-    home.packages = [ovnfs-gc];
-    programs.zsh.shellAliases.ovnfs = lib.getExe pkgs.ovnfs;
+    home.packages = [pkgs.ovnfs ovnfs-gc];
 
     home.file.".o2/ovnfs.yml".text = ''
       # Written files go straight to disk. With the default 64M, a daemon that dies (earlyoom, a crash) loses

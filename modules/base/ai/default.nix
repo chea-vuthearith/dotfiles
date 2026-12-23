@@ -15,6 +15,7 @@ in {
     # Agent skills for omp.
     # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
+    # ovnfs: throwaway checkouts and their cleanup;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
     skills =
@@ -23,6 +24,7 @@ in {
         orchestrator = ./skills/orchestrator;
         spec-cycle = ./skills/spec-cycle;
         gh-stack = ./skills/gh-stack;
+        ovnfs = ./skills/ovnfs;
         gh-attach = "${pkgs.gh-attach.src}/skills/gh-attach";
         writing = ./skills/writing;
         pr-description = ./skills/pr-description;
@@ -182,6 +184,9 @@ in {
         tools.artifactTailLines = 60;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
+        # A path that does not exist turns omp's own ovnfs support off. Otherwise it finds `ovnfs` on PATH and tells
+        # every agent to use it instead of worktrees, against the `wt` rule. The ovnfs skill says when to use it.
+        ovnfs.path = "/var/empty/ovnfs";
         # github tool: issues, PRs, diffs, search, checkout, push and Actions through gh, instead of raw gh in bash
         github.enabled = true;
         # the "orchestrate" keyword's hidden notice says never stop until done; it fights the spec-cycle skill's wait for "go"
