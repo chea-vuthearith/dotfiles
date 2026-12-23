@@ -26,7 +26,8 @@ in {
       "/boot" = {
         device = "/dev/disk/by-label/PI-BOOT";
         fsType = "vfat";
-        options = ["umask=0077" "nofail"];
+        # Mounted only while a deploy writes to it: FAT does not survive a power cut mid-write.
+        options = ["umask=0077" "nofail" "noauto" "x-systemd.automount" "x-systemd.idle-timeout=1min"];
       };
     };
     services.journald.settings.Journal.Storage = "volatile";

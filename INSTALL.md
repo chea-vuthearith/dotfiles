@@ -62,7 +62,8 @@ lsblk -bdo NAME,MODEL,SIZE,TRAN; ls -l /dev/disk/by-id/usb-*
 scripts/pi-install.sh /dev/disk/by-id/usb-<name> '<model>' <bytes>
 ```
 
-It copies the shared age key, the Pi's WireGuard key and the server's password hash for `kuro` onto the disk.
+A first run takes about an hour, most of it one Go program (`sops-install-secrets`) that no binary cache has
+and that is compiled under emulation. It copies the shared age key, the Pi's WireGuard key and the server's password hash for `kuro` onto the disk.
 Then, on the Pi:
 
 1. Plug the disk into a blue USB port, then the network cable, then power. No SD card.

@@ -114,7 +114,7 @@ fsck.vfat -n "$disk-part1"
 e2fsck -fn "$disk-part2"
 mount -o ro "$disk-part2" "$mnt"
 mount -o ro "$disk-part1" "$mnt/boot"
-nix store verify --store "local?root=$mnt&read-only=true" --all --no-trust
+nix --extra-experimental-features read-only-local-store store verify --store "local?root=$mnt&read-only=true" --all --no-trust
 cmp /var/lib/sops-nix/key.txt "$mnt/var/lib/sops-nix/key.txt"
 cmp /etc/wireguard/pi-link/pi.key "$mnt/etc/wireguard/pi-link/pi.key"
 prefix=$(sed -n 's/^os_prefix=//p' "$mnt/boot/config.txt")

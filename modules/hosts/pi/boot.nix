@@ -16,7 +16,8 @@
       export PATH=${lib.makeBinPath [pkgs.coreutils pkgs.gnused pkgs.util-linux]}
       system=$(readlink -f "$1")
       boot=/boot
-      mountpoint -q $boot || { echo "$boot is not mounted; the next boot would use the old system" >&2; exit 1; }
+      # Opening it triggers the automount.
+      [[ $(stat -f -c %T $boot/.) == msdos ]] || { echo "$boot is not mounted; the next boot would use the old system" >&2; exit 1; }
 
       name=$(basename "$system" | cut -c1-12)
       current=$(sed -n 's|^os_prefix=\(.*\)/$|\1|p' $boot/config.txt 2>/dev/null || true)
