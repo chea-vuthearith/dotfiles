@@ -1,6 +1,6 @@
 ---
 name: ovnfs
-description: "Open throwaway copy-on-write checkouts of a folder with ovnfs, and clean them up or free the disk they use. Use for a risky experiment or a test beside someone's work, when asked to clean up ovnfs checkouts or ovnfs storage, or when `ovnfs` says the disk is too full; not for PR branches, which use `wt`."
+description: "Open throwaway copy-on-write checkouts of a folder with ovnfs, turn a good experiment into a worktree and PR, and clean up checkouts or the disk they use. Use to try or compare ideas, to review or run someone's branch, to test next to uncommitted changes, when asked to clean up ovnfs checkouts or storage, or when `ovnfs` says the disk is too full. Work that ends in a PR uses `wt`."
 ---
 
 # ovnfs checkouts
@@ -10,11 +10,16 @@ there until you apply them.
 
 ## `wt` or ovnfs
 
-| Need | Use |
+| Work | Use |
 |---|---|
-| A branch that becomes a PR, or work that lasts more than a day | `wt add` |
-| Try something, run a build or test beside uncommitted work, then throw it away or apply it | `ovnfs new` |
-| Heavy file writing (large builds, many small files) | `wt add`: writes in a checkout are several times slower |
+| Ends in a PR or a stack | `wt add` |
+| Lasts over a day, or must survive a reboot | `wt add` |
+| Heavy builds, installs, long test suites (file writes in a checkout are 5 to 10 times slower) | `wt add` |
+| Try an idea, or compare versions of it (one checkout each) | `ovnfs new` |
+| Review or run someone's branch | `ovnfs new --rev <branch>` |
+| Test next to uncommitted changes, with `node_modules` ready | `ovnfs new` |
+
+An experiment that turns out well moves to a worktree; see below.
 
 ## Open, apply, remove
 ```sh
@@ -33,6 +38,35 @@ ovnfs rm <name>                          # as soon as you are done
   them away since, copy the files over.
 - A checkout has no `.venv`. Run `uv sync` in it.
 - It isolates files, not processes: absolute paths, ports and databases are the real ones.
+
+## Turn an experiment into a PR
+Do not use `ovnfs apply` or `land` for this: both write into the original folder. Take the diff to a new worktree
+instead. It holds the experiment's changes, committed or not, without the folder's own uncommitted ones.
+
+```sh
+cd <folder> && wt add -b <branch> <path> <base> --for "<purpose>"   # base: what the PR targets
+cd <path> && ovnfs diff <name> --binary | git apply --3way --index
+```
+
+Exit 0: everything is in and staged. "Falling back to direct application" is normal. Exit 1:
+
+| `git status` shows | Do |
+|---|---|
+| `UU` files | The base changed the same lines. Resolve the conflict markers |
+| Nothing | The experiment edited lines or files that exist only as uncommitted work in the folder. Run `ovnfs diff <name> --binary \| git apply --reject --index`: it applies the rest, writes refused hunks to `*.rej`, and names files it skipped. Redo those by hand, leave the folder owner's lines out, delete the `.rej` files |
+
+Then check that no file is missing, commit, and remove the checkout:
+
+```sh
+git add -A
+diff <(ovnfs diff <name> --name-only | sort) \
+  <(git -c core.quotePath=false diff --cached --no-renames --name-only | sort)   # no output: all there
+git commit
+ovnfs rm <name> --force   # --force: it may hold commits, which the diff already carried over
+```
+
+Ignored files (`.env`, notes) are not in the diff; copy the ones you need before `rm`. The PR gets one commit, not
+the experiment's history.
 
 ## Clean up
 `ovnfs-gc` runs every 6 hours. It removes a checkout only when nothing changed in it for 24 hours, no process
