@@ -8,7 +8,7 @@
   # loads nss-mdns), so `.local` must be answered by the DNS server in resolv.conf. With
   # resolved that is its 127.0.0.53 stub, which sends `.local` to mDNS only; before, the
   # query went to MagicDNS/the ISP, which answered desktop.local with a public IP.
-  flake.modules.nixos.base = {
+  flake.modules.nixos.core = {
     services.resolved = {
       enable = true;
       settings.Resolve.MulticastDNS = true;

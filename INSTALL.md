@@ -52,6 +52,33 @@ reboot
 If NixOS is already installed (any config), clone to `~/dotfiles` and run `scripts/bootstrap.sh <host>`
 instead. That runs `nixos-rebuild switch`.
 
+### Raspberry Pi (`pi`)
+
+Attach the disk (USB SSD, or an SD card in a USB reader) to the server and install onto it. This erases the
+disk; the script stops unless name, model and size match:
+
+```sh
+lsblk -bdo NAME,MODEL,SIZE,TRAN; ls -l /dev/disk/by-id/usb-*
+scripts/pi-install.sh /dev/disk/by-id/usb-<name> '<model>' <bytes>
+```
+
+A first run takes about an hour, most of it one Go program (`sops-install-secrets`) that no binary cache has
+and that is compiled under emulation. It copies the shared age key, the Pi's WireGuard key and the server's password hash for `kuro` onto the disk.
+Then, on the Pi:
+
+1. Plug the disk into a blue USB port, then the network cable, then power. No SD card.
+2. After about 3 minutes, `ssh pi.local` from the server (key login; `sudo` asks for the server's password).
+3. `tailscale login`, and open the printed link. In the Tailscale admin console, turn off key expiry for `pi`.
+
+**The Pi does not start.** A Pi 4 made before late 2020 may have a bootloader that cannot start from USB. With a
+screen on the HDMI port next to the power socket and no SD card, the bootloader shows what it tries; an old one
+never lists USB, or shows nothing. To update it:
+
+1. In Raspberry Pi Imager choose Raspberry Pi 4, then **Misc utility images**, **Bootloader**, **USB Boot**, and
+   write it to any SD card. The card is erased.
+2. Unplug the SSD, insert the card, power the Pi. A steadily fast-blinking green light or a green screen means done.
+3. Remove power and card, plug the SSD in again, power on.
+
 ## 2. First boot
 
 Log in as `kuro`. The hot-reload symlinks already resolve because `~/dotfiles` exists. Commit any hardware

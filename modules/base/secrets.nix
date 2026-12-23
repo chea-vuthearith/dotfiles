@@ -6,7 +6,7 @@
   # Bootstrap stub (`inputs.secrets.bootstrap = true`, scripts/bootstrap.sh): secret paths stay
   # declared so consumers evaluate, but nothing is validated or decrypted; consumers start once
   # a real `nsw` runs.
-  flake.modules.nixos.base = {lib, ...}: let
+  flake.modules.nixos.core = {lib, ...}: let
     bootstrap = inputs.secrets.bootstrap or false;
   in {
     imports = [inputs.sops-nix.nixosModules.sops];

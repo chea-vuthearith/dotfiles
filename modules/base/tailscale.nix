@@ -1,7 +1,7 @@
 {config, ...}: let
   inherit (config) username;
 in {
-  flake.modules.nixos.base = {...}: let
+  flake.modules.nixos.core = {...}: let
     # Root-only, outside the world-readable nix store. Create once per host:
     #   sudo install -m600 /dev/stdin /var/lib/tailscale/authkey <<< 'tskey-auth-...'
     authKeyFile = "/var/lib/tailscale/authkey";

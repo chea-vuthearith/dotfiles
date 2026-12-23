@@ -1,6 +1,7 @@
 {config, ...}: let
-  # Tailscale SSH targets (MagicDNS names = host names). Each host lists every other one.
-  devices = builtins.attrNames config.hosts;
+  # Tailscale SSH targets (MagicDNS names = host names): the hosts that run herdr (`base`). Each lists
+  # every other one.
+  devices = builtins.filter (h: builtins.elem "base" config.hosts.${h}.profiles) (builtins.attrNames config.hosts);
 in {
   flake.modules.homeManager.base = {
     pkgs,
