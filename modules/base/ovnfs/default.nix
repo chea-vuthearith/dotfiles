@@ -111,6 +111,8 @@
           Description = "ovnfs checkouts at ~/checkouts";
           # see the bump note above
           X-SwitchMethod = "keep-old";
+          # keep retrying: checkouts are unusable while it is down
+          StartLimitIntervalSec = 0;
         };
         Service = {
           ExecStart = "${ovnfs} serve --idle-exit 0";
