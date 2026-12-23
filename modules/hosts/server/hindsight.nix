@@ -29,6 +29,10 @@
           HINDSIGHT_API_LLM_OLLAMA_NUM_CTX = "8192";
           # Reflect assumes 100k and Ollama silently cuts the prompt; split at 6k to leave room for tools and the answer.
           HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS = "6000";
+          # The model sometimes repeats itself without end. Uncapped, such a chunk ran into the 2 min timeout four times
+          # per try and held every other save up. At the cap Hindsight splits the chunk in half and extracts each half.
+          # Healthy extractions stay under 2000 tokens. RETAIN_MAX_COMPLETION_TOKENS can't go below the chunk size (3000).
+          HINDSIGHT_API_RETAIN_LLM_EXTRA_BODY = builtins.toJSON {options.num_predict = 2048;};
           HINDSIGHT_API_LLM_MAX_CONCURRENT = "1";
           # Two tasks, one slot reserved for retain: a queue of mental-model refreshes can never block saves, and
           # saves can't block refreshes for good. Not more: all tasks share one Ollama request at a time, and with
