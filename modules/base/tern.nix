@@ -235,7 +235,7 @@ in {
       paste.confirm = false;
       # web links open in the system's default browser, not a browser block;
       # alt+click still opens one in Tern (Settings › General › Links › Open web links in)
-      link_target = "browser";
+      link_target = "Browser";
       keybinds =
         {
           # Ghostty's (desktop/ghostty): keys it leaves to the programs in it
