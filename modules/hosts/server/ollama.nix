@@ -24,6 +24,14 @@
       serviceConfig = {
         Nice = 10;
         CPUWeight = 20;
+        # The runner normally holds ~1.6 GB anonymous memory plus ~0.8 GB of mapped weights for its CPU layers
+        # (the unit measured 2.1–3.3 GB with page cache), but it has grown to 6+ GB with 4.9 GB in swap. At that
+        # size earlyoom killed it server-wide (76 earlyoom entries name llama-server in 14 days), taking other
+        # processes along. These caps make the kernel kill only the runner inside this unit; Ollama starts a
+        # fresh one on the next request (6–22 s).
+        MemoryHigh = "3584M";
+        MemoryMax = "4G";
+        MemorySwapMax = "1G";
       };
     };
   };
