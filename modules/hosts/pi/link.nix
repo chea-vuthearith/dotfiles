@@ -111,7 +111,18 @@ in {
         };
       };
       systemd.services = skipWithoutKey "${keyDir}/pi.key" "wireguard-${link.interface}-peer-server-refresh";
-      networking.timeServers = [link.server "0.nixos.pool.ntp.org" "1.nixos.pool.ntp.org"];
+      # chrony, not timesyncd: it asks all sources side by side, so an unreachable pool does not
+      # delay the server's answer (timesyncd took 3 minutes after a restart without internet).
+      services.chrony = {
+        enable = true;
+        enableRTCTrimming = false;
+        servers = []; # not the default pool list: the lines below
+        extraFlags = ["-s"]; # start from the time of the last run, there is no clock battery
+        extraConfig = ''
+          server ${link.server} iburst minpoll 4 prefer trust
+          pool nixos.pool.ntp.org iburst
+        '';
+      };
     };
   };
 }

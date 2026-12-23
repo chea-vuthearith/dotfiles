@@ -179,13 +179,12 @@ in {
     systemd.services.frigate-storage = {
       description = "Run Frigate only while the recordings share answers";
       wantedBy = ["multi-user.target"];
-      path = [config.systemd.package];
+      path = [config.systemd.package pkgs.chrony];
       script = ''
+        until chronyc -n waitsync 1 0 0 1 >/dev/null; do sleep 5; done
         state=
         while true; do
-          if [[ ! -e /run/systemd/timesync/synchronized ]]; then
-            new="waiting for a time server"
-          elif ! ${storageUp}; then
+          if ! ${storageUp}; then
             new="${recordings} does not answer"
           else
             new=up
