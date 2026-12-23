@@ -720,17 +720,40 @@ def chat_commitment(item, c, today):
 # ---------------------------------------------------------------- meetings (Gemini notes)
 
 
-def fetch_meetings(token, since, my_names, today):
+MEETING_RETRY = dt.timedelta(days=7)
+
+
+def fetch_meetings(token, since, my_names, today, failures, problems, now):
     """Action items naming the user in "Notes by Gemini" docs created since `since`. The docs end
     with a "Suggested next steps" list of "<Name> will ..." lines. Yields (createdTime, items)
-    per doc. A failed export raises, so the caller's cursor stays before that doc and the next
-    run reads it again."""
-    q = f"name contains 'Notes by Gemini' and mimeType = 'application/vnd.google-apps.document' and createdTime > '{since.strftime('%Y-%m-%dT%H:%M:%S')}' and trashed = false"
-    files = paged(token, "https://www.googleapis.com/drive/v3/files", "files", {"q": q, "orderBy": "createdTime", "fields": "nextPageToken,files(id,name,webViewLink,createdTime)"})
-    for f in files:
+    per doc; createdTime is None for a doc retried from `failures`, so the cursor never moves back.
+    A doc whose export fails goes into `failures` ({doc id: {"file", "since"}}, updated in place)
+    and is retried first on every later run, with a line in `problems` each run, until it exports
+    or MEETING_RETRY has passed since its first failure; then it is dropped with a final report."""
+
+    def export(f):
         req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{f['id']}/export?mimeType=text/plain", headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, timeout=60) as r:
-            text = r.read().decode("utf-8-sig")
+            return r.read().decode("utf-8-sig")
+
+    retry = [(x["file"], dt.datetime.fromisoformat(x["since"])) for x in failures.values()]
+    q = f"name contains 'Notes by Gemini' and mimeType = 'application/vnd.google-apps.document' and createdTime > '{since.strftime('%Y-%m-%dT%H:%M:%S')}' and trashed = false"
+    files = paged(token, "https://www.googleapis.com/drive/v3/files", "files", {"q": q, "orderBy": "createdTime", "fields": "nextPageToken,files(id,name,webViewLink,createdTime)"})
+    for f, first in [*retry, *((f, None) for f in files if f["id"] not in failures)]:
+        try:
+            text = export(f)
+        except Exception as e:
+            if first is None:
+                failures[f["id"]] = {"file": {k: f[k] for k in ("id", "name", "webViewLink", "createdTime")}, "since": now.isoformat()}
+                problems.append(f"meeting {f['name']}: export failed, retried next run ({e})")
+                yield f["createdTime"], []
+            elif now - first >= MEETING_RETRY:
+                del failures[f["id"]]
+                problems.append(f"meeting {f['name']}: gave up after {MEETING_RETRY.days} days of failed exports, its action items are not filed ({e}); {f['webViewLink']}")
+            else:
+                problems.append(f"meeting {f['name']}: export still failing since {first:%Y-%m-%d %H:%M}, retried next run ({e})")
+            continue
+        failures.pop(f["id"], None)
         # "Next steps" (older docs: "Suggested next steps") lists "* [[First] Last] Action: detail" lines,
         # up to the "Want to see more?" footer.
         steps = re.split(r"(?im)^\s*(?:suggested )?next steps\s*$", text, maxsplit=1)
@@ -761,7 +784,7 @@ def fetch_meetings(token, since, my_names, today):
                     "quote": f"{owner}: {action}",
                 }
             )
-        yield f["createdTime"], items
+        yield (f["createdTime"] if first is None else None), items
 
 
 # ---------------------------------------------------------------- GitHub
@@ -894,9 +917,14 @@ def poll():
     if google:
         token, my_id, (me, my_names) = google
         try:
-            for created, items in fetch_meetings(token, since["meeting"], my_names, today):
+            failures, problems = load("poll.json").get("meeting_failed", {}), []
+            for created, items in fetch_meetings(token, since["meeting"], my_names, today, failures, problems, now):
                 file_cards(items, now)
-                advance("meeting", created)
+                save("poll.json", {**load("poll.json"), "meeting_failed": failures})
+                if created:
+                    advance("meeting", created)
+            save("poll.json", {**load("poll.json"), "meeting_failed": failures})  # a doc given up on yields nothing
+            failed.extend(problems)
         except Exception as e:
             failed.append(f"meeting: {e}")
         try:
@@ -1132,9 +1160,10 @@ def selftest():
     assert route({"repo": "other"}, projects)[0] == INBOX
     assert route({"place": "GinaV2 PMARS standup", "quote": ""}, projects)[0] == "GinaV2-PMARS"
     assert route({"place": "random", "quote": "hi"}, projects)[0] == INBOX
-    # A doc whose export fails must stop the meeting pass, so the cursor stays before it.
+    # Meeting docs whose export fails are retried from the state and never block later docs.
     docs = [{"id": f"d{i}", "name": f"Sync {i} - Notes by Gemini", "webViewLink": "", "createdTime": f"2026-12-0{i}T10:00:00Z"} for i in (1, 2, 3)]
     real_paged, real_urlopen = globals()["paged"], urllib.request.urlopen
+    bad = set()
 
     class Doc(io.BytesIO):
         def __enter__(self):
@@ -1144,20 +1173,40 @@ def selftest():
             return False
 
     def urlopen(req, timeout=None):
-        if "/d2/" in req.full_url:
+        if any(f"/{d}/" in req.full_url for d in bad):
             raise TimeoutError("export timed out")
-        return Doc(b"Next steps\n")
+        return Doc(b"Next steps\n* [[Chea] Sok] Fix the cursor: today\n")
 
-    globals()["paged"], urllib.request.urlopen = (lambda *a: docs), urlopen
-    seen = []
+    def run(cursor, failures, now):
+        filed, problems = [], []
+        for created, items in fetch_meetings("t", dt.datetime.fromisoformat(cursor), ["Chea"], now.date(), failures, problems, now):
+            filed += [i["id"].split(":")[1] for i in items]
+            cursor = created or cursor
+        return cursor, filed, problems
+
+    globals()["paged"] = lambda *a: [d for d in docs if d["createdTime"][:19] > a[3]["q"].split("createdTime > '")[1][:19]]
+    urllib.request.urlopen = urlopen
     try:
-        for created, _ in fetch_meetings("t", dt.datetime(2026, 12, 1), ["Chea"], dt.date(2026, 12, 1)):
-            seen.append(created)
-    except TimeoutError:
-        pass
+        t0, failures = dt.datetime(2026, 12, 4, tzinfo=dt.timezone.utc), {}
+        # Transient: d2 fails once, then exports; every doc is filed exactly once, later docs are not held back.
+        bad = {"d2"}
+        cursor, filed1, problems = run("2026-12-01T00:00:00+00:00", failures, t0)
+        assert filed1 == ["d1", "d3"] and cursor == docs[2]["createdTime"] and list(failures) == ["d2"] and problems, (filed1, cursor, failures)
+        bad = set()
+        cursor, filed2, problems = run(cursor, failures, t0 + dt.timedelta(minutes=30))
+        assert filed2 == ["d2"] and not failures and not problems, (filed2, failures, problems)
+        # Permanent: d2 never exports; reported every run, d3 filed at once, d2 dropped with one report after 7 days.
+        bad = {"d2"}
+        cursor, filed1, _ = run("2026-12-01T00:00:00+00:00", failures, t0)
+        assert filed1 == ["d1", "d3"], filed1
+        cursor, filed2, problems = run(cursor, failures, t0 + dt.timedelta(days=6))
+        assert filed2 == [] and list(failures) == ["d2"] and "still failing" in problems[0], problems
+        cursor, _, problems = run(cursor, failures, t0 + MEETING_RETRY)
+        assert not failures and "gave up" in problems[0], (failures, problems)
+        cursor, _, problems = run(cursor, failures, t0 + MEETING_RETRY + dt.timedelta(minutes=30))
+        assert not problems, problems
     finally:
         globals()["paged"], urllib.request.urlopen = real_paged, real_urlopen
-    assert seen == [docs[0]["createdTime"]], f"selftest: meeting cursor passed a failed export: {seen}"
     print("selftest ok")
 
 
