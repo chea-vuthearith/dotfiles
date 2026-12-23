@@ -99,6 +99,7 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - Hand-placed by choice, never committed or in sops: `/etc/wireguard/wg0.conf`, `/var/lib/tailscale/authkey` (rotating; only needed while logged out), `/etc/wireguard/pi-link/{server,pi}.key` (root, 600; both on the server, the Pi's also on the Pi).
 - Link server<->Pi (`modules/hosts/pi/link.nix`, `config.piLink`): WireGuard over the home network for the recordings share and time. Off on the server while `piPublicKey` is null; a host without its key file skips it. New keys: as root, `umask 077; wg genkey > <host>.key` in that directory, put `wg pubkey < <host>.key` into `piLink`, copy `pi.key` to the Pi, deploy both.
 - Remote access is Tailscale SSH (MagicDNS names = host names). Only `pi` also runs OpenSSH (`ssh pi.local`, keys only), for when its Tailscale is logged out.
+- NFS for the Pi's recordings (`modules/hosts/server/frigate-share.nix`): the server exports only `/srv/storage/frigate`, only to the Pi's address on that link, and only while `piPublicKey` is set. NFS is refused on every other interface, Tailscale included.
 - New files must be `git add`ed before flake evaluation sees them.
 - `hyprctl` from a nix shell may need `env -u LD_LIBRARY_PATH hyprctl ...`; test dispatchers live with `hyprctl dispatch 'hl.dsp.window.resize({x = -100, y = 0, relative = true})'`.
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.
