@@ -24,11 +24,17 @@
           # All layers fit on the GPU (ollama.nix); qwen3.5:4b did not, and retain stalled on 2 min timeouts.
           HINDSIGHT_API_LLM_MODEL = "qwen2.5:3b";
           HINDSIGHT_API_LLM_BASE_URL = "http://127.0.0.1:11434";
+          # Only sent on Ollama's native API; tool calls (mental-model refreshes, reflect) use the OpenAI one and
+          # get the server default, so ollama.nix sets the same number. A mismatch reloads the model on every switch.
           HINDSIGHT_API_LLM_OLLAMA_NUM_CTX = "8192";
+          # Reflect assumes 100k and Ollama silently cuts the prompt; split at 6k to leave room for tools and the answer.
+          HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS = "6000";
           HINDSIGHT_API_LLM_MAX_CONCURRENT = "1";
-          # One task at a time: 8 parallel tasks only queue on Ollama, so each task's
-          # 3600 s wall clock (RETAIN_WALL_TIMEOUT) expired while waiting on the others.
-          HINDSIGHT_API_WORKER_MAX_SLOTS = "1";
+          # Two tasks, one slot reserved for retain: a queue of mental-model refreshes can never block saves, and
+          # saves can't block refreshes for good. Not more: all tasks share one Ollama request at a time, and with
+          # 8 each task's 3600 s wall clock (RETAIN_WALL_TIMEOUT) expired while waiting on the others.
+          HINDSIGHT_API_WORKER_MAX_SLOTS = "2";
+          HINDSIGHT_API_WORKER_RETAIN_RESERVED_SLOTS = "1";
           HINDSIGHT_API_WORKER_CONSOLIDATION_RESERVED_SLOTS = "0";
           # Observation consolidation adds LLM calls per retain; too slow locally.
           HINDSIGHT_API_ENABLE_OBSERVATIONS = "false";
