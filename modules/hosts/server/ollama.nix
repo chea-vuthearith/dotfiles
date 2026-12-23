@@ -11,9 +11,10 @@
         cudaPackages = pkgs.cudaPackages_12;
       };
       host = "127.0.0.1";
-      # One model for every consumer (Hindsight, commitments, omp check judge): Q4 ~3.3 GB fits
-      # the 4 GB VRAM alone; two models evicted each other on every call.
-      loadModels = ["qwen3.5:4b"];
+      # Hindsight is the only consumer (commitments uses Claude Haiku; the away-mode check judge uses a heuristic).
+      # qwen2.5:3b (Q4, ~1.9 GB) loads all 37 layers onto the 4 GB card. qwen3.5:4b loaded only 23 of 33 plus a
+      # vision projector: calls took 1-2 min, Hindsight timed out on about half of them and the runner leaked memory.
+      loadModels = ["qwen2.5:3b"];
     };
     # Ollama probes GPUs once at startup; at boot it raced the nvidia module load and
     # settled on CPU. nvidia-persistenced is up only once the driver is initialised.
@@ -24,11 +25,9 @@
       serviceConfig = {
         Nice = 10;
         CPUWeight = 20;
-        # The runner normally holds ~1.6 GB anonymous memory plus ~0.8 GB of mapped weights for its CPU layers
-        # (the unit measured 2.1–3.3 GB with page cache), but it has grown to 6+ GB with 4.9 GB in swap. At that
-        # size earlyoom killed it server-wide (76 earlyoom entries name llama-server in 14 days), taking other
-        # processes along. These caps make the kernel kill only the runner inside this unit; Ollama starts a
-        # fresh one on the next request (6–22 s).
+        # Safety cap. qwen3.5:4b's partly CPU-run runner grew to 6+ GB with 4.9 GB in swap, until earlyoom killed
+        # it server-wide and took other processes along (76 earlyoom entries name llama-server in 14 days). With
+        # these caps the kernel kills only the runner inside this unit; Ollama starts a fresh one on the next request.
         MemoryHigh = "3584M";
         MemoryMax = "4G";
         MemorySwapMax = "1G";

@@ -321,10 +321,10 @@ export default function (pi: ExtensionAPI) {
       ],
     };
   });
-  // Every [self-check] and [stuck-check] goes to CHECKS_FILE with the outcome of the turn it caused. The local Ollama
-  // model (server; OLLAMA_URL elsewhere) judges whether the check was effective: it found and moved real unfinished
-  // work, or only reconfirmed. Where Ollama is unreachable, `effective` falls back to the heuristic (a
-  // working/assigned check-in plus at least one tool call) and `judge` says which decided.
+  // Every [self-check] and [stuck-check] goes to CHECKS_FILE with the outcome of the turn it caused. `effective` is
+  // the heuristic: a working/assigned check-in plus at least one tool call. It agreed with the former Ollama judge
+  // (qwen3.5:4b) on all 25 checks that judge scored. The judge model would evict Hindsight's from the 4 GB GPU, and
+  // qwen2.5:3b judged 6 of 37 checks differently.
   type Check = {
     time: string;
     kind: "self" | "stuck";
@@ -337,51 +337,17 @@ export default function (pi: ExtensionAPI) {
     reply?: string;
   };
   let check: (Check & { checkin?: { state: string; summary: string } }) | undefined;
-  const judgeCheck = async (c: Check & { checkin?: { state: string; summary: string } }) => {
-    const prompt =
-      `An AI coding agent got a periodic ${c.kind}-check (${c.why}) asking whether it still has unfinished assigned work.\n` +
-      `Its check-in: ${c.checkin ? `${c.checkin.state}: ${c.checkin.summary}` : "none"}\n` +
-      `Tool calls it made (${c.tools}):\n${c.actions.map((a) => `- ${a}`).join("\n") || "- none"}\n` +
-      `Its reply:\n${c.reply ?? "(none)"}\n\n` +
-      `First write "reason": one short sentence on what the check changed. Then "effective": true only if the agent ` +
-      `found or advanced real unfinished work (resumed, fixed, shipped or unblocked something); false if it only ` +
-      `re-confirmed status, repeated earlier findings or idled.`;
-    const res = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/chat`, {
-      method: "POST",
-      body: JSON.stringify({
-        model: process.env.CHECK_JUDGE_MODEL ?? "qwen3.5:4b",
-        messages: [{ role: "user", content: prompt }],
-        // reason before verdict, and thinking on: without both, qwen3:4b called a pure status re-check effective
-        format: { type: "object", properties: { reason: { type: "string" }, effective: { type: "boolean" } }, required: ["reason", "effective"] },
-        stream: false,
-        think: true,
-        options: { temperature: 0 },
-      }),
-      signal: AbortSignal.timeout(600_000),
-    });
-    if (!res.ok) throw new Error(`ollama ${res.status}`);
-    const body: unknown = await res.json();
-    const content = body && typeof body === "object" && "message" in body && body.message && typeof body.message === "object" && "content" in body.message ? body.message.content : undefined;
-    const v: unknown = typeof content === "string" ? JSON.parse(content) : undefined;
-    if (!v || typeof v !== "object" || !("effective" in v) || typeof v.effective !== "boolean") throw new Error(`ollama: bad verdict ${String(content).slice(0, 200)}`);
-    return { effective: v.effective, reason: "reason" in v && typeof v.reason === "string" ? v.reason : "" };
-  };
   const logCheck = () => {
     if (!check) return;
     const c = check;
     check = undefined;
     const heuristic = (c.checkin?.state === "working" || c.checkin?.state === "assigned") && c.tools > 0;
     const base = { ...c, host: hostname(), session: sessionCtx?.sessionManager.getSessionId(), cost: Math.round(c.cost * 10_000) / 10_000 };
-    void judgeCheck(c)
-      .then((v) => ({ effective: v.effective, reason: v.reason, judge: "ollama" }))
-      .catch((e: unknown) => ({ effective: heuristic, reason: `ollama unavailable: ${e}`, judge: "heuristic" }))
-      .then((verdict) => {
-        try {
-          appendFileSync(CHECKS_FILE, `${JSON.stringify({ ...base, ...verdict })}\n`);
-        } catch (e) {
-          console.error(`telegram: check not logged: ${e}`);
-        }
-      });
+    try {
+      appendFileSync(CHECKS_FILE, `${JSON.stringify({ ...base, effective: heuristic, judge: "heuristic" })}\n`);
+    } catch (e) {
+      console.error(`telegram: check not logged: ${e}`);
+    }
   };
   const sendCheck = (kind: Check["kind"], why: string, prompt: string) => {
     logCheck(); // a check still in flight is logged with what it did so far
