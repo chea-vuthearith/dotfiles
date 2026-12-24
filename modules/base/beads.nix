@@ -4,7 +4,7 @@
 #   dolt/           the databases, one per list, served by the user service `beads` on localhost
 #   password        the database password, made on first start; other local users can reach the port
 # Nightly backup to /srv/storage/backup/beads. To restore a lost list: copy its folder back into lists/, stop the
-# service, then in dolt/ (the database is beads_<name>, with _ for -):
+# service, then in dolt/ (<db> is `dolt_database` in the folder's .beads/metadata.json):
 #   DOLT_ROOT_PATH=$PWD nix run nixpkgs#dolt -- backup restore file:///srv/storage/backup/beads/databases/<db> <db>
 _: let
   server = "server";

@@ -27,16 +27,43 @@ if [[ ${1-} == @* ]]; then
   [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "not a list name: @$name"
 fi
 
-case ${1-} in
-  "" | help | -h | --help | version | --version | completion) exec bd "$@" ;;
-  init | bootstrap) die "'$1' is off: a repo's list is created on first use" ;;
-  hooks | setup | onboard | worktree) die "'$1' is off: it writes to the repo (worktrees: use wt)" ;;
+# The command and its subcommand, past bd's global flags: `bd --actor x dolt -q stop` is `dolt stop`.
+words=()
+skip=0
+for arg in "$@"; do
+  if ((skip)); then
+    skip=0
+    continue
+  fi
+  case $arg in
+    --) break ;;
+    --directory | --directory=* | --db | --db=* | --database | --database=* | --global | --global=*)
+      die "'${arg%%=*}' is off: name a list with bd @<name> ..."
+      ;;
+    --actor | --dolt-auto-commit | --mem-profile) skip=1 ;;
+    --*) ;;
+    -*)
+      # before the command, -C may sit in a cluster or carry its value; after it, -lCore is a label
+      if [[ $arg == -C || (${#words[@]} == 0 && $arg == *C*) ]]; then die "'-C' is off: name a list with bd @<name> ..."; fi
+      ;;
+    *)
+      words+=("$arg")
+      if ((${#words[@]} == 2)); then break; fi
+      ;;
+  esac
+done
+command=${words[0]-}
+
+case $command in
+  "" | help | version | completion) exec bd "$@" ;;
+  init | bootstrap) die "'$command' is off: a repo's list is created on first use" ;;
+  hooks | setup | onboard | worktree) die "'$command' is off: it writes to the repo (worktrees: use wt)" ;;
   dolt)
-    case ${2-} in
-      start | stop | killall) die "'dolt $2' is off: the server is the user service beads (systemctl --user status beads)" ;;
+    case ${words[1]-} in
+      start | stop | killall) die "'dolt ${words[1]}' is off: the server is the user service beads (systemctl --user status beads)" ;;
     esac
     ;;
-  prime | remember | recall | memories | forget) die "'$1' is off: notes belong on a task, lasting facts in AGENTS.md" ;;
+  prime | remember | recall | memories | forget) die "'$command' is off: notes belong on a task, lasting facts in AGENTS.md" ;;
 esac
 
 # Sets main (the main checkout) and origin (owner/repo in lower case; empty without a remote).
@@ -57,7 +84,7 @@ identify() {
   fi
 }
 
-if [[ -z $name && ${1-} != lists ]]; then
+if [[ -z $name && $command != lists ]]; then
   if [[ -v BEADS_REPO_MAIN ]]; then
     main=$BEADS_REPO_MAIN origin=$BEADS_REPO_ORIGIN
   else
@@ -68,7 +95,7 @@ fi
 if [[ $(uname -n) != "@server@" ]]; then
   if [[ -n $name ]]; then
     remote=(bd "@$name" "$@")
-  elif [[ $1 == lists ]]; then
+  elif [[ $command == lists ]]; then
     remote=(bd lists)
   else
     remote=(env "BEADS_REPO_MAIN=$main" "BEADS_REPO_ORIGIN=$origin" bd "$@")
@@ -78,7 +105,7 @@ if [[ $(uname -n) != "@server@" ]]; then
   exec ssh "$tty" "@server@" "${remote[*]@Q}"
 fi
 
-if [[ -z $name && $1 == lists ]]; then
+if [[ -z $name && $command == lists ]]; then
   for f in "$lists"/*/source; do
     [[ -e $f ]] || continue
     list=${f%/source}
@@ -136,17 +163,20 @@ slug() {
   echo "${s%"${s##*[^-]}"}"
 }
 
-# Creates list $1 for source $2. It is built aside and moved into place, so a half-made list is never used.
+# Creates list $1 for source $2, with the lock held. It is built aside and moved into place, so a half-made list is
+# never used. Every try gets its own database: bd refuses one that a killed try left half-made.
 create() {
-  local new
+  local new suffix
+  rm -rf "$lists"/.new.*
   new=$(mktemp -d "$lists/.new.XXXXXX")
+  suffix=${new##*.}
   # shellcheck disable=SC2064
   trap "rm -rf '$new'" EXIT
   (
     unset BEADS_DIR
     cd "$new"
     bd init --non-interactive --stealth --skip-agents --skip-hooks --server --external \
-      --prefix "$1" --database "beads_${1//-/_}"
+      --prefix "$1" --database "beads_${1//-/_}_${suffix,,}"
     bd config set dolt.local-only true
     bd config set dolt.auto-commit on
     bd config set status.custom idea:frozen,in_review:wip
