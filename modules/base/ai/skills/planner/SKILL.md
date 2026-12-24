@@ -124,6 +124,7 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 - He asks to see a finished feature: launch it as its proof task says.
 - He would rather change a feature in review live than have it planned: `pair <card>`, which he starts himself in a terminal.
 - Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it never starts and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
+- Stop all agents at once: `dispatch pause`. It saves and stops every worker of all profiles, and nothing starts, merges or deploys until `dispatch resume`; then they go on where they stopped.
 - Something outside holds a card in progress: `dispatch move <card> blocked <reason>`; `dispatch move <card> in_progress` lets it go on.
 - He answered a `mine` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.
 - A small job he is watching: do it yourself, here, with the repo's normal rules for worktrees and checks.

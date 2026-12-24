@@ -24,6 +24,7 @@ from dispatcher import (
     meta,
     pair_lock,
     pair_session,
+    paused,
     sh,
     steps,
     wanted_profile,
@@ -37,7 +38,7 @@ WORKING = ("open", "in_progress", "blocked")
 
 
 def board():
-    """Every card in the order of the board, the lists that could not be read and the profiles whose dispatcher is stopped."""
+    """Every card in the order of the board, the lists that could not be read, the profiles whose dispatcher is stopped and the pause."""
     rows = lists(personal=True)
     with ThreadPoolExecutor(8) as pool:
         read = list(pool.map(lambda name: read_list(name, rows[name]), rows))
@@ -45,6 +46,7 @@ def board():
         "cards": sorted((card for found, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
         "errors": [{"list": name, "error": error} for name, (_, error) in zip(rows, read, strict=True) if error],
         "stopped": stopped(),
+        "paused": paused(),  # `paused since TIME`, or None
     }
 
 

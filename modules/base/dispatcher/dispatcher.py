@@ -29,6 +29,9 @@
   dispatch profile [LIST | EPIC [NAME | --clear]]
                                     show, set or clear the omp profile of a project (`bd lists` has the names) or of one
                                     feature; a feature without one uses its project's, a project without one `default`
+  dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
+                                    restart; a merge or deploy that runs is finished. `plan` and `pair` go on
+  dispatch resume                   ends the pause: the stopped workers go on first, in their old order
   dispatch ring                     make the services read the lists now
   dispatch ring-until-answered PROFILE
                                     the same for one service, retried until it answers (started by the bd hooks)
@@ -50,6 +53,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
                 question = what it is asked when woken; said = kuro's comments it has not read yet; make_room = 1: another service needs its place
+                halted = when its turn began that `dispatch pause` stopped
                 state = together: only on an epic, kuro works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
@@ -93,6 +97,7 @@ PROFILE = os.environ.get("DISPATCHER_PROFILE")  # the service's own
 STATES = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/dispatcher")  # a folder per profile
 DEPLOYS = STATES / "deploy"  # ID.env and ID.report of the unit dispatch-deploy@ID, see ../dispatcher.nix
 DEPLOY_TIME = 4 * 3600
+PAUSED = STATES / "paused"  # there while the user's pause lasts; its mtime says since when
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
@@ -275,6 +280,15 @@ def pair_sessions(card_id, since):
     return STATES / "pair" / f"{card_id}-{since}"
 
 
+def paused():
+    """`paused since TIME`, or None."""
+    try:
+        since = datetime.fromtimestamp(PAUSED.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+    return f"paused since {since.day} {since:%B %H:%M}"
+
+
 def own_pull_request(issue, row):
     """The open or merged pull request of the card, if it is kuro's."""
     m = meta(issue)
@@ -334,11 +348,55 @@ def ring_command():
     (RUNTIME / "changed").touch()
     silent = [profile for profile in PROFILES if not ring(profile, 30)]
     for profile in silent:
-        pending = RUNTIME / profile / "pending"
-        pending.parent.mkdir(parents=True, exist_ok=True)
-        pending.touch()
-        print(f"dispatch: the dispatcher of the profile {profile} does not answer; it is rung until it does (systemctl --user status dispatcher-{profile})", file=sys.stderr)
+        ring_later(profile)
     return 1 if silent else 0
+
+
+def ring_later(profile):
+    pending = RUNTIME / profile / "pending"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.touch()
+    print(f"dispatch: the dispatcher of the profile {profile} does not answer; it is rung until it does (systemctl --user status dispatcher-{profile})", file=sys.stderr)
+
+
+def pause_command():
+    STATES.mkdir(parents=True, exist_ok=True)
+    PAUSED.open("a").close()  # keeps the time of a pause that is on already
+    (RUNTIME / "changed").touch()
+    with ThreadPoolExecutor(len(PROFILES)) as pool:
+        failed = [profile for profile, good in zip(PROFILES, pool.map(pause_profile, PROFILES), strict=True) if not good]
+    print(f"{paused()}; go on with: dispatch resume")
+    if Lock("merging").held():
+        print("A merge or deploy is running and is finished first")
+    return 1 if failed else 0
+
+
+def pause_profile(profile):
+    """Whether none of its workers runs any more and their work is saved."""
+    try:
+        answered = ask(profile, {"do": "pause"}, 60)
+    except (FileNotFoundError, ConnectionRefusedError):
+        print(f"dispatch: the dispatcher of the profile {profile} is stopped, and its workers with it; it saves their work when it is back", file=sys.stderr)
+        return True
+    except OSError:
+        ring_later(profile)
+        return False
+    if answered != "ok":
+        print(f"dispatch: the dispatcher of the profile {profile} tries again: {answered or 'it stopped'}", file=sys.stderr)
+    return answered == "ok"
+
+
+def resume_command():
+    if not paused():
+        sys.exit("dispatch: nothing is paused")
+    PAUSED.unlink(missing_ok=True)
+    print("resumed")
+    return ring_command()
+
+
+def tell_paused():
+    if since := paused():
+        print(f"{since}: it starts after dispatch resume")
 
 
 def ring_until_answered(profile):
@@ -445,6 +503,7 @@ def go(epic_id, finish, note=None, yes=False):
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
     release(name, row, epic, children, finish, auto, note)
     print(f"{epic_id} released: {len(children)} tasks, then {finish}")
+    tell_paused()
     return ring_command()
 
 
@@ -558,6 +617,7 @@ def approve(found, yes, hosts=()):
         fields |= {"go": "deploy", "auto": " ".join(["merge", "deploy", *hosts])}
     bd(name, "update", key, "--status", "open", *metadata(epic, fields))
     print(f"{key}: #{pr['number']} is being merged" + (f", then main is deployed to {', '.join(hosts)}" if hosts else ""))
+    tell_paused()
     return ring_command()
 
 
@@ -1048,10 +1108,13 @@ def quick(finish, words):
         sys.exit(f"dispatch: {error}")
     note = "" if allowed == finish else f" (not {finish}: {source} is not one of the repos that allows it)"
     print(f"{epic['id']} in {source}, then {allowed}{note}")
+    tell_paused()
     return ring_command()
 
 
 def status():
+    if since := paused():
+        print(since)
     for name, row in lists().items():
         epics = {e["id"]: e for e in bd_json(name, "list", "--all", "--type", "epic", "--limit", "0")}
         for issue in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state"):
@@ -1089,7 +1152,7 @@ def watch(cards):
     printed = seen = None
     read_at = 0
     while not reader.poll(300):
-        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped())
+        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused())
         if now == seen and time.monotonic() < read_at + 30:
             continue
         seen = now  # before reading: a change meanwhile is read next
@@ -1097,7 +1160,7 @@ def watch(cards):
         try:
             line = json.dumps(cards.board())
         except CommandError as error:  # not even the names of the lists
-            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1]})
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2]})
         if line != printed:
             print(line, flush=True)
             printed = line
@@ -1169,6 +1232,7 @@ class Dispatcher:
         self.refused = {}  # issue id -> (starts that failed in a row, the last error)
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
         self.clock = None  # when to look again without an event
+        self.halting = False  # workers were stopped for a pause and may not all be put away yet
 
     def listen(self):
         path = RUNTIME / PROFILE / "ring"
@@ -1190,6 +1254,9 @@ class Dispatcher:
                 except (OSError, ValueError):
                     conn.close()
                     continue
+                if asked == {"do": "pause"}:  # stopped here, because the loop may be in the middle of a long round
+                    self.halting = True
+                    self.workers.stop_running()
                 self.events.put(Request(conn, asked))
 
         threading.Thread(target=accept, daemon=True).start()
@@ -1229,6 +1296,12 @@ class Dispatcher:
         match asked:
             case {"do": "ring"}:
                 return "ok"
+            case {"do": "pause"}:
+                try:
+                    return "\n".join(self.halt()) or "ok"
+                except CommandError as error:
+                    self.halting = True
+                    return str(error)
             case {"do": "comment", "id": str(card), "text": str(text)}:
                 try:
                     self.comment(card, text)
@@ -1266,6 +1339,9 @@ class Dispatcher:
     def wake_interrupted(self):
         for name, row in lists().items():
             for issue in self.own(name, row, "--metadata-field", "state=running"):
+                if paused():
+                    self.halting = True
+                    return
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
                     continue
@@ -1289,8 +1365,12 @@ class Dispatcher:
 
     def round(self):
         self.clock = None
+        if (paused() or self.halting) and self.halt():
+            return self.look_again(time.time() + 5)
         waiting = []
         for name, row in lists().items():
+            if paused():
+                return None
             try:
                 waiting += self.read(name, row)
             except CommandError as error:
@@ -1299,6 +1379,36 @@ class Dispatcher:
         self.fill(waiting)
         if not waiting and not self.busy:
             self.rest()
+
+    def halt(self):
+        """Puts every running worker away for a pause and returns what went wrong. A worker whose turn has just ended is
+        left out: its answer is handled after the pause."""
+        self.halting = False  # first: a pause that arrives meanwhile sets it again
+        self.still.clear()
+        self.workers.stop_running()
+        halted = []
+        errors = []
+        for name, row in lists().items():
+            try:
+                issues = self.own(name, row, "--has-metadata-key", "state")
+            except CommandError as error:
+                errors.append(f"{name}: {error}")
+                continue
+            for issue in issues:
+                try:
+                    if meta(issue)["state"] == "running" and meta(issue)["worker"] not in self.ended:
+                        self.pause(issue, "Everything was paused and goes on now. Your work so far is committed; go on.", "paused", halted=meta(issue)["since"])
+                        log(f"{issue['id']}: stopped, everything is paused")
+                    if "halted" in meta(issue):
+                        halted.append({"issue": issue, "wake": True})
+                except (CommandError, RuntimeError) as error:
+                    errors.append(f"{issue['id']}: {error}")
+        # so that after the pause no other service gives its place to something new
+        self.wait_for_place(min(halted, key=self.urgency, default=None))
+        for error in errors:
+            log(error)
+        self.halting = self.halting or bool(errors)
+        return errors
 
     def rest(self):
         """Ended subagents keep their memory until the session restarts, so it restarts when nothing runs."""
@@ -1635,7 +1745,7 @@ class Dispatcher:
             self.no_answer(issue, f"`{word}` is not one of the answers.")
 
     def forget(self):
-        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room"))
+        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted"))
 
     def fresh(self, issue, key=None):
         found = bd_json(issue["list"], "show", key or issue["id"])[0]
@@ -1731,7 +1841,8 @@ class Dispatcher:
     def urgency(self, start):
         """Sorts the most urgent start first, also between the services."""
         issue = start["issue"]
-        return ["now" not in labels(issue), issue["priority"], not start["wake"], issue["created_at"]]
+        halted = float(meta(issue).get("halted", "inf"))
+        return ["now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
 
     def wait_for_place(self, start):
         """Tells the other services which start waits here, so that a free place goes to the most urgent one of all."""
@@ -1764,12 +1875,12 @@ class Dispatcher:
                     running.append(issue | {"list": name, "repo": row})
         return running
 
-    def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on."):
+    def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on.", state="parked", **fields):
         if meta(issue)["state"] == "running" and meta(issue)["worker"] in self.workers.jobs:
             self.workers.stop(meta(issue)["worker"])
         if issue["issue_type"] != "epic":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
-        self.update(issue, state="parked", since=int(time.time()), make_room=None, question=meta(issue).get("question", why))
+        self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
 
     def tell(self, issue, text):
         answers = "`pass` or `fix`" if issue["issue_type"] == "epic" else "`done`, `blocked` or `failed`"
@@ -1777,6 +1888,8 @@ class Dispatcher:
 
     def start(self, epic, issue, wake):
         folder = self.folder(epic, issue)
+        if paused():
+            return
         m = meta(issue)
         review = issue["issue_type"] == "epic"
         claim = [] if review else ["--claim"]  # with the state in one command: a claimed task without one is never started
@@ -1785,12 +1898,12 @@ class Dispatcher:
         now = int(time.time())
         if wake:
             text = with_said(issue, m.get("question") or "You can go on: what you waited for is done. Read the task again first.")
-            self.update(issue, *claim, state="running", since=now, question=None, said=None, make_room=None)
+            self.update(issue, *claim, state="running", since=now, question=None, said=None, make_room=None, halted=None)
             log(f"{issue['id']}: wake {m['worker']}")
             try:
                 found = self.workers.wake(m["worker"], self.tell(issue, text), self.events)
             except Exception:
-                self.update(issue, state="paused", question=m.get("question"), said=m.get("said"))
+                self.update(issue, state="paused", question=m.get("question"), said=m.get("said"), halted=m.get("halted"))
                 raise
             if not found:
                 self.replace(issue, int(m.get("level", 0)))
@@ -1903,6 +2016,8 @@ class Dispatcher:
         """Runs in the finisher thread. Every step looks at what is already done, so it can be repeated."""
         try:
             self.merging.take(wait=True)
+            if paused():
+                return
             self.finish_steps(self.fresh(epic), folder, children)  # kuro may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] in ("in_review", "closed"):
@@ -1943,6 +2058,8 @@ class Dispatcher:
             self.update(epic, merged=1)
 
         if goal == "deploy":
+            if paused() and "deploy" not in meta(epic):
+                return None
             self.deploy(epic)
         sh("wt", "-C", folder, "remove", "--foreground")
         return self.update(epic, "--status", "closed", worktree=None, auto=None, deploy=None)
@@ -1977,7 +2094,7 @@ class Dispatcher:
                 self.add_fix(epic, "Checks on GitHub fail", f"{error}")
                 return False
         now = self.fresh(epic)
-        if not released(now) or meta(now)["go"] != meta(epic)["go"]:  # kuro changed his mind during the checks
+        if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"]:  # kuro changed his mind during the checks
             return False
         sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True
@@ -2106,7 +2223,21 @@ class Workers:
         threading.Thread(target=run, daemon=True).start()
 
     def stop(self, worker):
-        self.write(f"proc://{self.jobs.pop(worker)}/kill", "")
+        if job := self.jobs.pop(worker, None):  # None: another thread was faster
+            self.write(f"proc://{job}/kill", "")
+
+    def stop_running(self):
+        """Every worker in the middle of a turn. Also called outside the loop's thread."""
+        for worker, job in list(self.jobs.items()):
+            try:
+                self.wait([job], timeout=0)
+            except TimeoutError:
+                try:
+                    self.stop(worker)
+                except RuntimeError as error:
+                    log(f"{worker}: not stopped: {error}")
+            except RuntimeError:
+                pass  # its turn has ended with an error
 
     def own_job(self, worker):
         """For a worker of any service: true while it sits in a command or a wait of more than a minute, such as its test run."""
@@ -2157,7 +2288,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume")
 
 
 def main():
@@ -2204,6 +2335,10 @@ def command():
             return quick(finish, text)
         case ["profile", *args] if len(args) < 3:
             return profile_command(args)
+        case ["pause"]:
+            return pause_command()
+        case ["resume"]:
+            return resume_command()
         case ["ring"]:
             return ring_command()
         case ["ring-until-answered", profile]:
