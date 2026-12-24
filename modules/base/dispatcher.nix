@@ -29,6 +29,11 @@ in {
       };
       # omp hands its Python kernel only the variables it knows
       eval.envPassthrough.names = ["NOTIFY_SOCKET" "DISPATCHER_STRONG_MODEL"];
+      # omp stops a subagent after 300 requests by default, in the middle of a long task; 0 is no limit
+      task.agentSoftRequestBudget = {
+        worker = 0;
+        feature-reviewer = 0;
+      };
     };
     session = pkgs.writeShellApplication {
       name = "dispatcher-session";
