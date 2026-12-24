@@ -5,9 +5,9 @@
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
 // or the away flag, which the user sets with /away and clears with /back in any omp session. The flag is per machine
 // (shared by all omp sessions); agents cannot set or clear it, and typing into a session does not clear it.
-// While it is set, each top-level session that went idle is on a checklist: every SELF_CHECK_MINUTES it gets a
-// [self-check] turn until it calls the `checkin` tool with state "done" or "blocked" (only the user can move it).
-// Working sessions get no message.
+// While it is set, a top-level session that stopped with unfinished work and has nothing running gets a [self-check]
+// turn every SELF_CHECK_MINUTES until it calls the `checkin` tool with state "done" or "blocked" (only the user can
+// move it). Any other session gets no message.
 // Every check-in is appended to CHECKINS_FILE (per machine) as an audit trail.
 //
 // Separately, an `ask` form left unanswered for ASK_PING_MINUTES pings the user (away or not) and sets the
@@ -19,6 +19,8 @@
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
 import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -30,7 +32,7 @@ const CHECK_LID_VALUE: string = "@checkLid@"; // typed string: it differs once N
 const CHECK_LID = CHECK_LID_VALUE === "true";
 const LID_DIR = "/proc/acpi/button/lid";
 const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "omp/away");
-const RECHECK_FILE = `${AWAY_FILE}-recheck`; // touched by /away while already away: check every idle session now
+const RECHECK_FILE = `${AWAY_FILE}-recheck`; // touched by /away while already away: check every stuck session now
 const ASK_PING_MINUTES = 5;
 const INBOX_DIR = path.join(path.dirname(AWAY_FILE), "telegram/inbox");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
@@ -42,9 +44,9 @@ const AWAY_PROMPT =
   "work, call `checkin` (`assigned`) before anything else.";
 const SELF_CHECK_MINUTES = 30;
 const SELF_CHECK_PROMPT =
-  "[self-check] The user is away. Check every piece of work in flight (subagents, jobs, services, runs on other " +
-  "hosts): each needs a live owner that will report its result, a running agent or one of your own jobs; a parked " +
-  "agent's watcher and waits are gone. Revive or restart any owner that is missing and act on finished results. " +
+  "[self-check] The user is away. You stopped with the unfinished work below, and nothing is running that would " +
+  "wake you: no subagent, background job or pending result. Carry on with it: act on finished results, and revive or " +
+  "restart any owner that is gone (a parked agent's watcher and waits are gone; check runs on other hosts too). " +
   "This is not the user: they stay away. Then call the `checkin` tool once and end your turn: state \"done\" only " +
   "if every task you were given is complete (results delivered, nothing left to run or wait for); \"blocked\" if " +
   "nothing is running and every open item waits on a user decision already on a Blocked needs-you card (decide " +
@@ -186,13 +188,13 @@ export default function (pi: ExtensionAPI) {
   const { z } = pi.zod;
 
   // The user's /away and /back (any session) set and clear the machine-wide flag. Every top-level session polls it.
-  // While it is set, a session that finishes a turn and goes idle joins the checklist. Every SELF_CHECK_MINUTES an
-  // idle session on the checklist gets a [self-check] turn, so work in flight with no live owner (a parked
-  // subagent's "watcher", a detached run) is noticed. A turn that ends after a `checkin` with state "done" takes it
-  // off the checklist; any other turn end puts it back. Working sessions, and sessions idle since /away, get no message.
+  // While it is set, a session that finishes a turn and goes idle joins the checklist. Every SELF_CHECK_MINUTES a
+  // session on the checklist gets a [self-check] turn, but only if it is stuck: it has open todo items or a registered
+  // assignment, and nothing is due to wake it (`unfinished`, `willWake`). A turn that ends after a `checkin` with "done"
+  // takes it off the checklist; any other turn end puts it back. Sessions idle since /away get no message.
   // A session can also register a long-running assignment (`checkin` state "assigned"): it then stays on the
-  // checklist whenever it is idle, even across /away and /back, until it checks in "done". The assignment is
-  // restored from CHECKINS_FILE when the session is resumed in a new omp process.
+  // checklist, even across /away and /back, until it checks in "done". The assignment is restored from CHECKINS_FILE
+  // when the session is resumed in a new omp process.
   // A working session gets no message, except when it has made no progress for STUCK_HOURS: no tool other than
   // `wait` finished, so it has been waiting on the same thing (a wait, a long bash, a background resume) that long.
   // Then it gets a [stuck-check] naming what it waits on. A session in an omp retry saga (a 429, a usage limit
@@ -209,6 +211,7 @@ export default function (pi: ExtensionAPI) {
   let progressAt = Date.now(); // last turn start or finished tool other than `wait`
   let waitingOn = "nothing yet"; // the latest tool started, or the latest wait result
   let retrying = false; // between omp's auto_retry_start and auto_retry_end
+  let rateLimited = false; // the last turn ended on a 429: a check would only hit the limit again
   let sessionCtx: ExtensionContext | undefined; // latest context, for the timers
   const describe = (name: string, args: unknown, intent?: string) =>
     `${name}${intent ? ` (${intent})` : ""}: ${JSON.stringify(args ?? {}).slice(0, 300)}`;
@@ -272,6 +275,8 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     busy = false;
+    const last = event.messages.findLast((m) => m.role === "assistant");
+    rateLimited = last?.stopReason === "error" && last.errorStatus === 429;
     logCheck();
     onChecklist = !checkedInDone;
   });
@@ -334,6 +339,22 @@ export default function (pi: ExtensionAPI) {
     }
   };
   let seenRecheck = recheckStamp();
+  const unfinished = (ctx: ExtensionContext) => [
+    ...(assignment ? [`assignment: ${assignment}`] : []),
+    ...getLatestTodoPhasesFromEntries(ctx.sessionManager.getBranch())
+      .flatMap((phase) => phase.tasks)
+      .filter((task) => task.status === "pending" || task.status === "in_progress")
+      .map((task) => task.content),
+  ];
+  // A running job or subagent, or a result or message not delivered yet, starts the session's next turn by itself.
+  const willWake = (ctx: ExtensionContext) => {
+    const jobs = ctx.getAsyncJobSnapshot();
+    return (
+      ctx.hasPendingMessages() ||
+      (jobs !== null && (jobs.running.length > 0 || jobs.delivery.pendingJobIds.length > 0)) ||
+      AgentRegistry.global().list().some((agent) => agent.kind === "sub" && agent.status === "running")
+    );
+  };
   const tick = () => {
     if (!main) return;
     if (!existsSync(AWAY_FILE)) {
@@ -357,9 +378,10 @@ export default function (pi: ExtensionAPI) {
     }
     if (Date.now() < nextCheck) return;
     nextCheck = Date.now() + SELF_CHECK_MINUTES * 60_000;
-    if (busy || !(onChecklist || assignment)) return;
-    const prompt = SELF_CHECK_PROMPT + (assignment ? `\n\nYour registered assignment: ${assignment}` : "");
-    sendCheck("self", onChecklist ? "idle on checklist" : `idle with assignment: ${assignment}`, prompt);
+    if (busy || !sessionCtx || !(onChecklist || assignment)) return;
+    const work = unfinished(sessionCtx);
+    if (!work.length || rateLimited || willWake(sessionCtx)) return;
+    sendCheck("self", `stuck with ${work.length} unfinished: ${work[0].slice(0, 160)}`, `${SELF_CHECK_PROMPT}\n\nUnfinished:\n- ${work.join("\n- ")}`);
   };
   // Status bar: "away" while the flag is set or the lid is closed, in every session on this machine.
   let ui: { setStatus(key: string, text: string | undefined): void } | undefined;
@@ -389,7 +411,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("away", {
-    description: "You are leaving: Telegram pings allowed; idle omp sessions self-check every 30 min until they check in done. Again while away: remind this session you can't be contacted and check every idle session now",
+    description: "You are leaving: Telegram pings allowed; omp sessions stopped with unfinished work and nothing running self-check every 30 min until they check in done. Again while away: remind this session you can't be contacted and check every stuck session now",
     handler: async (args, ctx) => {
       const again = existsSync(AWAY_FILE);
       setAway(args.trim() || "left unattended");
@@ -404,8 +426,8 @@ export default function (pi: ExtensionAPI) {
       }
       ctx.ui.notify(
         again
-          ? "Away again: this session is reminded, every idle session self-checks now; the 30-min timer restarts."
-          : `Away set. Sessions that go idle self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
+          ? "Away again: this session is reminded, every stuck session self-checks now; the 30-min timer restarts."
+          : `Away set. Sessions that stop with unfinished work and nothing running self-check every ${SELF_CHECK_MINUTES} min until they check in done, until /back.`,
         "info",
       );
     },
@@ -432,7 +454,7 @@ export default function (pi: ExtensionAPI) {
     description:
       "Away-mode check-ins (the user is away and self-checks run). `assigned`: register a long-running assignment " +
       "you own (a deploy, a multi-hour run, a set of subagents) right when you take it on; while the user is away " +
-      "you then get a [self-check] every 30 minutes whenever you are idle, until you check in `done` or `blocked`. " +
+      "you then get a [self-check] every 30 minutes whenever you are idle with nothing running, until you check in `done` or `blocked`. " +
       "At the end of every [self-check], call it once, then end your turn: `done` only when all assigned work is " +
       "finished and its results delivered, with nothing left to run or wait for (this also clears a registered " +
       "assignment); `blocked` when nothing is running and every open item waits on a user decision already on a " +
