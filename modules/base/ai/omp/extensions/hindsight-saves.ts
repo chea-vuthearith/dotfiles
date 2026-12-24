@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
   const save = async (ctx: ExtensionContext, atEnd: boolean) => {
     const config = loadHindsightConfig(settings);
     if (!isHindsightConfigured(config)) return;
-    const messages = extractMessages(ctx.sessionManager);
+    const messages = extractMessages(ctx.sessionManager.getEntries());
     const turns = userTurns(messages);
     if (saved === undefined) {
       const marker = ctx.sessionManager

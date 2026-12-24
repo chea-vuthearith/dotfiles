@@ -25,7 +25,7 @@ export default function (pi: ExtensionAPI) {
     const session = ctx.sessionManager.getSessionFile();
     if (!session || session === written) return;
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, restartArgv(process.argv.slice(2), session).join("\0"));
+    writeFileSync(file, [...restartArgv(process.argv.slice(2)), "--restore", session].join("\0"));
     written = session;
   };
   pi.on("session_start", save);

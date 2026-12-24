@@ -5,6 +5,10 @@
 }: let
   inherit (config) username;
 in {
+  flake.modules.nixos.base.nixpkgs.overlays = [
+    (final: _prev: {inherit (inputs.nixpkgs-omp.legacyPackages.${final.stdenv.hostPlatform.system}) omp;})
+  ];
+
   flake.modules.homeManager.base = {
     pkgs,
     lib,
@@ -195,7 +199,17 @@ in {
         # requests to subagents; show per-turn token usage; compact idle sessions from 120K (default 200K)
         recap.enabled = false;
         task.completionProbe = false;
-        display.showTokenUsage = true;
+        display.usage.items = [
+          "turn.time"
+          "turn.tokens"
+          "turn.cost"
+          "request.stamp"
+          "request.input"
+          "request.output"
+          "request.cache"
+          "request.ttft"
+          "request.rate"
+        ];
         compaction.idleThresholdTokens = 120000;
       };
     };
