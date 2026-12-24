@@ -21,16 +21,16 @@
         environment = {
           # Local Ollama (ollama.nix); runs one request at a time on the 4 GB GPU.
           HINDSIGHT_API_LLM_PROVIDER = "ollama";
-          # All layers fit on the GPU (ollama.nix); qwen3.5:4b did not, and retain stalled on 2 min timeouts.
-          HINDSIGHT_API_LLM_MODEL = "qwen2.5:3b";
+          # Chosen by test on real saves; how it compares and what else fits the GPU is in ollama.nix.
+          HINDSIGHT_API_LLM_MODEL = "gemma4:e2b-it-q4_K_M";
           HINDSIGHT_API_LLM_BASE_URL = "http://127.0.0.1:11434";
           # Only sent on Ollama's native API; tool calls (mental-model refreshes, reflect) use the OpenAI one and
           # get the server default, so ollama.nix sets the same number. A mismatch reloads the model on every switch.
           HINDSIGHT_API_LLM_OLLAMA_NUM_CTX = "8192";
           # Reflect assumes 100k and Ollama silently cuts the prompt; split at 6k to leave room for tools and the answer.
           HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS = "6000";
-          # The model sometimes repeats itself without end. Uncapped, such a chunk ran into the 2 min timeout four times
-          # per try and held every other save up. At the cap Hindsight splits the chunk in half and extracts each half.
+          # Small models sometimes repeat themselves without end. Uncapped, such a chunk ran into the 2 min timeout four
+          # times per try and held every other save up. At the cap Hindsight splits the chunk and extracts each half.
           # Healthy extractions stay under 2000 tokens. RETAIN_MAX_COMPLETION_TOKENS can't go below the chunk size (3000).
           HINDSIGHT_API_RETAIN_LLM_EXTRA_BODY = builtins.toJSON {options.num_predict = 2048;};
           HINDSIGHT_API_LLM_MAX_CONCURRENT = "1";
