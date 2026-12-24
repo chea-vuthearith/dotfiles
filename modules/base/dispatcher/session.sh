@@ -1,7 +1,7 @@
 # The omp session that holds the dispatcher's loop and its workers. systemd starts it again whenever it ends.
 # `--resume`, because `omp --restore` needs a terminal; the loop itself wakes the workers that were cut off.
 
-state=$HOME/.local/state/dispatcher
+state=${DISPATCHER_STATE:-$HOME/.local/state/dispatcher}
 mkdir -p "$state/sessions" "$state/empty"
 cd "$state/empty"
 find "$state/sessions" -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -r {} +

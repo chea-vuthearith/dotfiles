@@ -43,7 +43,12 @@ in {
       [ -n "$DISPATCHER" ] || ${pkgs.coreutils}/bin/touch "/run/user/$(${pkgs.coreutils}/bin/id -u)/dispatcher/pending"
     '';
   in {
-    xdg.configFile = lib.genAttrs ["beads/hooks/on_create" "beads/hooks/on_update" "beads/hooks/on_close"] (_: {source = ringer;});
+    xdg.configFile =
+      lib.genAttrs ["beads/hooks/on_create" "beads/hooks/on_update" "beads/hooks/on_close"] (_: {source = ringer;})
+      // {
+        # The dispatcher reports a failed deploy itself: this empty file replaces the drop-in of failure-alerts.nix.
+        "systemd/user/dispatch-deploy@.service.d/failure-alert.conf".text = "";
+      };
 
     systemd.user = {
       tmpfiles.rules = ["d %t/dispatcher 0700"];
@@ -67,13 +72,17 @@ in {
             WatchdogSec = 60;
             WatchdogSignal = "SIGKILL"; # a stopped or hung omp does not act on others
             TimeoutStopSec = 20;
+            SuccessExitStatus = 143; # omp's answer to SIGTERM; a planned restart is no failure
             OOMPolicy = "continue"; # a killed test must not take the other workers along
           };
           Install.WantedBy = ["default.target"];
         };
 
         dispatcher-ring = {
-          Unit.Description = "Ring the dispatcher until it answers";
+          Unit = {
+            Description = "Ring the dispatcher until it answers";
+            StartLimitIntervalSec = 0; # a burst of changes would otherwise stop the path unit for good
+          };
           Service = {
             Type = "exec";
             ExecStart = "/etc/profiles/per-user/${username}/bin/dispatch ring-until-answered";

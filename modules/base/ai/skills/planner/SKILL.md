@@ -70,17 +70,18 @@ Tasks run one after another in one worktree. Label a task `parallel` only if it 
 The user's go is the only confirmation. Then, without asking again:
 
 1. Write what he allowed on the epic, in his words with the date: `bd note <epic> "Permission, <date>: \"<his words>\""`.
-2. Set how it ends, as he said it: `bd update <epic> --set-metadata finish=review`. `review` leaves a draft PR for him and is the default; `merge` merges it; `deploy` merges and deploys.
-3. Release it, tasks first and the epic last: `bd undefer <task> <task> ... <epic>`. The dispatcher picks it up.
+2. Release it with how it ends, as he said it: `dispatch go <epic> review`. `review` leaves a draft PR for him and is the default; `merge` merges it; `deploy` merges and deploys, only in dotfiles. It undefers the epic and its open tasks. Undeferring them yourself starts nothing.
+3. If it says the dispatcher does not answer, tell him. It is rung until it does.
 
 Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in the repo's main checkout, his words and the date. Write them only when he says so, never anywhere git tracks. Show or remove them when he asks.
 
 ## During and after
 
-- Status: read `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -l human`) and answer in a few plain lines. Do not answer from memory.
+- Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -l human`) and answer in a few plain lines. Do not answer from memory.
 - An idea: `bd create "<his words>" -s idea`, no questions.
-- Feedback on a feature: new tasks under its epic, released at once if he asked for the change. Reopen the epic if it was in review.
+- Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review.
 - Urgent: priority 0 (`-p 0`). It takes the next free worker. "Urgent, now": also add the label `now`.
+- He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.
 - He asks to see a finished feature: launch it as its proof task says.
 - He answered a `human` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.
 - A small job he is watching: do it yourself, here, with the repo's normal rules for worktrees and checks.

@@ -4,7 +4,7 @@
   dispatch quick FINISH TEXT...     one task without a planner (zsh: t, tm, tmd)
   dispatch ring                     make the service read the lists now
   dispatch ring-until-answered      the same, retried until it answers (started by the bd hooks)
-  dispatch status                   what is running or waiting
+  dispatch status                   what is running or waiting, also for kuro
 
 The service (`serve`) runs in the Python kernel of one omp session, ./session.sh, and its workers are subagents of that
 session. It can be killed at any time: what it knows is in `bd`, in the metadata of the issues:
@@ -44,6 +44,7 @@ SOCKET = RUNTIME / "ring"
 PENDING = RUNTIME / "pending"
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
 HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
+UNIT = os.environ.get("DISPATCHER_UNIT", "dispatcher.service")
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 MAX_WORKERS = 3
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))
@@ -237,6 +238,8 @@ def status():
             m = meta(issue)
             minutes = int((time.time() - float(m["since"])) / 60)
             print(f"{issue['id']}  {m['state']} for {minutes} min  {issue['title']}")
+        for issue in bd_json(name, "list", "--label", "human", "--limit", "0"):
+            print(f"{issue['id']}  waits for kuro  {issue['title']}")
     return 0
 
 
@@ -272,8 +275,13 @@ class Dispatcher:
         self.go_on()
         self.listen()
         self.events.put(None)
+        steady_at = time.monotonic() + 600
         while True:
             heartbeat()
+            if steady_at and time.monotonic() > steady_at:
+                steady_at = None
+                # systemd counts restarts forever; without this a crash next month would wait as long as the tenth in a row
+                sh("systemctl", "--user", "reset-failed", UNIT)
             wait = min(BEAT, max(0, self.clock - time.time())) if self.clock else BEAT
             try:
                 got = [self.events.get(timeout=wait)]
@@ -336,7 +344,7 @@ class Dispatcher:
 
     def rest(self):
         """Ended subagents keep their memory until the session restarts, so it restarts when nothing runs."""
-        if session_mb() < MAX_SESSION_MB:
+        if not self.workers.jobs or session_mb() < MAX_SESSION_MB:
             return
         states = [meta(i)["state"] for name in lists() for i in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state")]
         if "running" in states:
@@ -344,7 +352,7 @@ class Dispatcher:
         if not states:  # nobody has to be woken in this session any more
             (STATE / "session").unlink(missing_ok=True)
         log("restarting the session to free its memory")
-        sh("systemctl", "--user", "restart", "--no-block", "dispatcher.service")
+        sh("systemctl", "--user", "restart", "--no-block", UNIT)
         time.sleep(60)  # systemd ends this process
 
     def update(self, issue, *argv, **fields):
@@ -420,10 +428,13 @@ class Dispatcher:
 
     def check(self, issue, query):
         """Handles the end of a worker, if it has ended."""
+        worker = meta(issue)["worker"]
+        if worker in self.ended:
+            self.settle(issue, self.ended[worker], query)
+            del self.ended[worker]  # only now: when `bd` fails above, the next round handles it again
+
+    def settle(self, issue, text, query):
         key = issue["id"]
-        text = self.ended.pop(meta(issue)["worker"], None)
-        if text is None:
-            return
         word, _, about = text.strip().rsplit("\n", 1)[-1].strip(" `*.").partition(" ")
         log(f"{key}: ended with {word if about == key else 'no answer'}")
         if about != key:
@@ -512,6 +523,7 @@ class Dispatcher:
                 active = self.active()
             if len(active) >= MAX_WORKERS or free_mb() < MIN_FREE_MB:
                 # A place can come free without an event: a worker waits for its own test run, memory is freed.
+                log(f"{start['issue']['id']}: waits for a place: {len(active)} running, {free_mb()} MB free")
                 return self.look_again(time.time() + 60)
             used.add(place)
             try:
@@ -553,7 +565,12 @@ class Dispatcher:
             text = m.get("question") or "You can go on: what you waited for is done. Read the task again first."
             self.update(issue, state="running", since=now, question=None)
             log(f"{issue['id']}: wake {m['worker']}")
-            if not self.workers.wake(m["worker"], self.tell(issue, text), self.events):
+            try:
+                found = self.workers.wake(m["worker"], self.tell(issue, text), self.events)
+            except Exception:
+                self.update(issue, state="paused")
+                raise
+            if not found:
                 self.replace(issue, int(m.get("level", 0)))
             return
         level = int(m.get("level", 0))
@@ -637,12 +654,13 @@ class Dispatcher:
 
     def reviewed(self, epic, word, query):
         still_open = [c for c in query("list", "--parent", epic["id"]) if c["status"] != "idea"]
+        log(f"{epic['id']}: open after the review: {[(c['id'], c['status'], *labels(c)) for c in still_open]}")
         if word == "pass" and not still_open:
             self.update(epic, reviewed=git(self.folder(epic), "rev-parse", "HEAD"), **self.forget())
-        elif word == "fix" and still_open:
+        elif word == "fix" and any(c["status"] != "deferred" for c in still_open):  # nobody would release a deferred one
             self.update(epic, **self.forget())
         else:
-            self.no_answer(epic, "`pass` needs all tasks closed, `fix` needs at least one new open task.")
+            self.no_answer(epic, "`pass` needs all tasks closed, `fix` needs at least one new task with the status open.")
 
     def merge_into(self, folder, ref):
         try:
@@ -665,6 +683,8 @@ class Dispatcher:
         try:
             self.finish_steps(epic, folder, children)
             self.failed.pop(epic["id"], None)
+            if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] in ("in_review", "closed"):
+                telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
         except Exception as error:
             tries = self.failed.get(epic["id"], (0, 0))[0] + 1
             self.failed[epic["id"]] = (tries, time.time() + 60 * tries)
@@ -741,7 +761,7 @@ class Dispatcher:
             sh("systemctl", "--user", "start", unit, timeout=4 * 3600)
             return True
         except CommandError:
-            result = sh("journalctl", "--user", "--unit", unit, "--output", "cat", "--lines", "8")
+            result = sh("journalctl", "--user", "--unit", unit, "--identifier", "bash", "--output", "cat", "--lines", "8")
             telegram(f"🔴 {epic['id']} is merged, but the deploy failed or is half done: {epic['title']}\n\n{result}")
             return False
 
