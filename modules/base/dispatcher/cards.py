@@ -10,11 +10,12 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, go_question, labels, lists, meta, sh, steps, wanted_profile
+from dispatcher import PROFILES, STATES, CommandError, Lock, auto_of, blockers, go_question, labels, lists, may_approve_itself, meta, sh, steps, wanted_profile
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
 OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not kuro's tags
+FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this round of comments
 WORKING = ("open", "in_progress", "blocked")
 
 
@@ -64,6 +65,11 @@ def cards(name, row, issues):
     return [c for _, c in sorted(found, key=lambda pair: pair[0])]
 
 
+def is_tag(label):
+    """Whether a label is one of kuro's own."""
+    return label not in OWN_LABELS and not FEEDBACK.fullmatch(label)
+
+
 def parent_id(issue):
     return next((d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "parent-child"), None)
 
@@ -88,14 +94,14 @@ def card(name, row, issue, children, known):
         "wait": wait,
         "review": m.get("review") if place == "in_review" else None,
         "go": go_question(name, issue) if place == "in_review" else None,  # to ask before `dispatch go ID --yes`
-        "steps": steps(name, row) if place in ("planning", "planned") else [],
-        "tags": [label for label in labels(issue) if label not in OWN_LABELS],
+        "steps": steps(name, row, issue, place),
+        "tags": [label for label in labels(issue) if is_tag(label)],
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
         "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
         "agent": agent([issue, *children]),
         "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
-        "auto": m.get("auto"),
+        "auto": auto_of(issue),
         "start_at": m.get("start_at"),
         "repeat": m.get("repeat"),
         "planner_pane": m.get("planner_pane"),
@@ -127,9 +133,9 @@ def unfinished(issue, known):
 
 
 def needs_kuro(issue, children, place, known):
-    if place == "planned" and any(re.fullmatch(r"feedback \d+", label) for label in labels(issue)):
+    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
         return "Approve the plan for the feedback"
-    if "go" in meta(issue) and place in (*WORKING, "in_review"):
+    if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)

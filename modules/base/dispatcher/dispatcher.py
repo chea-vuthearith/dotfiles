@@ -8,6 +8,16 @@
   dispatch undo CARD                takes the last move back
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
                                     --check: only prints where its repo is, or why not (../beads/plan.sh)
+  dispatch answer ITEM [TEXT | --skip]
+                                    answers a question, or closes it without an answer; its worker goes on
+  dispatch comment CARD [TEXT]      kept on the card, and its workers read it; never on GitHub
+  dispatch edit ID                  the description in $EDITOR
+  dispatch todo LIST [TEXT]         a new card in Todo; the first line is its title
+  dispatch auto CARD [approve | merge | deploy HOST... | off]
+                                    how far the card goes without kuro; each step includes the ones before it. approve: to
+                                    Open as soon as its plan is ready, once. Without a step: what is set
+  dispatch tag CARD [+NAME | -NAME]...
+                                    kuro's own labels; they change nothing for the dispatcher
   dispatch quick FINISH [--profile NAME] TEXT...
                                     one task without a planner (zsh: t, tm, tmd)
   dispatch profile [LIST | EPIC [NAME | --clear]]
@@ -20,6 +30,8 @@
   dispatch cards                    every card of the board as one line of JSON, see ./cards.py
   dispatch watch                    the same line now and after each change, until its reader is gone
 
+TEXT may also come on stdin.
+
 One service (`serve`) runs per omp profile, in the Python kernel of one omp session, ./session.sh, and its workers are
 subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
 time: what it knows is in `bd`, in the metadata of the issues:
@@ -30,11 +42,13 @@ time: what it knows is in `bd`, in the metadata of the issues:
   task or epic  worker = name of the subagent; state = running | waiting (blocked, keeps the worktree) |
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
-                question = what it is asked when woken; make_room = 1: another service needs its place
+                question = what it is asked when woken; said = kuro's comments it has not read yet; make_room = 1: another service needs its place
   card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
-                close_pr_at = when the pull request of a dropped card is closed
+                close_pr_at = when the pull request of a dropped card is closed;
+                auto = the steps kuro allowed that are not used yet, and the hosts: `approve merge deploy server laptop`
 """
 
+import asyncio
 import fcntl
 import json
 import os
@@ -47,11 +61,13 @@ import socket
 import subprocess
 import sys
 import syslog
+import tempfile
 import threading
 import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -59,6 +75,8 @@ from typing import NamedTuple
 OWNER = "chea-vuthearith"
 DEPLOY_REPO = f"{OWNER}/dotfiles"
 FINISH = ("review", "merge", "deploy")
+STEPS = ("approve", "merge", "deploy")  # of `dispatch auto`
+HOSTS = ("server", "laptop", "desktop")
 PROFILES = os.environ["DISPATCHER_PROFILES"].split()  # every omp profile, from ../ai/profiles.nix
 PROFILE = os.environ.get("DISPATCHER_PROFILE")  # the service's own
 STATES = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/dispatcher")  # a folder per profile
@@ -179,13 +197,38 @@ def merges(name):
     return settings_of(name).get("ending") == "merge"
 
 
-def steps(name, row):
-    """How far a finished plan may go without kuro; each step includes the ones before it."""
-    if name == "personal":
+def steps(name, row, issue, place):
+    """What `dispatch auto` may be set to on a card in this column; each step includes the ones before it."""
+    if name == "personal" or "merged" in meta(issue):
         return []
-    if not merges(name):
-        return ["approve"]
-    return ["approve", "merge", *(["deploy"] if row["source"] == DEPLOY_REPO else [])]
+    found = ["approve"] if place in ("planning", "planned") else []
+    if merges(name) and place in ("planning", "planned", "open", "in_progress"):
+        found += ["merge", *(["deploy"] if row["source"] == DEPLOY_REPO else [])]
+    return found
+
+
+def auto_of(issue):
+    """The steps kuro allowed that are not used yet, and the hosts of `deploy`."""
+    words = meta(issue).get("auto", "").split()
+    return {"steps": [w for w in words if w in STEPS], "hosts": [w for w in words if w not in STEPS]} if words else None
+
+
+def may_approve_itself(issue):
+    return "approve" in (auto_of(issue) or {"steps": []})["steps"]
+
+
+def after_approval(issue):
+    """`auto` without the step that works only once."""
+    return " ".join(word for word in meta(issue).get("auto", "").split() if word != "approve") or None
+
+
+def with_said(issue, text):
+    """The comments its worker has not read yet, then the text."""
+    return f"{meta(issue)['said']}\n\n{text}" if "said" in meta(issue) else text
+
+
+def by_kuro(card_id, text):
+    return f"Kuro wrote on the card {card_id}:\n{text}"
 
 
 def on_github(row):
@@ -227,15 +270,22 @@ def can_go_on(task, unclosed):
 # ---------------------------------------------------------------- commands
 
 
-def ring(profile, timeout):
-    """True when the profile's dispatcher answered: it has seen the ring and reads all lists after it."""
+def ask(profile, request, timeout):
+    """What the profile's dispatcher answers: `ok` or an error."""
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(timeout)
-        try:
-            conn.connect(str(RUNTIME / profile / "ring"))
-            return conn.recv(8) == b"ok"
-        except OSError:
-            return False
+        conn.connect(str(RUNTIME / profile / "ring"))
+        conn.sendall(json.dumps(request).encode() + b"\n")
+        with conn.makefile() as answer:
+            return answer.read()
+
+
+def ring(profile, timeout):
+    """True when the profile's dispatcher answered: it has seen the ring and reads all lists after it."""
+    try:
+        return ask(profile, {"do": "ring"}, timeout) == "ok"
+    except OSError:
+        return False
 
 
 def ring_command():
@@ -342,9 +392,10 @@ def go(epic_id, finish, note=None, yes=False):
     known_profile(meta(epic).get("profile") or lists()[name]["profile"])
     if epic["status"] in ("deferred", "dropped", "blocked"):
         sys.exit(f"dispatch: {epic_id} is {epic['status']}; bring it back first with dispatch move")
-    children = [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in (*NOT_NEEDED, "deferred")]
+    children = to_release(name, epic_id)
     if not children:
         sys.exit(f"dispatch: {epic_id} has no tasks to release")
+    auto = None if finish else after_approval(epic)
     finish = finish or meta(epic).get("finish") or "review"
     if finish not in FINISH:
         sys.exit(f"dispatch: finish is one of {', '.join(FINISH)}, not {finish}")
@@ -352,16 +403,25 @@ def go(epic_id, finish, note=None, yes=False):
     source = row["source"]
     if finish == "deploy" and source != DEPLOY_REPO:
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
+    release(name, row, epic, children, finish, auto, note)
+    print(f"{epic_id} released: {len(children)} tasks, then {finish}")
+    return ring_command()
+
+
+def to_release(name, epic_id):
+    return [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in (*NOT_NEEDED, "deferred")]
+
+
+def release(name, row, epic, children, finish, auto, note):
+    """`auto`: the steps that are left."""
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
     fields = dict.fromkeys(("reviewed", "merged", "fixes", "review", "from", "to", "back"))
-    fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row)}
+    fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if note:
         fields |= {"from": "planned", "to": "open"}
-    bd(name, "update", epic_id, "--status", "open", *(["--append-notes", note] if note else []), *metadata(epic, fields))
-    print(f"{epic_id} released: {len(children)} tasks, then {finish}")
-    return ring_command()
+    bd(name, "update", epic["id"], "--status", "open", *(["--append-notes", note] if note else []), *metadata(epic, fields))
 
 
 def metadata(issue, fields):
@@ -395,7 +455,7 @@ def find_card(card_id, up=False):
         sys.exit(f"dispatch: there is no {card_id}")
     home = cards.top(known[card_id], known)
     if home != card_id and not up:
-        sys.exit(f"dispatch: {card_id} is a part of the card {home}; only whole cards move")
+        sys.exit(f"dispatch: {card_id} is a part of the card {home}; name that")
     children = [i for key, i in known.items() if key != home and cards.top(i, known) == home]
     return Found(name, row, cards.card(name, row, known[home], children, known)[1], known[home], children, known)
 
@@ -477,7 +537,7 @@ def move(card_id, to, words):
     note = None
     if to == "blocked":
         # one line: the board shows the last line of the notes
-        note = " ".join((" ".join(words) or ("" if sys.stdin.isatty() else sys.stdin.read())).split())
+        note = " ".join(text_of(words).split())
         if not note:
             sys.exit(f"dispatch: say what holds {card_id}: dispatch move {card_id} blocked REASON")
     return put(found, to, note)
@@ -487,16 +547,20 @@ def approve_plan(found):
     name, _, card, issue, *_ = found
     if name == "personal":
         sys.exit("dispatch: no agent works on the list personal, so its cards do not go to Open")
-    key = issue["id"]
-    if issue["issue_type"] != "epic":  # only epics are released
-        own = {k: v for k, v in meta(issue).items() if k in ("finish", "profile", "planner_pane")}
-        epic = bd_json(
-            name, "create", issue["title"], "--type", "epic", "--status", "planned", "--priority", str(issue["priority"]),
-            "--description", issue.get("description", ""), "--labels", ",".join(card["tags"]), "--metadata", json.dumps(own),
-        )
-        bd(name, "update", key, "--parent", epic["id"])
-        key = epic["id"]
-    return go(key, None, note=f"Permission, {today()}: moved to Open by kuro on the board")
+    return go(epic_of(name, card, issue), None, note=f"Permission, {today()}: moved to Open by kuro on the board")
+
+
+def epic_of(name, card, issue):
+    """The id of the card as an epic, because only these are released; a loose task gets one."""
+    if issue["issue_type"] == "epic":
+        return issue["id"]
+    own = {k: v for k, v in meta(issue).items() if k in ("finish", "profile", "planner_pane", "auto")}
+    epic = bd_json(
+        name, "create", issue["title"], "--type", "epic", "--status", "planned", "--priority", str(issue["priority"]),
+        "--description", issue.get("description", ""), "--labels", ",".join(card["tags"]), "--metadata", json.dumps(own),
+    )
+    bd(name, "update", issue["id"], "--parent", epic["id"])
+    return epic["id"]
 
 
 def plan(card_id, pane, check):
@@ -598,6 +662,170 @@ def find_list(issue_id, personal=False):
     if not fits:
         sys.exit(f"dispatch: no list for {issue_id}")
     return max(fits, key=len)
+
+
+def text_of(words):
+    """Kuro's text, from the arguments or stdin."""
+    return " ".join(words) or ("" if sys.stdin.isatty() else sys.stdin.read())
+
+
+def needed_text(words, usage):
+    text = text_of(words)
+    if not text.strip():
+        sys.exit(f"dispatch: there is no text: {usage} TEXT, or the text on stdin")
+    return text
+
+
+def answer(item_id, words):
+    skip = words == ["--skip"]
+    text = None if skip else needed_text(words, f"dispatch answer {item_id}")
+    name = find_list(item_id, personal=True)
+    if bd_json(name, "show", item_id)[0]["status"] != "mine":
+        sys.exit(f"dispatch: {item_id} is not an open question")
+    note = f"Skipped by kuro without an answer, {today()}" if skip else f"Answer from kuro, {today()}:\n{text}"
+    bd(name, "update", item_id, "--append-notes", note, "--status", "closed")
+    print(f"{item_id}: {'skipped' if skip else 'answered'}")
+    return ring_command()
+
+
+def comment(card_id, words):
+    text = needed_text(words, f"dispatch comment {card_id}")
+    found = find_card(card_id, up=True)
+    name, row, card, issue, children, _ = found
+    bd(name, "comments", "add", card["id"], "--file", "-", stdin=text)
+    (RUNTIME / "changed").touch()
+    print(f"{card['id']}: comment kept on the card")
+    if not released(issue) and not any("worker" in meta(i) for i in (issue, *children)):
+        return 0
+    profile = owner(issue, row)
+    try:
+        answered = ask(profile, {"do": "comment", "id": card["id"], "text": text}, 30)
+    except (FileNotFoundError, ConnectionRefusedError):  # nobody else writes to its workers now
+        for i in (issue, *children):
+            if "worker" in meta(i):
+                bd(name, "update", i["id"], *metadata(i, {"said": with_said(i, by_kuro(card["id"], text))}))
+        print(f"dispatch: the dispatcher of the profile {profile} is stopped; the agent reads the comment when it is back", file=sys.stderr)
+        return 0
+    except OSError:
+        sys.exit(f"dispatch: the comment is on the card, but the dispatcher of the profile {profile} does not answer, so the agent may not get it")
+    if answered != "ok":
+        sys.exit(f"dispatch: the comment is on the card, but the agent did not get it: {answered or 'its dispatcher stopped'}")
+    return 0
+
+
+def edit(issue_id):
+    name = find_list(issue_id, personal=True)
+    before = bd_json(name, "show", issue_id)[0].get("description", "")
+    folder = STATES / "edits"  # not in /tmp: his text must outlive a lost connection
+    folder.mkdir(parents=True, exist_ok=True)
+    handle, path = tempfile.mkstemp(prefix=f"{issue_id}-", suffix=".md", dir=folder)
+    with open(handle, "w") as file:
+        file.write(before)
+    path = Path(path)
+    kept = f"your text is in {path} on {SERVER}"
+    try:
+        failed = subprocess.run([*shlex.split(os.environ.get("EDITOR") or "nvim"), str(path)]).returncode
+    except OSError as error:
+        path.unlink()
+        sys.exit(f"dispatch: the editor did not start: {error}")
+    text = path.read_text()
+    if text.rstrip("\n") == before.rstrip("\n"):  # editors end the last line
+        path.unlink()
+        print(f"{issue_id}: not changed")
+        return 0
+    if failed:
+        sys.exit(f"dispatch: the editor ended with an error, nothing is saved; {kept}")
+    try:
+        if bd_json(name, "show", issue_id)[0].get("description", "") != before:
+            sys.exit(f"dispatch: the description of {issue_id} changed meanwhile, nothing is saved; {kept}")
+        bd(name, "update", issue_id, "--allow-empty-description", "--body-file", "-", stdin=text.rstrip("\n"))
+    except CommandError as error:
+        sys.exit(f"dispatch: nothing is saved; {kept}\n{error}")
+    path.unlink()
+    print(f"{issue_id}: description saved")
+    return ring_command()
+
+
+def todo(name, words):
+    if name != "personal" and name not in lists():  # `bd` makes the list personal on first use
+        sys.exit(f"dispatch: there is no list {name}, only {', '.join(lists(personal=True))}")
+    text = needed_text(words, f"dispatch todo {name}").strip("\n")
+    first, _, rest = text.partition("\n")
+    title = first.strip()[:120]
+    desc = rest.strip("\n") if title == first.strip() else text
+    body = ["--body-file", "-"] if desc else []
+    print(bd(name, "create", f"--title={title}", "--status", "todo", *body, "--silent", stdin=desc or None).strip())
+    return ring_command()
+
+
+def tag(card_id, changes):
+    from cards import is_tag  # it imports this module
+
+    found = find_card(card_id)
+    args = []
+    for change in changes:
+        sign, label = change[:1], change[1:].strip()
+        if sign not in ("+", "-") or not label or "," in label:
+            sys.exit(f"dispatch: {change} is not +NAME or -NAME, a name without a comma")
+        if not is_tag(label):
+            sys.exit(f"dispatch: the label {label} steers the dispatcher and is not one of your own")
+        args.append(("--add-label=" if sign == "+" else "--remove-label=") + label)
+    if args:
+        bd(found.name, "update", card_id, *args)
+        found = find_card(card_id)
+    for label in found.card["tags"]:
+        print(label)
+    return ring_command() if args else 0
+
+
+def auto(card_id, words):
+    from cards import NAMES  # it imports this module
+
+    found = find_card(card_id)
+    name, row, card, issue, *_ = found
+    if not words:
+        print(meta(issue).get("auto", "off"))
+        return 0
+    step, *hosts = words
+    if step not in (*STEPS, "off"):
+        sys.exit(f"dispatch: {step} is not one of {', '.join(STEPS)}, off")
+    if "merged" in meta(issue) or card["column"] in ("closed", "dropped"):
+        sys.exit(f"dispatch: {card_id} is {'merged' if 'merged' in meta(issue) else card['column']}, so there is nothing left to allow or take back")
+    if hosts and step != "deploy":
+        sys.exit("dispatch: only deploy takes machines")
+    if step == "off":
+        finish, left = "review", None
+        note = f"Permission taken back, {today()}: auto off, by kuro"
+    else:
+        allowed = steps(name, row, issue, card["column"])
+        if step not in allowed:
+            sys.exit(f"dispatch: {why_not(step, name, row, card, NAMES)}")
+        if step == "deploy":
+            hosts = list(HOSTS) if hosts == ["all"] else list(dict.fromkeys(hosts))
+            if not hosts or set(hosts) - set(HOSTS):
+                sys.exit(f"dispatch: deploy needs the names of machines: {', '.join(HOSTS)}, or all")
+        finish = "review" if step == "approve" else step
+        left = " ".join([*allowed[: allowed.index(step) + 1], *hosts])
+        note = f"Permission, {today()}: auto {' '.join(words)}, by kuro"
+    fields = {"auto": left, "finish": finish} | ({"go": finish} if "go" in meta(issue) else {})
+    bd(name, "update", card_id, "--append-notes", note, *metadata(issue, fields))
+    print(f"{card_id}: auto {left or 'off'}")
+    return ring_command()
+
+
+def why_not(step, name, row, card, names):
+    """Why `dispatch auto` refuses a step that is not in steps()."""
+    place = card["column"]
+    if name == "personal":
+        return "no agent works on the list personal, so its cards take no auto"
+    if step == "deploy" and row["source"] != DEPLOY_REPO:
+        return f"only {DEPLOY_REPO} can be deployed, not {row['source']}"
+    if step != "approve" and not merges(name):
+        return f"{row['source']} is set to end without a merge, so its cards take only auto approve"
+    if step == "approve" and place in ("open", "in_progress"):
+        return f"{card['id']} is approved already"
+    allowed = "Planning and Planned" if step == "approve" else "Planning, Planned, Open and In progress"
+    return f"{card['id']} is in {names[place]}; auto {step} is set in {allowed}"
 
 
 QUICK_RULES = """
@@ -731,12 +959,27 @@ class Lock:
         return False
 
 
+@dataclass
+class Request:
+    """One line from the socket."""
+
+    conn: socket.socket
+    asked: object
+
+    def answer(self, text):
+        try:
+            self.conn.sendall(text.encode())
+        except OSError:
+            pass  # who asked gave up; a ring comes again
+        self.conn.close()
+
+
 class Dispatcher:
     """One thread owns all decisions. Workers ending, rings and finished merges arrive as events."""
 
     def __init__(self, workers):
         self.workers = workers
-        self.events = queue.Queue()  # a connection (ring), a tuple (worker, its last text) or None (look again)
+        self.events = queue.Queue()  # a Request, a tuple (worker, its last text) or None (look again)
         self.finisher = ThreadPoolExecutor(1)
         self.merging = Lock("merging")  # one merge at a time, for all repos and profiles: its checks are heavy
         self.places = Lock("places")  # held from counting the workers until the new one counts
@@ -760,7 +1003,15 @@ class Dispatcher:
 
         def accept():
             while True:
-                self.events.put(server.accept()[0])
+                conn = server.accept()[0]
+                conn.settimeout(5)
+                try:
+                    with conn.makefile() as lines:
+                        asked = json.loads(lines.readline())
+                except (OSError, ValueError):
+                    conn.close()
+                    continue
+                self.events.put(Request(conn, asked))
 
         threading.Thread(target=accept, daemon=True).start()
 
@@ -784,18 +1035,44 @@ class Dispatcher:
                 got = []
             while not self.events.empty():
                 got.append(self.events.get())
-            for event in got:
-                if isinstance(event, tuple):
-                    worker, job, text = event
-                    if self.workers.jobs.get(worker) == job:  # else it was stopped or woken since
-                        self.ended[worker] = text
-                elif event is not None:
-                    try:
-                        event.sendall(b"ok")
-                    except OSError:
-                        pass  # the ringer gave up; it rings again
-                    event.close()
+            # ends first: what is said to a worker that has ended waits for its next turn
+            for event in sorted(filter(None, got), key=lambda event: isinstance(event, Request)):
+                if isinstance(event, Request):
+                    event.answer(self.do(event.asked))
+                    continue
+                worker, job, text = event
+                if self.workers.jobs.get(worker) == job:  # else it was stopped or woken since
+                    self.ended[worker] = text
             self.round()
+
+    def do(self, asked):
+        """`ok` or an error, for who asked."""
+        match asked:
+            case {"do": "ring"}:
+                return "ok"
+            case {"do": "comment", "id": str(card), "text": str(text)}:
+                try:
+                    self.comment(card, text)
+                except (CommandError, RuntimeError, SystemExit) as error:  # find_card() ends a command
+                    return str(error)
+                return "ok"
+        return f"the dispatcher does not know {json.dumps(asked)}"
+
+    def comment(self, card_id, text):
+        """Tells every worker of the card: in the middle of its turn at once, any other when it is woken."""
+        found = find_card(card_id)
+        if owner(found.issue, found.row) != PROFILE:
+            raise CommandError(f"{card_id} belongs to the dispatcher of the profile {owner(found.issue, found.row)}")
+        text = by_kuro(card_id, text)
+        for issue in (found.issue, *found.children):
+            if "worker" not in meta(issue):
+                continue
+            worker = meta(issue)["worker"]
+            busy = meta(issue)["state"] == "running" and worker in self.workers.jobs and worker not in self.ended
+            if busy and self.workers.say(worker, self.tell(issue, text), self.events):
+                log(f"{issue['id']}: {worker} got a comment")
+            else:
+                self.update(issue | {"list": found.name}, said=with_said(issue, text))
 
     def go_on(self):
         """After a restart: every worker that was in the middle of a task goes on with it, before anything new starts."""
@@ -813,8 +1090,11 @@ class Dispatcher:
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
                     continue
-                if self.workers.wake(worker, self.tell(issue, "Your process was stopped and is back. Look at what is done and do only what is missing."), self.events):
+                text = with_said(issue, "Your process was stopped and is back. Look at what is done and do only what is missing.")
+                if self.workers.wake(worker, self.tell(issue, text), self.events):
                     log(f"{issue['id']}: {worker} goes on")
+                    if "said" in meta(issue):
+                        self.update(issue, said=None)
                 else:
                     self.replace(issue, int(meta(issue).get("level", 0)))
 
@@ -882,6 +1162,7 @@ class Dispatcher:
         # without --all `bd` leaves out frozen statuses such as `mine`
         known = {i["id"]: i for i in query("list", "--all")}
         self.put_away(known, row)
+        self.approve_plans(known)
         unclosed = {key: i for key, i in known.items() if i["status"] != "closed"}
         ready = {i["id"] for i in query("ready")}
         waiting = []
@@ -928,6 +1209,22 @@ class Dispatcher:
             except (CommandError, RuntimeError) as error:
                 log(f"{issue['id']}: {error}")
                 self.look_again(time.time() + 60)
+
+    def approve_plans(self, known):
+        """Releases the plans that are ready and that kuro allowed to start without him."""
+        for issue in known.values():
+            if issue["status"] not in ("planned", "open") or issue.get("parent") or not may_approve_itself(issue) or owner(issue, issue["repo"]) != PROFILE:
+                continue
+            found = find_card(issue["id"])
+            if found.card["column"] != "planned" or any(c["status"] == "mine" for c in found.children):
+                continue
+            if issue["issue_type"] == "epic" and not to_release(found.name, issue["id"]):
+                continue
+            epic = bd_json(found.name, "show", epic_of(found.name, found.card, found.issue))[0]
+            note = f"Permission, {today()}: moved to Open by itself, as kuro allowed with auto approve"
+            release(found.name, found.row, epic, to_release(found.name, epic["id"]), meta(epic).get("finish") or "review", after_approval(epic), note)
+            log(f"{epic['id']}: its plan is ready, released by auto approve")
+            self.events.put(None)
 
     def close_pull_request(self, issue, row):
         at = float(meta(issue)["close_pr_at"])
@@ -1130,7 +1427,7 @@ class Dispatcher:
             self.no_answer(issue, f"`{word}` is not one of the answers.")
 
     def forget(self):
-        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "before", "make_room"))
+        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room"))
 
     def fresh(self, issue, key=None):
         found = bd_json(issue["list"], "show", key or issue["id"])[0]
@@ -1279,13 +1576,13 @@ class Dispatcher:
             bd(issue["list"], "update", issue["id"], "--status", "open")
         now = int(time.time())
         if wake:
-            text = m.get("question") or "You can go on: what you waited for is done. Read the task again first."
-            self.update(issue, *claim, state="running", since=now, question=None, make_room=None)
+            text = with_said(issue, m.get("question") or "You can go on: what you waited for is done. Read the task again first.")
+            self.update(issue, *claim, state="running", since=now, question=None, said=None, make_room=None)
             log(f"{issue['id']}: wake {m['worker']}")
             try:
                 found = self.workers.wake(m["worker"], self.tell(issue, text), self.events)
             except Exception:
-                self.update(issue, state="paused")
+                self.update(issue, state="paused", question=m.get("question"), said=m.get("said"))
                 raise
             if not found:
                 self.replace(issue, int(m.get("level", 0)))
@@ -1294,6 +1591,8 @@ class Dispatcher:
         text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}"
         if "before" in m:
             text += "\nAnother worker started on it and is gone. Read its notes and what it changed first."
+        if comments := bd_json(epic["list"], "comments", epic["id"]):
+            text += "\n\nThe comments on the card, oldest first:" + "".join(f"\n\n{c['author']}, {c['created_at'][:10]}:\n{c['text']}" for c in comments) + "\n"
         # Written before the start: a crash in between finds no such worker, and the task gets a new one.
         worker = f"{issue['id'].replace('.', '-')}-{now}"
         self.update(issue, *claim, worker=worker, state="running", since=now)
@@ -1400,7 +1699,7 @@ class Dispatcher:
         """Runs in the finisher thread. Every step looks at what is already done, so it can be repeated."""
         try:
             self.merging.take(wait=True)
-            self.finish_steps(epic, folder, children)
+            self.finish_steps(self.fresh(epic), folder, children)  # kuro may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] in ("in_review", "closed"):
                 telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
@@ -1417,6 +1716,8 @@ class Dispatcher:
             self.events.put(None)
 
     def finish_steps(self, epic, folder, children):
+        if not released(epic):
+            return None
         goal = meta(epic)["go"]
         branch = meta(epic)["branch"]
         base = meta(epic)["base"]
@@ -1440,11 +1741,12 @@ class Dispatcher:
         if goal == "deploy" and not self.deploy(epic, folder):
             return self.to_review(epic)
         sh("wt", "-C", folder, "remove", "--foreground")
-        return self.update(epic, "--status", "closed", worktree=None)
+        return self.update(epic, "--status", "closed", worktree=None, auto=None)
 
     def to_review(self, epic):
-        """False when kuro took the card back meanwhile; it then stays where he put it."""
-        if not released(self.fresh(epic)):
+        """False when kuro took the card back or changed how it ends meanwhile."""
+        now = self.fresh(epic)
+        if not released(now) or meta(now)["go"] != meta(epic)["go"]:
             return False
         self.update(epic, "--status", "in_review")
         return True
@@ -1470,13 +1772,18 @@ class Dispatcher:
             if "no checks reported" not in str(error):
                 self.add_fix(epic, "Checks on GitHub fail", f"{error}")
                 return False
-        if not released(self.fresh(epic)):  # kuro took it back during the checks
+        now = self.fresh(epic)
+        if not released(now) or meta(now)["go"] != meta(epic)["go"]:  # kuro changed his mind during the checks
             return False
         sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True
 
     def deploy(self, epic, folder):
         """The deploy restarts this service, so it is a unit of its own (dispatch-deploy@); starting it again joins it."""
+        if hosts := (auto_of(epic) or {}).get("hosts"):
+            # the unit below deploys to every machine and wakes the desktop, which kuro did not allow here
+            telegram(f"🟠 {epic['id']} is merged but not deployed: a deploy to chosen machines ({', '.join(hosts)}) does not exist yet: {epic['title']}")
+            return False
         if not shutil.which("deploy-main"):
             telegram(f"🟠 {epic['id']} is merged but not deployed, the deploy job is not installed yet: {epic['title']}")
             return False
@@ -1491,12 +1798,13 @@ class Dispatcher:
 
 
 class Workers:
-    """Workers as subagents of this omp session. The three functions are omp's own, from its Python prelude."""
+    """Workers as subagents of this omp session. `agent`, `wait`, `write` and `tool` are omp's own, from its Python prelude."""
 
-    def __init__(self, agent, wait, write):
+    def __init__(self, agent, wait, write, tool):
         self.agent = agent
         self.wait = wait
         self.write = write
+        self.tool = tool
         self.jobs = {}  # worker -> the omp job of its current turn
 
     def start(self, worker, prompt, review, strong, events):
@@ -1509,24 +1817,43 @@ class Workers:
 
     def wake(self, worker, message, events):
         """False when this session has no such worker."""
-        # omp names the job of a woken worker with the first free name of: worker, worker-2, worker-3 ...
-        job = worker
-        number = 2
-        while self.known(job):
-            job = f"{worker}-{number}"
-            number += 1
+        job = self.next_job(worker)
         try:
             self.write(f"agent://{worker}", message)
         except RuntimeError as error:
             log(f"{worker}: not woken: {error}")
             return False
+        self.follow(worker, job, events)
+        return True
+
+    def say(self, worker, message, events):
+        """For a worker in the middle of its turn. False when this session has no such worker."""
+        job = self.next_job(worker)
+        # not `write`, which returns normally when nobody got the text
+        answer = asyncio.run(self.tool.write(path=f"agent://{worker}", content=message))
+        if answer.get("hasError"):
+            log(f"{worker}: did not get a comment: {answer.get('text')}")
+            return False
+        if answer["details"]["message"]["receipts"][0]["outcome"] != "injected":  # its turn had just ended and this woke it
+            self.follow(worker, job, events)
+        return True
+
+    def next_job(self, worker):
+        """omp names the job of a woken worker with the first free name of: worker, worker-2, worker-3 ..."""
+        job = worker
+        number = 2
+        while self.known(job):
+            job = f"{worker}-{number}"
+            number += 1
+        return job
+
+    def follow(self, worker, job, events):
         until = time.monotonic() + 30
         while not self.known(job):
             if time.monotonic() > until:
                 raise RuntimeError(f"{worker} got the message but did not start")
             time.sleep(0.1)
         self.watch(worker, job, events)
-        return True
 
     def known(self, job):
         try:
@@ -1573,11 +1900,11 @@ class Workers:
         return any(c["toolName"] in ("bash", "wait") and datetime.fromisoformat(c["startedAt"]) < minute_ago for c in open_calls.values())
 
 
-def serve(agent, wait, write):
+def serve(agent, wait, write, tool):
     """The loop. Called once by the model of the session, in a cell that never ends."""
     global heartbeat
     os.environ["DISPATCHER"] = PROFILE  # the bd hooks ring only the other dispatchers for its own changes
-    workers = Workers(agent, wait, write)
+    workers = Workers(agent, wait, write, tool)
 
     def heartbeat():
         workers.known("heartbeat")  # hangs when omp hangs, so systemd hears nothing
@@ -1603,9 +1930,12 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
+ON_SERVER = ("go", "move", "undo", "plan", "answer", "comment", "edit", "todo", "auto", "tag")
+
+
 def main():
-    if sys.argv[1:2] in (["go"], ["move"], ["undo"], ["plan"]) and os.uname().nodename != SERVER:
-        terminal = "-t" if sys.stdin.isatty() else "-T"  # for the question of `go`
+    if sys.argv[1:2] and sys.argv[1] in ON_SERVER and os.uname().nodename != SERVER:
+        terminal = "-t" if sys.stdin.isatty() else "-T"  # for the question of `go` and the editor
         os.execvp("ssh", ["ssh", terminal, SERVER, shlex.join(["dispatch", *sys.argv[1:]])])
     try:
         return command()
@@ -1625,6 +1955,18 @@ def command():
             return undo(card)
         case ["plan", card, pane, *check] if check in ([], ["--check"]):
             return plan(card, pane, bool(check))
+        case ["answer", item, *text]:
+            return answer(item, text)
+        case ["comment", card, *text]:
+            return comment(card, text)
+        case ["edit", issue]:
+            return edit(issue)
+        case ["todo", name, *text]:
+            return todo(name, text)
+        case ["auto", card, *words]:
+            return auto(card, words)
+        case ["tag", card, *changes]:
+            return tag(card, changes)
         case ["quick", finish, *text]:
             return quick(finish, text)
         case ["profile", *args] if len(args) < 3:
