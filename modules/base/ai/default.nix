@@ -5,6 +5,10 @@
 }: let
   inherit (config) username;
 in {
+  flake.modules.nixos.base.nixpkgs.overlays = [
+    (final: _prev: {inherit (inputs.nixpkgs-omp.legacyPackages.${final.stdenv.hostPlatform.system}) omp;})
+  ];
+
   flake.modules.homeManager.base = {
     pkgs,
     lib,
@@ -131,7 +135,7 @@ in {
           remindersMax = 5;
         };
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
-        secrets.enabled = true;
+        secrets.enabled = "on";
         lsp.diagnosticsOnEdit = true;
         # the webkit browser backend on Tern's ABKit (base/tern.nix), not one omp installs into ~/.o2
         browser.webkitPath = "${pkgs.abkit}";
@@ -151,7 +155,7 @@ in {
           dark = "titanium";
           light = "light";
         };
-        setupVersion = 2;
+        setupVersion = 3;
         colorBlindMode = false;
         statusLine = {
           preset = "default";
@@ -184,6 +188,8 @@ in {
         tools.artifactTailLines = 60;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
+        # subagents may start their own: PR owners delegate (omp's default is 1)
+        task.maxRecursionDepth = 2;
         # A path that does not exist turns omp's own ovnfs support off. Otherwise it finds `ovnfs` on PATH and tells
         # every agent to use it instead of worktrees, against the `wt` rule. The ovnfs skill says when to use it.
         ovnfs.path = "/var/empty/ovnfs";
@@ -195,7 +201,17 @@ in {
         # requests to subagents; show per-turn token usage; compact idle sessions from 120K (default 200K)
         recap.enabled = false;
         task.completionProbe = false;
-        display.showTokenUsage = true;
+        display.usage.items = [
+          "turn.time"
+          "turn.tokens"
+          "turn.cost"
+          "request.stamp"
+          "request.input"
+          "request.output"
+          "request.cache"
+          "request.ttft"
+          "request.rate"
+        ];
         compaction.idleThresholdTokens = 120000;
       };
     };

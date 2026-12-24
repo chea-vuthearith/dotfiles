@@ -20,10 +20,16 @@ export default function (pi: ExtensionAPI) {
     if (!missing.length) return;
     const body = missing.map((f) => `<file path="${f.path}">\n${f.content}\n</file>`).join("\n");
     const text = `<repo-rules>\nMUST follow these context files for all tasks:\n${body}\n</repo-rules>`;
+    const withRules = <Block>(content: string | Block[]) => [
+      { type: "text" as const, text },
+      ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+    ];
     for (const [at, first] of event.messages.entries()) {
-      if (first.role !== "user" && first.role !== "developer" && first.role !== "custom" && first.role !== "hookMessage") continue;
-      const content = typeof first.content === "string" ? [{ type: "text" as const, text: first.content }] : first.content;
-      return { messages: event.messages.with(at, { ...first, content: [{ type: "text", text }, ...content] }) };
+      // only what a user sends can hold audio, so the two kinds of message differ in type
+      if (first.role === "user" || first.role === "developer")
+        return { messages: event.messages.with(at, { ...first, content: withRules(first.content) }) };
+      if (first.role === "custom" || first.role === "hookMessage")
+        return { messages: event.messages.with(at, { ...first, content: withRules(first.content) }) };
     }
   });
 }
