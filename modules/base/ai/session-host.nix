@@ -1,4 +1,6 @@
-{
+{config, ...}: let
+  inherit (config) ompProfiles;
+in {
   # omp extension: one `Host: <name> (<role>).` line in every session's system prompt (see the .ts header).
   flake.modules.homeManager.base = {
     pkgs,
@@ -19,8 +21,6 @@
         };
     };
   in {
-    # default profile and the `personal` profile, like telegram.nix
-    home.file.".omp/agent/extensions/session-host.ts".source = extension;
-    home.file.".omp/profiles/personal/agent/extensions/session-host.ts".source = extension;
+    home.file = ompProfiles.inEach {"extensions/session-host.ts".source = extension;};
   };
 }

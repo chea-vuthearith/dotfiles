@@ -16,8 +16,8 @@ in {
       (pkgs.writeShellApplication {
         name = "bd";
         # ssh comes from the system
-        runtimeInputs = [pkgs.beads pkgs.git pkgs.coreutils pkgs.util-linux];
-        text = fill (builtins.readFile ./beads/bd.sh);
+        runtimeInputs = [pkgs.beads pkgs.git pkgs.coreutils pkgs.util-linux pkgs.jq];
+        text = fill (builtins.readFile ./beads/project.sh + builtins.readFile ./beads/bd.sh);
       })
     ];
   };

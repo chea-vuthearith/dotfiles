@@ -1,6 +1,6 @@
 # omp custom tools
 
-Deployed by `modules/base/ai/default.nix` to `~/.omp/agent/tools/`. omp loads
+Deployed by `modules/base/ai/default.nix` to `tools/` in the agent folder of every omp profile. omp loads
 them at startup; restart omp (or start a new session) after `nixos-rebuild switch`.
 
 ## `tern_worktree`

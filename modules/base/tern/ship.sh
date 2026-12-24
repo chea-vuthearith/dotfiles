@@ -178,11 +178,12 @@ mirror() {
 }
 
 ship() {
-  local pane=$1 info sess proc pid session tab cwd dir dirs tar rtar out rsess rp i
+  local pane=$1 info sess profile proc pid session tab cwd dir dirs tar rtar out rsess rp i
   info=$(pane_info "$pane")
   [[ -n $info ]] || die "$pane: no such Tern pane"
   sess=$(jq -r '.omp_session_file // empty' <<<"$info")
   [[ -f $sess ]] || die "$pane: no omp session running there"
+  profile=$(omp-profile "$sess") # image blobs lie beside the session, so it stays in its profile
   proc=$(tern process "$pane" --json)
   pid=$(jq -r 'select(.foreground.name == "omp") | .foreground.pid' <<<"$proc")
   [[ -n $pid ]] || die "$pane: omp process not found"
@@ -215,11 +216,11 @@ ship() {
 
   say "  handing over the session"
   tar=$(mktemp --suffix=.tar)
-  omp session pack "$sess" "$tar" >/dev/null
+  OMP_PROFILE=$profile omp session pack "$sess" "$tar" >/dev/null
   rtar=/tmp/tern-ship-$stamp-$RANDOM.tar
   rsync -q "$tar" "$machine:$rtar"
   rm -f "$tar"
-  out=$(ssh_ "omp session unpack $(q "$rtar") --cwd $(q "$cwd"); rm -f $(q "$rtar")")
+  out=$(ssh_ "OMP_PROFILE=$(q "$profile") omp session unpack $(q "$rtar") --cwd $(q "$cwd"); rm -f $(q "$rtar")")
   rsess=$(grep -m1 '\.jsonl$' <<<"$out") || die "omp session unpack failed on $machine: $out"
 
   # A login shell in the new tab runs omp, so it gets the user's PATH, and stays when omp exits.
@@ -237,7 +238,7 @@ ship() {
     sleep 0.5
   done
 
-  omp session moved "$sess" --to "$machine" >/dev/null
+  OMP_PROFILE=$profile omp session moved "$sess" --to "$machine" >/dev/null
   trap - EXIT
   say "  running on $machine: pane $rp (session $session)"
 

@@ -3,7 +3,7 @@
   config,
   ...
 }: let
-  inherit (config) username;
+  inherit (config) username ompProfiles;
 in {
   flake.modules.nixos.base.nixpkgs.overlays = [
     (final: _prev: {inherit (inputs.nixpkgs-omp.legacyPackages.${final.stdenv.hostPlatform.system}) omp;})
@@ -92,7 +92,6 @@ in {
     # /settings can save until the next switch resets it.
     programs.omp = {
       enable = true;
-      package = pkgs.omp; # nixpkgs build, not the flake's from-source one
       settings = {
         modelRoles = {
           vision = "google-antigravity/gemini-3.7-flash";
@@ -224,8 +223,6 @@ in {
       };
     };
 
-    # Everything under ~/.omp/agent is mirrored into the `personal` profile
-    # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
       # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing from ../lib
       # (board, spawn_owner, telegram, todo-gate) are linked from here, because Bun resolves
@@ -276,17 +273,17 @@ in {
           # `telegram` (urgent pings, reading what the user sends the bot) and `checkin`; bot and chat in ./telegram.nix
           "extensions/telegram.ts".source = "${omp}/extensions/telegram.ts";
         };
-      under = dir: lib.mapAttrs' (path: file: lib.nameValuePair "${dir}/${path}" file) agentFiles;
     in
-      under ".omp/agent" // under ".omp/profiles/personal/agent";
+      ompProfiles.inEach agentFiles;
 
     # The same settings as the default profile's config.yml (programs.omp above), copied the same
     # way: a writable file that /settings can save to until the next switch resets it.
-    home.activation.ompPersonalConfig = lib.hm.dag.entryAfter ["writeBoundary"] ''
-      run mkdir -p "$HOME/.omp/profiles/personal/agent"
-      run install -m 600 ${(pkgs.formats.yaml {}).generate "omp-config.yml" config.programs.omp.settings} \
-        "$HOME/.omp/profiles/personal/agent/config.yml"
-    '';
+    home.activation.ompProfileConfigs = lib.hm.dag.entryAfter ["writeBoundary"] (lib.concatMapStrings (profile: ''
+        run mkdir -p "$HOME/.omp/profiles/${profile}/agent"
+        run install -m 600 ${(pkgs.formats.yaml {}).generate "omp-config.yml" config.programs.omp.settings} \
+          "$HOME/.omp/profiles/${profile}/agent/config.yml"
+      '')
+      (lib.remove "default" ompProfiles.names));
 
     # A Claude subscription's 5-hour window starts with the first message an
     # account receives and lives for 5 hours, so a tiny message at 07:00 buys a
@@ -296,7 +293,8 @@ in {
       Unit.Description = "Open a fresh Claude usage window on every Anthropic account";
       Service = {
         Type = "oneshot";
-        ExecStart = "${warmClaude}/bin/warm-claude";
+        # every profile has its own logins
+        ExecStart = map (profile: "${pkgs.coreutils}/bin/env OMP_PROFILE=${profile} ${warmClaude}/bin/warm-claude") ompProfiles.names;
         Environment = "HOME=/home/${username}";
       };
     };
