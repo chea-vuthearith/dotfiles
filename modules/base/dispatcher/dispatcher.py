@@ -1216,6 +1216,71 @@ class Request:
         self.conn.close()
 
 
+class RedCards:
+    """Tells the user on Telegram which cards turned red. One service does it for all; when it ends, another goes on."""
+
+    def __init__(self):
+        self.telling = Lock("telling")
+        self.path = STATES / "red.json"  # list -> its red cards the user knows of; null: it could not be read yet
+        self.due = None  # when the cards that turned red are told, all in one message
+
+    def run(self):
+        self.telling.take(wait=True)
+        changed = RUNTIME / "changed"
+        seen = None
+        while True:
+            now = changed.stat().st_mtime_ns if changed.exists() else 0
+            if now != seen or (self.due and time.monotonic() >= self.due):
+                try:
+                    seen = now if self.look() else None
+                except Exception:
+                    log(traceback.format_exc())
+                    seen = None
+                    time.sleep(50)
+            time.sleep(10)
+
+    def look(self):
+        """Whether every list could be read."""
+        from cards import board  # it imports this module
+
+        found = board()
+        unread = [error["list"] for error in found["errors"]]
+        red = defaultdict(dict)
+        for card in found["cards"]:
+            if card["red"]:
+                red[card["list"]][card["id"]] = card
+        names = {*unread, *(card["list"] for card in found["cards"])}
+        if self.path.exists():
+            before = json.loads(self.path.read_text())
+            known = {name: before.get(name, []) for name in names}
+        else:
+            known = dict.fromkeys(names)
+        for name in names - {*unread}:
+            known[name] = [key for key in red[name] if known[name] is None or key in known[name]]
+        new = [card for name in names for key, card in red[name].items() if key not in known[name]]
+        if not new or paused():
+            self.due = None
+        elif self.due is None:
+            self.due = time.monotonic() + 60
+        elif time.monotonic() >= self.due:
+            self.due = time.monotonic() + 60  # when it is tried again, if this fails
+            sh("telegram-send", stdin="\n\n".join(map(self.lines, new))[:4000], timeout=60)
+            self.due = None
+            for card in new:
+                known[card["list"]].append(card["id"])
+        self.save(known)
+        return not unread
+
+    def lines(self, card):
+        return "\n".join(" ".join(text.split())[:300] for text in (f"🔴 {card['repo']}", card["title"], card["red"]))
+
+    def save(self, known):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        written = self.path.with_suffix(".new")
+        written.write_text(json.dumps(known))
+        written.replace(self.path)
+
+
 class Dispatcher:
     """One thread owns all decisions. Workers ending, rings and finished merges arrive as events."""
 
@@ -1569,7 +1634,6 @@ class Dispatcher:
             known[question["id"]] = question  # what waits for this feature waits for the same answer
             children[key].append(question)
             self.still.pop(key)
-            telegram(f"🔴 {key} is stuck, {question['id']} says why: {epic['title']}")
 
     def held(self, issue, known, children, by, seen=frozenset()):
         """Whether it is blocked by something outside `bd`, or depends on an issue or card with a status in `by`. A
@@ -1736,7 +1800,7 @@ class Dispatcher:
         elif word == "blocked":
             epic = self.parent(issue)
             if "quick" in labels(epic):
-                self.stop_quick(epic, issue, "is unclear")
+                self.stop_quick(epic, issue)
             else:
                 self.update(issue, "--status", "blocked", state="waiting", since=int(time.time()))
         elif word == "failed":
@@ -1776,7 +1840,7 @@ class Dispatcher:
     def ask_kuro(self, issue):
         epic = issue if issue["issue_type"] == "epic" else self.parent(issue)
         if "quick" in labels(epic):
-            return self.stop_quick(epic, issue, "failed")
+            return self.stop_quick(epic, issue)
         question = bd_json(
             issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--status", "mine",
             "--description", f"Three workers could not finish {issue['id']}; their notes are on it. Close this when they can go on.",
@@ -1787,11 +1851,9 @@ class Dispatcher:
             bd(issue["list"], "dep", "add", issue["id"], question["id"])
             self.update(issue, "--status", "blocked", **self.forget() | {"worker": meta(issue)["worker"], "state": "parked", "since": int(time.time())})
 
-    def stop_quick(self, epic, issue, why):
+    def stop_quick(self, epic, issue):
         self.update(issue, "--status", "blocked", **self.forget())
-        if not self.to_review(epic):
-            return
-        telegram(f"🟠 {epic['id']} {why} and waits for you in review: {epic['title']}")
+        self.to_review(epic)
 
     # ------------------------------------------------ starting
 
@@ -2020,7 +2082,7 @@ class Dispatcher:
                 return
             self.finish_steps(self.fresh(epic), folder, children)  # kuro may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
-            if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] in ("in_review", "closed"):
+            if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] == "closed":  # one in review is red
                 telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
         except Exception as error:
             tries = self.failed.get(epic["id"], (0, 0))[0] + 1
@@ -2065,12 +2127,10 @@ class Dispatcher:
         return self.update(epic, "--status", "closed", worktree=None, auto=None, deploy=None)
 
     def to_review(self, epic):
-        """False when kuro took the card back or changed how it ends meanwhile."""
+        """Unless the user took the card back or changed how it ends meanwhile."""
         now = self.fresh(epic)
-        if not released(now) or meta(now)["go"] != meta(epic)["go"]:
-            return False
-        self.update(epic, "--status", "in_review")
-        return True
+        if released(now) and meta(now)["go"] == meta(epic)["go"]:
+            self.update(epic, "--status", "in_review")
 
     def merge(self, epic, folder, children, branch, base):
         git(folder, "fetch", "--quiet", "origin")
@@ -2269,6 +2329,7 @@ def serve(agent, wait, write, tool):
         notify(b"WATCHDOG=1")
 
     notify(b"READY=1")
+    threading.Thread(target=RedCards().run, daemon=True).start()
     try:
         Dispatcher(workers).run()
     except Exception:
