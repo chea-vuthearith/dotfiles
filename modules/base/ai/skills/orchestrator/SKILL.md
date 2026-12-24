@@ -74,7 +74,7 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 # Fix the cause in the layer that owns it. No workarounds, shims or second ways of doing the same thing. If the existing code is a workaround, say so in your report instead of copying it.
 # Decisions already made: {decisions}
 # Start from: {start_from}
-# Out of scope: {out_of_scope}
+# Out of scope: {out_of_scope}. The same bug elsewhere in the repo is never out of scope: fix it in this PR (RULES.md, "Bug fixes").
 ```
 `spawn_owner` reads this block and fills each `{name}` from its parameters; this is the only copy of the template.
 
