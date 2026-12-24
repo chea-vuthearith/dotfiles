@@ -31,6 +31,11 @@ case ${1-} in
   "" | help | -h | --help | version | --version | completion) exec bd "$@" ;;
   init | bootstrap) die "'$1' is off: a repo's list is created on first use" ;;
   hooks | setup | onboard | worktree) die "'$1' is off: it writes to the repo (worktrees: use wt)" ;;
+  dolt)
+    case ${2-} in
+      start | stop | killall) die "'dolt $2' is off: the server is the user service beads (systemctl --user status beads)" ;;
+    esac
+    ;;
   prime | remember | recall | memories | forget) die "'$1' is off: notes belong on a task, lasting facts in AGENTS.md" ;;
 esac
 
@@ -84,7 +89,9 @@ if [[ -z $name && $1 == lists ]]; then
   exit
 fi
 
-[[ -r $data/password ]] || die "no $data/password: is the beads service running? (systemctl --user status beads)"
+if [[ ! -r $data/password ]] || ! (: <"/dev/tcp/127.0.0.1/$BEADS_DOLT_SERVER_PORT") 2>/dev/null; then
+  die "the Beads server is down, nothing was done: systemctl --user status beads (never start one yourself)"
+fi
 BEADS_DOLT_PASSWORD=$(<"$data/password")
 export BEADS_DOLT_PASSWORD
 

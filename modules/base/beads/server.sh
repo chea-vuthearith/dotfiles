@@ -8,7 +8,9 @@ if [[ ! -s $data/password ]]; then
 fi
 DOLT_ROOT_PASSWORD=$(<"$data/password")
 export DOLT_ROOT_PASSWORD DOLT_ROOT_PATH=$data/dolt
-# dolt reports usage to its makers unless told not to
+# usage reports to dolt's makers are on by default; restoring a backup needs a commit author
 dolt config --global --add metrics.disabled true >/dev/null
+dolt config --global --add user.name beads >/dev/null
+dolt config --global --add user.email beads@localhost >/dev/null
 exec dolt sql-server --loglevel warning --data-dir "$data/dolt" \
   --host 127.0.0.1 --port "${BEADS_DOLT_SERVER_PORT:-@port@}"
