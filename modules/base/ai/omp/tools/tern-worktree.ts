@@ -1,5 +1,5 @@
 // omp custom tool: tern_worktree
-// Creates a git worktree with `wt add` (registered), moves this omp session there with /move once
+// Creates a git worktree with `wt switch --create`, moves this omp session there with /move once
 // the current turn ends, then delivers "continue" so the agent resumes without user input.
 // Tern only: /move has to be typed into this agent's pane.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
@@ -83,12 +83,17 @@ const factory: CustomToolFactory = (pi) => {
       // The main checkout's folder: --show-toplevel inside a linked worktree names the worktree.
       const common = await run("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], signal);
       const name = basename(dirname(common));
-      const dest = join(homedir(), "worktrees", name, params.branch.replaceAll("/", "-"));
 
-      step(`Creating worktree ${dest}…`);
+      step(`Creating a worktree for ${params.branch}…`);
+      const created = await run(
+        "wt",
+        ["-C", root, "switch", "--create", params.branch, "--base", params.base ?? "HEAD", "--no-cd", "--format", "json"],
+        signal,
+      );
+      const dest: string = JSON.parse(created).path;
       await run(
         "wt",
-        ["add", "-C", root, "-b", params.branch, dest, params.base ?? "HEAD", "--for", `tern_worktree session move: ${params.branch}`],
+        ["-C", root, "config", "state", "vars", "set", "purpose=tern_worktree session move", "--branch", params.branch],
         signal,
       );
 
