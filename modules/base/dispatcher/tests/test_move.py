@@ -575,6 +575,50 @@ class Move(unittest.TestCase):
                 self.assertEqual((self.workers.started, self.workers.woken), ([], [task.replace(".", "-")] if woken else []))
                 self.assertIn("worker", show(task)["metadata"])
 
+    # ------------------------------------------------ a task taken back while its worker runs
+
+    def test_a_task_taken_back_keeps_its_status_when_its_worker_ends(self):
+        for word, places in (("blocked", ("dropped", "todo", "deferred", "planned")), ("failed", ("dropped", "deferred")), ("done", ("dropped", "deferred")), ("nonsense", ("dropped", "deferred"))):
+            for to in places:
+                with self.subTest(word=word, to=to):
+                    self.close_all()
+                    epic, task, other = self.running("planned")
+                    folder = Path(show(epic)["metadata"]["worktree"])
+                    (folder / "half.txt").write_text("half")
+                    self.workers.started.clear()
+                    bd("update", task, "-s", to)
+                    self.loop.round()
+                    self.assertEqual((show(task)["metadata"]["state"], self.workers.started), ("running", []))
+                    self.answer(task, word)
+                    self.assertEqual(status(task), to)
+                    self.assertEqual(dispatcher.git(folder, "show", "HEAD:half.txt"), "half")
+                    self.assertEqual(show(task)["metadata"].get("state"), "parked" if to in dispatcher.LATER else None)
+                    self.assertEqual((self.workers.started, self.workers.woken), ([other.replace(".", "-")], []))
+                    self.assert_not_stuck(epic)
+                    self.assertEqual(status(task), to)
+
+    def test_a_task_the_user_took_over_stays_his_when_its_worker_ends(self):
+        for word in ("blocked", "failed", "done", "nonsense"):
+            with self.subTest(word=word):
+                self.close_all()
+                _, task = self.running()
+                bd("update", task, "-s", "mine")
+                self.answer(task, word)
+                self.assertEqual((status(task), show(task)["metadata"]["state"], self.workers.woken), ("mine", "waiting", []))
+
+    def test_a_task_taken_back_is_not_worked_on_after_a_restart(self):
+        for to in ("dropped", "deferred"):
+            with self.subTest(to=to):
+                self.close_all()
+                _, task = self.running()
+                bd("update", task, "-s", to)
+                self.workers.jobs.clear()
+                self.workers.woken.clear()
+                self.loop.wake_interrupted()
+                self.loop.round()
+                self.assertEqual((status(task), self.workers.woken), (to, []))
+                self.assertEqual(show(task)["metadata"].get("state"), "parked" if to in dispatcher.LATER else None)
+
 
 if __name__ == "__main__":
     unittest.main()

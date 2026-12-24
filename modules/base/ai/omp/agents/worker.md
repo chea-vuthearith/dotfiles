@@ -30,7 +30,7 @@ Run every command in the worktree and use absolute paths under it. `bd` run ther
 
 ## Finish
 
-Run the task's `check` and see it pass. Go through the acceptance criteria one by one. Commit and push the branch. Then `bd close <id> --reason "<what was checked and what it showed>"`.
+Run the task's `check` and see it pass. Go through the acceptance criteria one by one. Commit and push the branch. Then `bd close <id> --reason "<what was checked and what it showed>"`. If `bd show <id>` now has the status dropped, todo, planned, deferred or mine, the user took the task back: don't close it, note what is done and answer `done`.
 
 The last task of a feature makes the proof. Put it on the epic with `bd note`: the demo video, the OpenReplay link for work features, and how to launch it.
 

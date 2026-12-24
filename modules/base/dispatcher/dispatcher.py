@@ -110,6 +110,7 @@ KEEP_BOTH = "If both changes can't be kept, or one undoes something the user dec
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 LATER = ("planned", "deferred")  # a task in these waits until it is opened again
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
+WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
@@ -317,9 +318,14 @@ def finished(children):
     return bool(children) and all(c["status"] in NOT_NEEDED and "worker" not in meta(c) for c in children)
 
 
+def taken_back(issue):
+    """The user gave the task another status than its worker would."""
+    return issue["issue_type"] != "epic" and issue["status"] not in WORKABLE
+
+
 def can_go_on(task, unclosed):
     """For a task with a worker that is not running. A paused one is woken also when it is blocked: it has a question to answer."""
-    if task["status"] not in ("open", "in_progress", "blocked", "closed"):  # `bd` lets nobody claim the others
+    if taken_back(task):
         return False
     asked = blockers(task)
     return meta(task)["state"] == "paused" or task["status"] != "blocked" or bool(asked and not unclosed.keys() & asked)
@@ -1425,6 +1431,9 @@ class Dispatcher:
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
                     continue
+                if taken_back(issue):
+                    self.update(issue, state="waiting", since=int(time.time()))
+                    continue
                 text = with_said(issue, "Your process was stopped and is back. Look at what is done and do only what is missing.")
                 if self.workers.wake(worker, self.tell(issue, text), self.events):
                     log(f"{issue['id']}: {worker} goes on")
@@ -1821,7 +1830,9 @@ class Dispatcher:
         key = issue["id"]
         word, _, about = text.strip().rsplit("\n", 1)[-1].strip(" `*.").partition(" ")
         log(f"{key}: ended with {word if about == key else 'no answer'}")
-        if about != key:
+        if taken_back(issue):
+            self.update(issue, state="waiting", since=int(time.time()))
+        elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
         elif issue["issue_type"] == "epic":
             self.reviewed(issue, word, query)

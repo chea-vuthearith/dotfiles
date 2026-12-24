@@ -296,7 +296,7 @@ class Ship(unittest.TestCase):
     def test_both_conflicts_say_when_to_ask_the_user(self):
         rule = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
         issue = show(self.epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
-        task = {"id": "x", "labels": ["parallel"], "metadata": {"worktree": "/x", "branch": "other"}}
+        task = {"id": "x", "status": "closed", "labels": ["parallel"], "metadata": {"worktree": "/x", "branch": "other"}}
         with patch.object(self.loop, "merge_into", return_value=False), patch.object(self.loop, "add_fix") as add_fix, patch.object(self.loop, "update"):
             self.loop.merge(issue, issue["metadata"]["worktree"], [], "branch", "main")
             self.loop.complete(issue, [task])
