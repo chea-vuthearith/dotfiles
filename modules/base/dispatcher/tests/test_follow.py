@@ -43,6 +43,12 @@ def told(text):
     return {"type": "custom_message", "customType": "irc:incoming", "content": f"<irc>\n{text}\n</irc>", "details": details}
 
 
+def told_while_running(text):
+    """As omp keeps a message that reached a subagent in the middle of its turn."""
+    content = f'[Wait interrupted by message]\n<irc from="parent" agent="Main">\n{text}\n</irc>'
+    return {"type": "message", "message": {"role": "user", "content": content, "parentIrc": {"from": "Main", "body": text}, "attribution": "agent"}}
+
+
 class Follow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -194,6 +200,8 @@ class Follow(unittest.TestCase):
         self.assertEqual(head, {"worker": path.stem, "state": "parked", "waiting": texts, "new": False})
         self.write(path, told(f"{said}\n\nYou can go on.\nSend no message to anyone."), told("Only from the dispatcher"))
         self.assertEqual([self.line(child) for _ in texts], [{"who": "you", "text": text} for text in texts])
+        self.write(path, told_while_running(f"{dispatcher.by_user(self.epic, texts[0])}\nSend no message to anyone."))
+        self.assertEqual(self.line(child), {"who": "you", "text": texts[0]})
         self.silent(child)
 
     def test_a_session_with_the_user(self):

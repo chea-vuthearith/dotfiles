@@ -2153,6 +2153,9 @@ tern.block.define("board", {
 		return if s.need > 0 then "Board (" .. s.need .. ")" else "Board"
 	end,
 	view = view,
+	resize = function(s: State, _, _, cx)
+		follow_open(s, cx)
+	end,
 	event = function(s: State, ev, cx)
 		clicked(s, ev, cx)
 		follow_open(s, cx)

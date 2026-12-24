@@ -122,6 +122,8 @@ def entries(line, card):
     if line.get("customType") == "irc:incoming":
         return [{"who": "you", "text": text} for text in written(line["details"]["message"], card)]
     message = line.get("message") or {}
+    if "parentIrc" in message:  # omp keeps it so when the worker was in the middle of its turn
+        return [{"who": "you", "text": text} for text in written(message["parentIrc"]["body"], card)]
     content = message.get("content") or []
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]

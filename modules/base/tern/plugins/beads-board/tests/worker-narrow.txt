@@ -1,4 +1,4 @@
-# Below 100 columns the worker is shown only inside the card.
+# Below 100 columns the worker is shown only inside the card, and beside the list once the pane is wide.
 size 700 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
@@ -12,3 +12,8 @@ key l
 plugins expect "is the search box."
 wait 300
 shot inside
+key h
+size 1500 900
+plugins expect "is the search box."
+wait 300
+shot wide
