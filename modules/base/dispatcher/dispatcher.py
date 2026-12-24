@@ -29,6 +29,7 @@ import syslog
 import threading
 import time
 import traceback
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,7 +57,10 @@ class CommandError(Exception):
 
 
 def sh(*argv, cwd=None, timeout=300, stdin=None):
-    child = subprocess.Popen(argv, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        child = subprocess.Popen(argv, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as error:  # the folder or the command is gone
+        raise CommandError(f"{shlex.join(argv)}: {error}") from error
     until = time.monotonic() + timeout
     while True:
         try:
@@ -122,6 +126,21 @@ def labels(issue):
 
 def blockers(issue):
     return [d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "blocks"]
+
+
+def released(epic):
+    return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
+
+
+def finished(children):
+    """Nothing is left to do; ideas do not count."""
+    return bool(children) and all(c["status"] in ("closed", "idea") and "worker" not in meta(c) for c in children)
+
+
+def can_go_on(task, unclosed):
+    """For a task with a worker that is not running. A paused one is always woken: it has a question to answer."""
+    asked = blockers(task)
+    return meta(task)["state"] == "paused" or task["status"] != "blocked" or bool(asked and not unclosed.keys() & asked)
 
 
 # ---------------------------------------------------------------- commands
@@ -256,6 +275,8 @@ class Dispatcher:
         self.failed = {}  # epic id -> (tries to finish that failed, time of the next)
         self.busy = set()  # epic ids in the finisher
         self.ended = {}  # worker -> its last text, not handled yet
+        self.refused = {}  # issue id -> (starts that failed in a row, the last error)
+        self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
         self.clock = None  # when to look again without an event
 
     def listen(self):
@@ -381,10 +402,96 @@ class Dispatcher:
         unclosed = {i["id"]: i for i in query("list")}
         ready = {i["id"] for i in query("ready")}
         waiting = []
-        for epic in unclosed.values():
-            if epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic):
-                waiting += self.feature(epic, query("list", "--all", "--parent", epic["id"]), unclosed, ready)
+        still = []
+        for epic in filter(released, unclosed.values()):
+            children = query("list", "--all", "--parent", epic["id"])
+            starts = self.feature(epic, children, unclosed, ready)
+            waiting += starts
+            if any(not self.keeps_failing(s["issue"]) for s in starts) or any(meta(c).get("state") == "running" for c in children):
+                self.still.pop(epic["id"], None)
+            else:
+                still.append(epic)
+        if still:
+            self.report_stuck(still, query("list", "--all"), unclosed, ready)
         return waiting
+
+    # ------------------------------------------------ stuck features
+
+    def report_stuck(self, epics, issues, unclosed, ready):
+        """A released feature that nothing moves becomes a question for kuro, which is then what it waits for."""
+        known = {i["id"]: i for i in issues}
+        children = defaultdict(list)
+        for issue in issues:
+            children[issue.get("parent")].append(issue)
+        for epic in epics:
+            key = epic["id"]
+            if self.moves(epic, known, children, unclosed, ready):
+                self.still.pop(key, None)
+                continue
+            facts = "\n".join(self.facts(i, known) for i in [epic, *children[key]] if i["status"] != "closed")
+            before, since = self.still.get(key, (None, 0))
+            if facts != before:
+                since = time.time()
+                self.still[key] = (facts, since)
+            if time.time() < since + 60:  # the second look: a change can take several `bd` commands
+                self.look_again(since + 60)
+                continue
+            errors = "".join(f"\n{i['id']} does not start: {self.refused[i['id']][1]}" for i in [epic, *children[key]] if self.keeps_failing(i))
+            log(f"{key}: stuck\n{facts}{errors}")
+            question = bd_json(
+                epic["list"], "create", f"Nothing moves: {epic['title']}", "--parent", key, "--labels", "human", "--description",
+                "No task of this feature runs, can start or waits for you. Change what holds it, for example set a task to open "
+                f"or remove a dependency, then close this.\n\n{facts}{errors}",
+            )
+            question |= {"parent": key, "labels": ["human"]}
+            known[question["id"]] = question  # what waits for this feature waits for the same answer
+            children[key].append(question)
+            self.still.pop(key)
+            telegram(f"🔴 {key} is stuck, {question['id']} says why: {epic['title']}")
+
+    def moves(self, epic, known, children, unclosed, ready):
+        """Whether anything the feature needs, directly or through dependencies, runs, can start or waits for kuro."""
+        todo = [epic["id"]]
+        seen = set()
+        while todo:
+            key = todo.pop()
+            issue = known.get(key)
+            if key in seen or issue is None or (issue["status"] == "closed" and "state" not in meta(issue)):
+                continue
+            seen.add(key)
+            parent = known.get(issue.get("parent"))
+            if self.is_moving(issue, parent, children[key], unclosed, ready):
+                return True
+            todo += blockers(issue)
+            if parent:  # a dependency in another feature waits for what holds that feature
+                todo.append(parent["id"])
+            if issue["issue_type"] == "epic":
+                todo += [c["id"] for c in children[key] if c["status"] != "idea"]
+        return False
+
+    def is_moving(self, issue, parent, children, unclosed, ready):
+        state = meta(issue).get("state")
+        if "human" in labels(issue):
+            return issue["status"] != "idea"
+        if state == "running" or issue["id"] in self.busy:
+            return True
+        if self.keeps_failing(issue):
+            return False
+        if issue["issue_type"] == "epic":  # in review: kuro has it
+            return state is not None or issue["status"] == "in_review" or (released(issue) and finished(children))
+        if parent is None or not released(parent):
+            return False
+        return can_go_on(issue, unclosed) if state else issue["id"] in ready
+
+    def keeps_failing(self, issue):
+        return self.refused.get(issue["id"], (0, ""))[0] >= 3
+
+    def facts(self, issue, known):
+        needs = [f"{key} ({known[key]['status'] if key in known else 'unknown'})" for key in blockers(issue)]
+        fields = {k: v for k, v in meta(issue).items() if k != "since"}  # a failed wake changes it
+        return f"{issue['id']}: {issue['status']}, labels {labels(issue)}, depends on {needs}, {json.dumps(fields, sort_keys=True)}"
+
+    # ------------------------------------------------ one feature
 
     def feature(self, epic, children, unclosed, ready):
         """Starts for one feature. A task that is not `parallel` holds the feature's worktree while it runs or waits."""
@@ -392,14 +499,13 @@ class Dispatcher:
             return []
         if "worker" in meta(epic):  # under review
             return [self.job(epic, epic, wake=True)] if meta(epic)["state"] != "running" else []
-        if len(children) and all(c["status"] in ("closed", "idea") and "worker" not in meta(c) for c in children):
+        if finished(children):
             return self.complete(epic, children)
         starts = []
         holder = None
         for task in children:
             state = meta(task).get("state")
-            asked = blockers(task)
-            free = task["status"] != "blocked" or (asked and not unclosed.keys() & asked)
+            free = state is None or can_go_on(task, unclosed)
             if state == "waiting" and not free:
                 limit = float(meta(task)["since"]) + HOUR
                 if time.time() < limit:
@@ -528,7 +634,10 @@ class Dispatcher:
             used.add(place)
             try:
                 self.start(start["epic"], start["issue"], start["wake"])
+                self.refused.pop(start["issue"]["id"], None)
             except (CommandError, RuntimeError) as error:
+                tries = self.refused.get(start["issue"]["id"], (0, ""))[0] + 1
+                self.refused[start["issue"]["id"]] = (tries, str(error))
                 log(f"{start['issue']['id']}: not started: {error}")
                 self.look_again(time.time() + 60)
 
@@ -556,14 +665,13 @@ class Dispatcher:
         folder = self.folder(epic, issue)
         m = meta(issue)
         review = issue["issue_type"] == "epic"
-        if not review:
-            if issue["status"] == "blocked":
-                bd(issue["list"], "update", issue["id"], "--status", "open")
-            bd(issue["list"], "update", issue["id"], "--claim")
+        claim = [] if review else ["--claim"]  # with the state in one command: a claimed task without one is never started
+        if not review and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
+            bd(issue["list"], "update", issue["id"], "--status", "open")
         now = int(time.time())
         if wake:
             text = m.get("question") or "You can go on: what you waited for is done. Read the task again first."
-            self.update(issue, state="running", since=now, question=None)
+            self.update(issue, *claim, state="running", since=now, question=None)
             log(f"{issue['id']}: wake {m['worker']}")
             try:
                 found = self.workers.wake(m["worker"], self.tell(issue, text), self.events)
@@ -579,12 +687,13 @@ class Dispatcher:
             text += "\nAnother worker started on it and is gone. Read its notes and what it changed first."
         # Written before the start: a crash in between finds no such worker, and the task gets a new one.
         worker = f"{issue['id'].replace('.', '-')}-{now}"
-        self.update(issue, worker=worker, state="running", since=now)
+        self.update(issue, *claim, worker=worker, state="running", since=now)
         log(f"{issue['id']}: start {worker} in {folder}")
         try:
             self.workers.start(worker, self.tell(issue, text), review, level == 2, self.events)
         except Exception:
-            self.update(issue, worker=None, state=None, since=None)
+            back = [] if review else ["--status", "open", "--assignee", ""]
+            self.update(issue, *back, worker=None, state=None, since=None)
             raise
 
     # ------------------------------------------------ worktrees
