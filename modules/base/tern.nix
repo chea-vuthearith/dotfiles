@@ -151,6 +151,13 @@ in {
       pkgs.rsync
     ];
 
+    # Tern closes a pane only when its shell ends with 0, but Ctrl+D ends zsh with the last command's status
+    programs.zsh.initContent = ''
+      if [[ -n $TERN_PANE && -z $ZSH_EXECUTION_STRING ]]; then
+        _tern_exit_ok() { exit 0; }
+        zshexit_functions+=(_tern_exit_ok)
+      fi
+    '';
     # `tern remote hosts` and the window's Hosts list: every other host (MagicDNS names)
     xdg.configFile."tern/hosts".text =
       lib.concatLines (lib.remove osConfig.networking.hostName hostNames);
