@@ -12,9 +12,10 @@
       };
       host = "127.0.0.1";
       # Hindsight is the only consumer (commitments uses Claude Haiku; the away-mode check judge uses a heuristic).
-      # qwen2.5:3b (Q4, ~1.9 GB) loads all 37 layers onto the 4 GB card. qwen3.5:4b loaded only 23 of 33 plus a
-      # vision projector: calls took 1-2 min and Hindsight timed out on about half of them.
-      loadModels = ["qwen2.5:3b"];
+      # The model must load 100% on the 4 GB card with 8k context, or calls run into Hindsight's 2 min timeout:
+      # qwen3.5:4b, qwen3:4b, ministral-3:3b and phi4-mini don't. gemma4:e2b does (1.6 GB of VRAM; its per-layer
+      # embeddings stay in RAM). On 7 real saves it kept 131 of 174 key points; qwen2.5:3b kept 34.
+      loadModels = ["gemma4:e2b-it-q4_K_M"];
       environmentVariables = {
         # Same as HINDSIGHT_API_LLM_OLLAMA_NUM_CTX (hindsight.nix), for requests that can't carry a context size.
         OLLAMA_CONTEXT_LENGTH = "8192";
