@@ -20,6 +20,7 @@ in {
     # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # ovnfs: throwaway checkouts and their cleanup;
+    # planner: plans in Beads (../beads.nix), built by the agents in ./omp/agents;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
     skills =
@@ -34,6 +35,7 @@ in {
         pr-description = ./skills/pr-description;
         pr-review = ./skills/pr-review;
         no-workarounds = ./skills/no-workarounds;
+        planner = ./skills/planner;
       }
       // lib.genAttrs [
         "systematic-debugging"
@@ -219,8 +221,8 @@ in {
     # Everything under ~/.omp/agent is mirrored into the `personal` profile
     # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
-      # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing ../lib/board.ts
-      # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
+      # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing from ../lib
+      # (board, spawn_owner, telegram, todo-gate) are linked from here, because Bun resolves
       # a module's imports from its real path and a file in its own store path could not reach lib/.
       # checkLid: lid closed = away, laptop only.
       omp = pkgs.runCommand "omp-agent-files" {} ''
@@ -231,6 +233,9 @@ in {
       agentFiles =
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
+          # subagents that build and review what the planner skill planned; `reviewer` is omp's own, for other reviews
+          "agents/worker.md".source = ./omp/agents/worker.md;
+          "agents/feature-reviewer.md".source = ./omp/agents/feature-reviewer.md;
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
@@ -259,7 +264,7 @@ in {
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
           # each typed user message blocks state-changing tools until it is recorded in todo or a board card
-          "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
+          "extensions/todo-gate.ts".source = "${omp}/extensions/todo-gate.ts";
           # `todo` replies with what changed and the next open item instead of the whole list
           "extensions/todo-diff.ts".source = ./omp/extensions/todo-diff.ts;
           # goal continuations: drop the objective's stale todo snapshot and the steer's duplicate copy
