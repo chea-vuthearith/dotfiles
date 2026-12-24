@@ -108,6 +108,8 @@ HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
+LATER = ("planned", "deferred")  # a task in these waits until it is opened again
+HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
@@ -316,8 +318,8 @@ def finished(children):
 
 
 def can_go_on(task, unclosed):
-    """For a task with a worker that is not running. A paused one is woken in any case but `mine`: it has a question to answer."""
-    if task["status"] == "mine":
+    """For a task with a worker that is not running. A paused one is woken also when it is blocked: it has a question to answer."""
+    if task["status"] not in ("open", "in_progress", "blocked", "closed"):  # `bd` lets nobody claim the others
         return False
     asked = blockers(task)
     return meta(task)["state"] == "paused" or task["status"] != "blocked" or bool(asked and not unclosed.keys() & asked)
@@ -1731,6 +1733,9 @@ class Dispatcher:
             return []
         if "worker" in meta(epic):  # under review
             return [self.job(epic, epic, wake=True)] if meta(epic)["state"] != "running" else []
+        for task in children:
+            if meta(task).get("state") in ("waiting", "parked", "paused") and task["status"] in ("todo", "dropped", *LATER):
+                self.free_worktree(epic, task, children)
         if finished(children):
             return self.complete(epic, children)
         starts = []
@@ -1746,7 +1751,7 @@ class Dispatcher:
                     self.save_work(self.folder(epic, task), task["title"])
                     self.update(task, state="parked", since=int(time.time()))
                     state = "parked"
-            if state in ("running", "waiting", "paused") and "parallel" not in labels(task):
+            if state in HOLDS and "parallel" not in labels(task):
                 holder = task
             if state in ("waiting", "parked", "paused") and free:
                 starts.append(self.job(epic, task, wake=True))
@@ -1758,6 +1763,22 @@ class Dispatcher:
             if "now" in labels(start["issue"]) and meta(holder)["state"] == "running":
                 start["instead_of"] = holder
         return [s for s in starts if s["alone"] or s["issue"] is holder or s["instead_of"]]
+
+    def free_worktree(self, epic, task, children):
+        """The user took the task back while its worker did not run: its work is committed and it holds up no other
+        task. The worker of a task that is only put off is kept for when that is opened again."""
+        m = meta(task)
+        put_off = task["status"] in LATER
+        if put_off and m["state"] == "parked":
+            return
+        others = [c for c in children if c is not task and "parallel" not in labels(c)]
+        if "parallel" in labels(task) or all(meta(c).get("state") not in HOLDS for c in others):  # else the changes are another worker's
+            self.save_work(self.folder(epic, task), task["title"])
+        if put_off:
+            self.update(task, state="parked", since=int(time.time()))
+        else:
+            log(f"{task['id']}: {m['worker']} is let go, the task is {task['status']}")
+            self.update(task, "--assignee", "", **self.forget() | {"before": 1})
 
     def take_over(self, epic):
         """The user is done with the changes he made with `pair`: from here on it is a feature like any other."""
@@ -2043,7 +2064,7 @@ class Dispatcher:
     def complete(self, epic, children):
         folder = self.folder(epic)
         for task in children:
-            if "parallel" in labels(task) and "worktree" in meta(task) and "merged" not in meta(task):
+            if task["status"] == "closed" and "parallel" in labels(task) and "worktree" in meta(task) and "merged" not in meta(task):
                 task = task | {"list": epic["list"], "repo": epic["repo"]}
                 if not self.merge_into(folder, meta(task)["branch"]):
                     self.add_fix(epic, f"Merge {meta(task)['branch']} into {meta(epic)['branch']}", f"The two branches conflict. Merge them so that both changes keep working. {KEEP_BOTH}")

@@ -465,6 +465,116 @@ class Move(unittest.TestCase):
         self.assertEqual(status(epic), "open")
         self.assertNotIn("review", show(epic)["metadata"])
 
+    # ------------------------------------------------ a task taken back while its worker does not run
+
+    def held(self, state, *others, work=True):
+        """A released feature whose first task has a worker in this state."""
+        self.close_all()  # frees the places of the subtest before
+        epic, task, *rest = self.running(*others)
+        if state == "paused":
+            self.answer(task, "nonsense")  # is asked again, and woken in the same round
+            bd("update", task, "--set-metadata", "state=paused", "--set-metadata", "question=Go on.")
+        else:
+            self.answer(task, "blocked")
+            bd("update", task, "--set-metadata", f"state={state}")
+        folder = Path(show(epic)["metadata"]["worktree"])
+        if work:
+            (folder / "half.txt").write_text("half")
+        self.workers.started.clear()
+        self.workers.woken.clear()
+        return epic, task, *rest, folder
+
+    def assert_not_stuck(self, epic):
+        """Also not after the minute a feature may stand still."""
+        for _ in range(2):
+            if epic in self.loop.still:
+                self.loop.still[epic] = (self.loop.still[epic][0], 0)
+            self.loop.round()
+        self.assertEqual([i["title"] for i in dispatcher.bd_json("repo", "list", "--all", "--parent", epic) if i["status"] == "mine"], [])
+        self.assertEqual(self.loop.refused, {})
+
+    def test_a_task_not_needed_lets_its_worker_go(self):
+        for state in ("waiting", "parked", "paused"):
+            for to in ("dropped", "todo"):
+                with self.subTest(state=state, to=to):
+                    epic, task, folder = self.held(state)
+                    bd("update", task, "-s", to)
+                    self.loop.round()
+                    self.assertEqual(dispatcher.git(folder, "show", "HEAD:half.txt"), "half")
+                    self.assertNotIn("worker", show(task)["metadata"])
+                    self.assertEqual((self.workers.started, self.workers.woken), ([epic], []))
+                    self.assert_not_stuck(epic)
+                    self.answer(epic, "pass")
+                    self.loop.round()
+                    self.finish()
+                    self.assertEqual((status(epic), status(task)), ("in_review", to))
+
+    def test_the_feature_goes_on_with_its_other_tasks(self):
+        epic, task, other, folder = self.held("waiting", "planned")
+        bd("update", task, "-s", "dropped")
+        self.loop.round()
+        self.assertEqual((self.workers.started, self.workers.woken), ([other.replace(".", "-")], []))
+        self.assertEqual(dispatcher.git(folder, "status", "--porcelain"), "")
+        self.assert_not_stuck(epic)
+
+    def test_changes_of_the_worker_that_runs_now_are_left_alone(self):
+        epic, task, other, folder = self.held("parked", "planned", work=False)
+        self.loop.round()
+        self.assertEqual(self.workers.started, [other.replace(".", "-")])
+        (folder / "other.txt").write_text("not ready")
+        bd("update", task, "-s", "dropped")
+        self.loop.round()
+        self.assertIn("other.txt", dispatcher.git(folder, "status", "--porcelain"))
+        self.assertNotIn("worker", show(task)["metadata"])
+
+    def test_a_dropped_parallel_task_is_not_merged(self):
+        epic, task = self.epic("planned")
+        bd("update", task, "--add-label", "parallel")
+        dispatcher.go(epic, "review")
+        self.loop.round()
+        own = Path(show(task)["metadata"]["worktree"])
+        (own / "half.txt").write_text("half")
+        self.answer(task, "blocked")
+        bd("update", task, "-s", "dropped")
+        self.loop.round()
+        self.assertEqual(dispatcher.git(own, "show", "HEAD:half.txt"), "half")
+        self.assertEqual(self.workers.started[-1], epic)
+        self.assertFalse((Path(show(epic)["metadata"]["worktree"]) / "half.txt").exists())
+
+    def test_a_task_opened_again_after_the_drop_gets_a_new_worker(self):
+        epic, task, _, _ = self.held("waiting", "mine")
+        bd("update", task, "-s", "dropped")
+        self.loop.round()
+        bd("update", task, "-s", "open")
+        self.loop.round()
+        self.assertEqual((self.workers.started, self.workers.woken), ([task.replace(".", "-")], []))
+
+    def test_a_task_put_off_keeps_its_worker(self):
+        for state in ("waiting", "parked", "paused"):
+            for to in ("deferred", "planned"):
+                with self.subTest(state=state, to=to):
+                    epic, task, other, folder = self.held(state, "planned", work=state != "parked")
+                    worker = show(task)["metadata"]["worker"]
+                    bd("update", task, "-s", to)
+                    self.loop.round()
+                    self.loop.round()
+                    self.assertEqual((self.workers.started, self.workers.woken), ([other.replace(".", "-")], []))
+                    self.assertEqual(dispatcher.git(folder, "status", "--porcelain"), "")
+                    self.answer(other, "done")
+                    bd("update", task, "-s", "open")
+                    self.loop.round()
+                    self.assertEqual(self.workers.woken, [task.replace(".", "-")])
+                    self.assertEqual((status(task), show(task)["metadata"]["worker"]), ("in_progress", worker))
+
+    def test_a_task_blocked_mine_or_closed_keeps_its_worker(self):
+        for to, state, woken in (("blocked", "waiting", False), ("blocked", "paused", True), ("mine", "waiting", False), ("mine", "paused", False), ("closed", "waiting", True)):
+            with self.subTest(to=to, state=state):
+                epic, task, _ = self.held(state)
+                bd("update", task, "-s", to)
+                self.loop.round()
+                self.assertEqual((self.workers.started, self.workers.woken), ([], [task.replace(".", "-")] if woken else []))
+                self.assertIn("worker", show(task)["metadata"])
+
 
 if __name__ == "__main__":
     unittest.main()
