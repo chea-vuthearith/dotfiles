@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Deploy `main` to the hosts with `nsw`: the desktop first, then the others, which
-# substitute from the desktop's harmonia cache instead of building.
+# Deploy `main` to the hosts: the desktop first, then the others, which substitute from the
+# desktop's harmonia cache instead of building. Each host runs `deploy-main`
+# (modules/base/deploy), which needs no password and no SSH agent.
 # Wakes the desktop only if it is down and powers it off afterwards only if this script
 # woke it from off, i.e. it booted after the wake was sent (a desktop resumed from suspend
 # is left on); holds it awake (DMS suspends after 60 min without input, SSH does not
@@ -12,9 +13,12 @@ usage() {
   cat <<'EOF'
 Usage: scripts/deploy.sh [--dry-run] [HOST...]
 
-Runs `nsw` on each HOST in order (default: desktop laptop server).
-Run it from the desktop or the server over `ssh -A`, never from the laptop:
-the private secrets input needs the forwarded SSH agent.
+Deploys GitHub's main on each HOST in order (default: desktop laptop server) and reports
+each one as done, half done (system deployed, ~/dotfiles not moved), unreachable, failed or
+skipped (the desktop did not deploy, so the others would have to build everything).
+Run it from the desktop or the server, never from the laptop.
+
+Exit status: 0 all done, 1 any failed or skipped, 3 otherwise.
 
   --dry-run   print the commands that change something instead of running them
   -h, --help  show this help
@@ -45,14 +49,6 @@ if [[ $self == laptop ]]; then
   exit 1
 fi
 
-# ssh-add exits 2 when no agent is reachable (1 = agent without keys).
-rc=0
-ssh-add -l >/dev/null 2>&1 || rc=$?
-if ((rc == 2)); then
-  echo "deploy.sh: no SSH agent; connect with ssh -A so the secrets input can be fetched" >&2
-  exit 1
-fi
-
 # Mutating commands go through run; --dry-run prints them instead.
 run() {
   if ((dry_run)); then
@@ -73,6 +69,7 @@ desktop() {
 
 woke=0
 held=0
+skip=0
 cleanup() {
   if ((held)); then
     echo "releasing keep-awake on the desktop"
@@ -91,7 +88,7 @@ else
   echo "desktop is down; waking it"
   woke=1
   wake_at=$(date +%s)
-  run wake-desktop
+  run wake-desktop || skip=1
   # A suspended desktop answers like a powered-off one. If it booted after the wake was
   # sent, it was off; an older boot means it resumed from suspend: leave it on and let
   # DMS suspend it again. 120 s of slack covers clock skew between the hosts. An unknown
@@ -104,7 +101,9 @@ else
   fi
 fi
 
-if [[ $(desktop 'systemctl --user is-active keep-awake.service' 2>/dev/null || true) == active ]]; then
+if ((skip)); then
+  echo "deploy.sh: the desktop did not wake up" >&2
+elif [[ $(desktop 'systemctl --user is-active keep-awake.service' 2>/dev/null || true) == active ]]; then
   echo "keep-awake already active on the desktop; leaving it alone"
 else
   echo "holding the desktop awake"
@@ -112,11 +111,51 @@ else
   run desktop 'systemctl --user start keep-awake.service; dms ipc call inhibit enable || true'
 fi
 
-for host in "${hosts[@]}"; do
-  echo "== nsw on $host"
+# Keepalives: a host that falls asleep mid-deploy must not hang this script.
+ssh=(ssh -a -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
+
+# Sets `result` for one host.
+deploy_host() {
+  local host=$1 rc=0
   if [[ $host == "$self" ]]; then
-    run zsh -ic nsw
+    run deploy-main || rc=$?
+  elif run "${ssh[@]}" "$host" true </dev/null; then
+    run "${ssh[@]}" "$host" deploy-main </dev/null || rc=$?
   else
-    run ssh -A -t "$host" zsh -ic nsw
+    result="unreachable; deploy it later with: scripts/deploy.sh $host"
+    return
   fi
+  case $rc in
+    0) result="done" ;;
+    3) result="half done; the system is deployed, ~/dotfiles was not moved (reason above)" ;;
+    255)
+      result="failed; connection lost, the deploy may still be running there"
+      # Powering it off now could cut off a running switch.
+      if [[ $host == desktop ]]; then woke=0; fi
+      ;;
+    *) result="failed" ;;
+  esac
+  ((!dry_run)) || result="dry run"
+}
+
+report=()
+status=0
+for host in "${hosts[@]}"; do
+  if ((skip)) && [[ $host != desktop ]]; then
+    result="skipped; the desktop did not deploy"
+  else
+    echo "== deploying $host"
+    deploy_host "$host"
+  fi
+  report+=("$host: $result")
+  case $result in
+    done | "dry run") ;;
+    failed* | skipped*) status=1 ;;
+    *) ((status)) || status=3 ;;
+  esac
+  if [[ $host == desktop && $result == @(failed|unreachable)* ]]; then skip=1; fi
 done
+
+echo "== result"
+printf '%s\n' "${report[@]}"
+exit "$status"
