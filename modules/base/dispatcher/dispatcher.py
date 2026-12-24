@@ -2234,10 +2234,7 @@ class Workers:
     def wake(self, worker, message, events):
         """False when this session has no such worker."""
         job = self.next_job(worker)
-        try:
-            self.write(f"agent://{worker}", message)
-        except RuntimeError as error:
-            log(f"{worker}: not woken: {error}")
+        if self.send(worker, message) is None:
             return False
         self.follow(worker, job, events)
         return True
@@ -2245,14 +2242,21 @@ class Workers:
     def say(self, worker, message, events):
         """For a worker in the middle of its turn. False when this session has no such worker."""
         job = self.next_job(worker)
-        # not `write`, which returns normally when nobody got the text
-        answer = asyncio.run(self.tool.write(path=f"agent://{worker}", content=message))
-        if answer.get("hasError"):
-            log(f"{worker}: did not get a comment: {answer.get('text')}")
+        outcome = self.send(worker, message)
+        if outcome is None:
             return False
-        if answer["details"]["message"]["receipts"][0]["outcome"] != "injected":  # its turn had just ended and this woke it
+        if outcome != "injected":  # its turn had just ended and this woke it
             self.follow(worker, job, events)
         return True
+
+    def send(self, worker, message):
+        """What omp did with the message, None when nobody got it."""
+        # not `write`, which returns normally then too
+        answer = asyncio.run(self.tool.write(path=f"agent://{worker}", content=message))
+        if answer.get("hasError"):
+            log(f"{worker}: did not get a message: {answer.get('text')}")
+            return None
+        return answer["details"]["message"]["receipts"][0]["outcome"]
 
     def next_job(self, worker):
         """omp names the job of a woken worker with the first free name of: worker, worker-2, worker-3 ..."""

@@ -65,19 +65,21 @@ def omp():
         return [child.stdout.read()]
 
     def write(path, _):
-        kind, _, rest = path.partition("://")
-        if kind == "proc":
-            os.killpg(turns[rest.removesuffix("/kill")].pid, signal.SIGKILL)
-            return
-        session = THROWAWAY / f"{rest}.session"
-        if not session.exists():
-            raise RuntimeError("no such agent")
-        job, number = rest, 2
-        while job in turns:
-            job, number = f"{rest}-{number}", number + 1
-        turn("wake", rest, job, *json.loads(session.read_text()))
+        os.killpg(turns[path.removeprefix("proc://").removesuffix("/kill")].pid, signal.SIGKILL)
 
-    return agent, wait, write, None
+    class Tool:
+        async def write(self, path, content):
+            worker = path.removeprefix("agent://")
+            session = THROWAWAY / f"{worker}.session"
+            if not session.exists():
+                return {"text": "no such agent", "hasError": True}
+            job, number = worker, 2
+            while job in turns:
+                job, number = f"{worker}-{number}", number + 1
+            turn("wake", worker, job, *json.loads(session.read_text()))
+            return {"text": "", "details": {"message": {"receipts": [{"to": worker, "outcome": "woken"}]}}}
+
+    return agent, wait, write, Tool()
 
 
 class FakeWorkers:
