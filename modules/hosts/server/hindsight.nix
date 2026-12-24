@@ -17,6 +17,7 @@
     # To read it: sudo cat /run/secrets/hindsight-api-key
     sops.templates."hindsight-server.env" = {
       content = ''
+        HINDSIGHT_API_TENANT_API_KEY=${config.sops.placeholder.hindsight-api-key}
         HINDSIGHT_CP_ACCESS_KEY=${config.sops.placeholder.hindsight-api-key}
         HINDSIGHT_CP_DATAPLANE_API_KEY=${config.sops.placeholder.hindsight-api-key}
       '';
@@ -29,6 +30,8 @@
         # Embedded Postgres (pg0) lives in this named volume.
         volumes = ["hindsight-data:/home/hindsight/.pg0"];
         environment = {
+          # Refuse API and MCP requests without the key; only /health, /version, /metrics and /docs stay open.
+          HINDSIGHT_API_TENANT_EXTENSION = "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension";
           # Local Ollama (ollama.nix); runs one request at a time on the 4 GB GPU.
           HINDSIGHT_API_LLM_PROVIDER = "ollama";
           # Chosen by test on real saves; how it compares and what else fits the GPU is in ollama.nix.
