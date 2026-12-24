@@ -699,7 +699,7 @@ local function can_move(card: Card, to: string): boolean
 	return false
 end
 
--- Lets the user tick machines; 200 ms after the last letter `done` gets them.
+-- Lets the user tick machines; on Enter or 200 ms after the last letter `done` gets them.
 local function choose_machines(
 	s: State,
 	cx: BlockCx,
@@ -1666,7 +1666,7 @@ local MODES: { [string]: Kind } = {
 		end,
 	},
 	machines = {
-		hint = { { "escape", "Esc stop" } },
+		hint = { { "enter", "Enter go on" }, { "escape", "Esc stop" } },
 		view = function(_, mode)
 			local rows = {}
 			for _, name in mode.machines do
@@ -1677,6 +1677,14 @@ local MODES: { [string]: Kind } = {
 			return menu("menu", mode.title, rows, true)
 		end,
 		key = function(s, cx, mode, key, pressed)
+			local all, letter = true, pressed == "a"
+			for _, name in mode.machines do
+				all = all and mode.on[name] == true
+				letter = letter or pressed == string.sub(name, 1, 1)
+			end
+			if not letter and key.name ~= "enter" and key.name ~= "escape" then
+				return
+			end
 			if mode.timer then
 				mode.timer:cancel()
 				mode.timer = nil
@@ -1684,10 +1692,6 @@ local MODES: { [string]: Kind } = {
 			if key.name == "escape" then
 				set_mode(s, cx, nil)
 				return
-			end
-			local all = true
-			for _, name in mode.machines do
-				all = all and mode.on[name] == true
 			end
 			for _, name in mode.machines do
 				if pressed == "a" then
@@ -1702,7 +1706,9 @@ local MODES: { [string]: Kind } = {
 					table.insert(hosts, name)
 				end
 			end
-			if #hosts > 0 then
+			if #hosts > 0 and key.name == "enter" then
+				mode.done(hosts)
+			elseif #hosts > 0 then
 				mode.timer = tern.timer(CHORD_MS, function()
 					if s.mode == mode and not s.closed then
 						mode.done(hosts)
@@ -2019,7 +2025,8 @@ local function press(s: State, cx: BlockCx, key: Key): boolean
 		return false
 	end
 	s.note = nil
-	local pressed = SAME[key.name] or key.text or key.name
+	-- in a menu the letters are its own: Enter and the arrows must not become one of them
+	local pressed = (if mode then nil else SAME[key.name]) or key.text or key.name
 	if pressed == "!" and not writes then
 		set_mode(s, cx, nil)
 		pause(s, cx)
