@@ -2,17 +2,16 @@
 # first use. From another host the command runs on the server, so file arguments must be piped in as `-`.
 #   bd <command> ...          the current repo's list (worktrees and ovnfs checkouts included)
 #   bd @<name> <command> ...  a list by name, from anywhere; `personal` is kuro's own list
-#   bd lists                  every list: name, repo and its main checkout on the server, tab-separated
+#   bd lists                  every list: name, repo, its main checkout on the server and its omp profile, tab-separated
 # A list is ~/.local/share/beads/lists/<name>/: `.beads/` (BEADS_DIR), `source` (owner/repo of the remote, or the main
-# checkout's path without one) and `checkout` (the main checkout on the server, if it has one).
+# checkout's path without one), `checkout` (the main checkout on the server, if it has one) and `settings.json` (`profile`:
+# the omp profile its work runs on; set it with `dispatch profile`).
 
 die() {
   echo "bd: $*" >&2
   exit 1
 }
 
-data=${XDG_DATA_HOME:-$HOME/.local/share}/beads
-lists=$data/lists
 hooks=${XDG_CONFIG_HOME:-$HOME/.config}/beads/hooks
 
 export BD_DISABLE_METRICS=1 BEADS_DOLT_AUTO_START=0
@@ -66,29 +65,11 @@ case $command in
   prime | remember | recall | memories | forget) die "'$command' is off: notes belong on a task, lasting facts in AGENTS.md" ;;
 esac
 
-# Sets main (the main checkout) and origin (owner/repo in lower case; empty without a remote).
-identify() {
-  local common source url
-  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
-    die "not in a repo; name a list: bd @<name> ... (see: bd lists)"
-  if source=$(git config ovnfs.source); then
-    common=$(git -C "$source" rev-parse --path-format=absolute --git-common-dir)
-  fi
-  main=${common%/.git}
-  origin=
-  url=$(git remote get-url origin 2>/dev/null) || return 0
-  url=${url%/}
-  url=${url%.git}
-  if [[ $url =~ ^[^/]+:(.*[/:])?([^/:]+/[^/:]+)$ ]]; then
-    origin=${BASH_REMATCH[2],,}
-  fi
-}
-
 if [[ -z $name && $command != lists ]]; then
   if [[ -v BEADS_REPO_MAIN ]]; then
     main=$BEADS_REPO_MAIN origin=$BEADS_REPO_ORIGIN
   else
-    identify
+    identify || die "not in a repo; name a list: bd @<name> ... (see: bd lists)"
   fi
 fi
 
@@ -106,13 +87,7 @@ if [[ $(uname -n) != "@server@" ]]; then
 fi
 
 if [[ -z $name && $command == lists ]]; then
-  for f in "$lists"/*/source; do
-    [[ -e $f ]] || continue
-    list=${f%/source}
-    checkout=
-    if [[ -e $list/checkout ]]; then checkout=$(<"$list/checkout"); fi
-    printf '%s\t%s\t%s\n' "${list##*/}" "$(<"$f")" "$checkout"
-  done
+  list_rows
   exit
 fi
 

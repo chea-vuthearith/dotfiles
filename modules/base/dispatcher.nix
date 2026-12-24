@@ -1,11 +1,15 @@
 # Gives the tasks kuro released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `t`, `tm`
-# and `tmd` work on every host, the service runs on the server.
+# and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
 {config, ...}: let
-  inherit (config) username;
+  inherit (config) username ompProfiles;
+  profiles = toString ompProfiles.names;
 in {
   flake.modules.homeManager.base = {pkgs, ...}: {
     home.packages = [
-      (pkgs.writeShellScriptBin "dispatch" ''exec ${pkgs.python3}/bin/python3 ${./dispatcher/dispatcher.py} "$@"'')
+      (pkgs.writeShellScriptBin "dispatch" ''
+        export DISPATCHER_PROFILES="${profiles}"
+        exec ${pkgs.python3}/bin/python3 ${./dispatcher/dispatcher.py} "$@"
+      '')
     ];
     # noglob: the text may hold ? and *
     programs.zsh.shellAliases = {
@@ -28,7 +32,7 @@ in {
         autoContinue = false;
       };
       # omp hands its Python kernel only the variables it knows
-      eval.envPassthrough.names = ["NOTIFY_SOCKET" "DISPATCHER_STRONG_MODEL"];
+      eval.envPassthrough.names = ["NOTIFY_SOCKET" "DISPATCHER_STRONG_MODEL" "DISPATCHER_PROFILE" "DISPATCHER_PROFILES"];
       # omp stops a subagent after 300 requests by default, in the middle of a long task; 0 is no limit
       task.agentSoftRequestBudget = {
         worker = 0;
@@ -44,9 +48,14 @@ in {
     };
     path = "PATH=/run/wrappers/bin:/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin";
     ringer = pkgs.writeShellScript "ring-dispatcher" ''
-      # The dispatcher's own changes do not ring. The path unit below sees the file and rings until it is answered.
-      [ -n "$DISPATCHER" ] || ${pkgs.coreutils}/bin/touch "/run/user/$(${pkgs.coreutils}/bin/id -u)/dispatcher/pending"
+      # Every dispatcher, because each may own epics of this list; but not the one that made the change ($DISPATCHER).
+      # The path units below see the files and ring until they are answered.
+      run=/run/user/$(${pkgs.coreutils}/bin/id -u)/dispatcher
+      for profile in ${profiles}; do
+        [ "$profile" = "$DISPATCHER" ] || ${pkgs.coreutils}/bin/touch "$run/$profile/pending"
+      done
     '';
+    perProfile = unit: lib.listToAttrs (map unit ompProfiles.names);
   in {
     xdg.configFile =
       lib.genAttrs ["beads/hooks/on_create" "beads/hooks/on_update" "beads/hooks/on_close"] (_: {source = ringer;})
@@ -56,67 +65,74 @@ in {
       };
 
     systemd.user = {
-      tmpfiles.rules = ["d %t/dispatcher 0700"];
-      services = {
-        dispatcher = {
-          Unit = {
-            Description = "Gives released Beads tasks to workers";
-            After = ["beads.service"];
-            StartLimitIntervalSec = 0; # never give up
+      tmpfiles.rules = ["d %t/dispatcher 0700"] ++ map (profile: "d %t/dispatcher/${profile} 0700") ompProfiles.names;
+      services =
+        perProfile (profile:
+          lib.nameValuePair "dispatcher-${profile}" {
+            Unit = {
+              Description = "Gives released Beads tasks to workers of the omp profile ${profile}";
+              After = ["beads.service"];
+              StartLimitIntervalSec = 0; # never give up
+            };
+            Service = {
+              Type = "notify";
+              NotifyAccess = "all"; # the loop reports, from omp's Python kernel
+              ExecStart = lib.getExe session;
+              Environment = [
+                path
+                "DISPATCHER_STRONG_MODEL=${omp.settings.modelRoles.slow}"
+                "DISPATCHER_PROFILE=${profile}"
+                "'DISPATCHER_PROFILES=${profiles}'"
+              ];
+              Restart = "always";
+              RestartSec = 1;
+              RestartSteps = 8;
+              RestartMaxDelaySec = "5min";
+              TimeoutStartSec = "5min"; # until the loop runs; the watchdog counts from then on
+              WatchdogSec = 60;
+              WatchdogSignal = "SIGKILL"; # a stopped or hung omp does not act on others
+              TimeoutStopSec = 20;
+              SuccessExitStatus = 143; # omp's answer to SIGTERM; a planned restart is no failure
+              OOMPolicy = "continue"; # a killed test must not take the other workers along
+            };
+            Install.WantedBy = ["default.target"];
+          })
+        // perProfile (profile:
+          lib.nameValuePair "ring-dispatcher-${profile}" {
+            Unit = {
+              Description = "Ring the dispatcher of the omp profile ${profile} until it answers";
+              StartLimitIntervalSec = 0; # a burst of changes would otherwise stop the path unit for good
+            };
+            Service = {
+              Type = "exec";
+              ExecStart = "/etc/profiles/per-user/${username}/bin/dispatch ring-until-answered ${profile}";
+              Environment = [path];
+            };
+          })
+        // {
+          # Started by the dispatcher for `finish = deploy`; %I is the feature's worktree. A unit of its own, because
+          # the deploy restarts the dispatcher.
+          "dispatch-deploy@" = {
+            Unit = {
+              Description = "Deploy main from %I";
+              X-SwitchMethod = "keep-old";
+            };
+            Service = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              WorkingDirectory = "/%I";
+              ExecStart = "${pkgs.bash}/bin/bash scripts/deploy.sh";
+              Environment = [path];
+            };
           };
-          Service = {
-            Type = "notify";
-            NotifyAccess = "all"; # the loop reports, from omp's Python kernel
-            ExecStart = lib.getExe session;
-            Environment = [path "DISPATCHER_STRONG_MODEL=${omp.settings.modelRoles.slow}"];
-            Restart = "always";
-            RestartSec = 1;
-            RestartSteps = 8;
-            RestartMaxDelaySec = "5min";
-            TimeoutStartSec = "5min"; # until the loop runs; the watchdog counts from then on
-            WatchdogSec = 60;
-            WatchdogSignal = "SIGKILL"; # a stopped or hung omp does not act on others
-            TimeoutStopSec = 20;
-            SuccessExitStatus = 143; # omp's answer to SIGTERM; a planned restart is no failure
-            OOMPolicy = "continue"; # a killed test must not take the other workers along
-          };
+        };
+
+      paths = perProfile (profile:
+        lib.nameValuePair "ring-dispatcher-${profile}" {
+          Unit.Description = "Changes in Beads the dispatcher of the omp profile ${profile} has not heard of";
+          Path.PathExists = "%t/dispatcher/${profile}/pending";
           Install.WantedBy = ["default.target"];
-        };
-
-        dispatcher-ring = {
-          Unit = {
-            Description = "Ring the dispatcher until it answers";
-            StartLimitIntervalSec = 0; # a burst of changes would otherwise stop the path unit for good
-          };
-          Service = {
-            Type = "exec";
-            ExecStart = "/etc/profiles/per-user/${username}/bin/dispatch ring-until-answered";
-            Environment = [path];
-          };
-        };
-
-        # Started by the dispatcher for `finish = deploy`; %I is the feature's worktree. A unit of its own, because
-        # the deploy restarts the dispatcher.
-        "dispatch-deploy@" = {
-          Unit = {
-            Description = "Deploy main from %I";
-            X-SwitchMethod = "keep-old";
-          };
-          Service = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            WorkingDirectory = "/%I";
-            ExecStart = "${pkgs.bash}/bin/bash scripts/deploy.sh";
-            Environment = [path];
-          };
-        };
-      };
-
-      paths.dispatcher-ring = {
-        Unit.Description = "Changes in Beads the dispatcher has not heard of";
-        Path.PathExists = "%t/dispatcher/pending";
-        Install.WantedBy = ["default.target"];
-      };
+        });
     };
   };
 }

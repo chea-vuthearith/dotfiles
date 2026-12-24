@@ -1,21 +1,30 @@
 """Gives the tasks kuro released in Beads (`bd`) to workers. A script: no model decides anything here.
 
   dispatch go EPIC [FINISH]         release a planned feature; FINISH: review (default), merge or deploy
-  dispatch quick FINISH TEXT...     one task without a planner (zsh: t, tm, tmd)
-  dispatch ring                     make the service read the lists now
-  dispatch ring-until-answered      the same, retried until it answers (started by the bd hooks)
+  dispatch quick FINISH [--profile NAME] TEXT...
+                                    one task without a planner (zsh: t, tm, tmd)
+  dispatch profile [LIST | EPIC [NAME | --clear]]
+                                    show, set or clear the omp profile of a project (`bd lists` has the names) or of one
+                                    feature; a feature without one uses its project's, a project without one `default`
+  dispatch ring                     make the services read the lists now
+  dispatch ring-until-answered PROFILE
+                                    the same for one service, retried until it answers (started by the bd hooks)
   dispatch status                   what is running or waiting, also for kuro
 
-The service (`serve`) runs in the Python kernel of one omp session, ./session.sh, and its workers are subagents of that
-session. It can be killed at any time: what it knows is in `bd`, in the metadata of the issues:
+One service (`serve`) runs per omp profile, in the Python kernel of one omp session, ./session.sh, and its workers are
+subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
+time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = kuro's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
-                merged = 1; fixes = tasks added by failed merges
+                merged = 1; fixes = tasks added by failed merges;
+                profile = kuro's choice for this epic; runs_on = the profile whose service owns it. Only that service
+                changes runs_on, while none of the epic's workers runs, so there is always exactly one owner
   task or epic  worker = name of the subagent; state = running | waiting (blocked, keeps the worktree) |
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
-                question = what it is asked when woken
+                question = what it is asked when woken; make_room = 1: another service needs its place
 """
 
+import fcntl
 import json
 import os
 import queue
@@ -37,19 +46,19 @@ from pathlib import Path
 OWNER = "chea-vuthearith"
 DEPLOY_REPO = f"{OWNER}/dotfiles"
 FINISH = ("review", "merge", "deploy")
-STATE = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/dispatcher")
+PROFILES = os.environ["DISPATCHER_PROFILES"].split()  # every omp profile, from ../ai/profiles.nix
+PROFILE = os.environ.get("DISPATCHER_PROFILE")  # the service's own
+STATES = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/dispatcher")  # a folder per profile
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
-SOCKET = RUNTIME / "ring"
-PENDING = RUNTIME / "pending"
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
 HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
-UNIT = os.environ.get("DISPATCHER_UNIT", "dispatcher.service")
+UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
-MAX_WORKERS = 3
+MAX_WORKERS = 3  # of all services together, like the next one
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))
-MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500"))
+MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500")) // len(PROFILES)
 
 
 class CommandError(Exception):
@@ -102,7 +111,7 @@ def git(cwd, *argv):
 
 def lists():
     rows = [line.split("\t") for line in bd(None, "lists").splitlines()]
-    return {row[0]: {"source": row[1], "checkout": row[2]} for row in rows if row[0] != "personal"}
+    return {row[0]: {"source": row[1], "checkout": row[2], "profile": row[3] or "default"} for row in rows if row[0] != "personal"}
 
 
 def telegram(text):
@@ -128,6 +137,17 @@ def blockers(issue):
     return [d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "blocks"]
 
 
+def wanted_profile(epic, row):
+    """The profile chosen for the epic, else its project's. A name that does not exist moves nothing."""
+    names = (meta(epic).get("profile"), row["profile"], meta(epic).get("runs_on"))
+    return next((name for name in names if name in PROFILES), "default")
+
+
+def owner(epic, row):
+    """The profile whose service has the epic now. One that is no longer configured has no service."""
+    return meta(epic)["runs_on"] if meta(epic).get("runs_on") in PROFILES else wanted_profile(epic, row)
+
+
 def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
 
@@ -146,12 +166,12 @@ def can_go_on(task, unclosed):
 # ---------------------------------------------------------------- commands
 
 
-def ring(timeout):
-    """True when the dispatcher answered: it has seen the ring and reads all lists after it."""
+def ring(profile, timeout):
+    """True when the profile's dispatcher answered: it has seen the ring and reads all lists after it."""
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(timeout)
         try:
-            conn.connect(str(SOCKET))
+            conn.connect(str(RUNTIME / profile / "ring"))
             return conn.recv(8) == b"ok"
         except OSError:
             return False
@@ -160,47 +180,115 @@ def ring(timeout):
 def ring_command():
     if os.uname().nodename != SERVER:
         return subprocess.run(["ssh", "-T", SERVER, "dispatch", "ring"]).returncode
-    if ring(30):
-        return 0
-    PENDING.parent.mkdir(parents=True, exist_ok=True)
-    PENDING.touch()
-    print("dispatch: the dispatcher does not answer; it is rung until it does (systemctl --user status dispatcher)", file=sys.stderr)
-    return 1
+    silent = [profile for profile in PROFILES if not ring(profile, 30)]
+    for profile in silent:
+        pending = RUNTIME / profile / "pending"
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.touch()
+        print(f"dispatch: the dispatcher of the profile {profile} does not answer; it is rung until it does (systemctl --user status dispatcher-{profile})", file=sys.stderr)
+    return 1 if silent else 0
 
 
-def ring_until_answered():
+def ring_until_answered(profile):
     # Removed first: a change during the ringing leaves a new file, and systemd starts this again.
-    PENDING.unlink(missing_ok=True)
+    (RUNTIME / profile / "pending").unlink(missing_ok=True)
     waits = [1, 5, 15, 60]
     begin = time.monotonic()
     told = False
-    while not ring(30):
+    while not ring(profile, 30):
         if not told and time.monotonic() - begin >= 600:
-            telegram("🔴 The dispatcher has not answered for 10 minutes, so no agent gets new work. It is still being rung.\n\nLog: journalctl --user -u dispatcher -e")
+            telegram(f"🔴 The dispatcher of the omp profile {profile} has not answered for 10 minutes, so its projects get no new work. It is still being rung.\n\nLog: journalctl --user -u dispatcher-{profile} -e")
             told = True
         time.sleep(waits.pop(0) if waits else 60)
     return 0
 
 
-def go(epic_id, finish):
+def known_profile(name):
+    if name not in PROFILES:
+        sys.exit(f"dispatch: there is no omp profile {name}, only {', '.join(PROFILES)}")
+    return name
+
+
+def find_epic(epic_id):
     name = find_list(epic_id)
     epic = bd_json(name, "show", epic_id)[0]
     if epic["issue_type"] != "epic":
-        sys.exit(f"dispatch: {epic_id} is not an epic")
+        sys.exit(f"dispatch: {epic_id} is not an epic" + (f", its epic is {epic['parent']}" if epic.get("parent") else ""))
+    return name, epic
+
+
+def profile_command(args):
+    if os.uname().nodename != SERVER:
+        code = subprocess.run(["ssh", "-T", SERVER, shlex.join(["dispatch", "profile", *args])]).returncode
+        return code or subprocess.run(["omp-profile", "--refresh"]).returncode
+    match args:
+        case []:
+            for name, row in lists().items():
+                print(f"{name}  {row['profile']}")
+            return 0
+        case [target, *change]:
+            change = change[0] if change else None
+            return project_profile(target, change) if target in lists() else epic_profile(target, change)
+
+
+def project_profile(name, change):
+    if change:
+        folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "beads/lists" / name
+        with (folder.parent / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            path = folder / "settings.json"
+            settings = json.loads(path.read_text()) if path.exists() else {}
+            settings.pop("profile", None)
+            if change != "--clear":
+                settings["profile"] = known_profile(change)
+            new = folder / "settings.json.new"
+            new.write_text(json.dumps(settings, indent=2) + "\n")
+            new.replace(path)
+    print(f"{name}  {lists()[name]['profile']}")
+    return ring_command() if change else 0
+
+
+def epic_profile(epic_id, change):
+    name, epic = find_epic(epic_id)
+    if change == "--clear":
+        bd(name, "update", epic_id, "--unset-metadata", "profile")
+        meta(epic).pop("profile", None)
+    elif change:
+        bd(name, "update", epic_id, "--set-metadata", f"profile={known_profile(change)}")
+        epic["metadata"] = meta(epic) | {"profile": change}
+    print(f"{epic_id}  {profile_of(epic, lists()[name])}")
+    return ring_command() if change else 0
+
+
+def profile_of(epic, row):
+    chosen = meta(epic).get("profile")
+    wanted = wanted_profile(epic, row)
+    text = f"profile {wanted} ({'its own' if chosen == wanted else 'of the project'})"
+    if chosen not in (None, wanted):
+        text += f"; its own, {chosen}, does not exist"
+    if released(epic) and owner(epic, row) != wanted:
+        text += f"; still on {owner(epic, row)} until its workers stop"
+    return text
+
+
+def go(epic_id, finish):
+    name, epic = find_epic(epic_id)
+    known_profile(meta(epic).get("profile") or lists()[name]["profile"])
     children = [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in ("closed", "idea")]
     if not children:
         sys.exit(f"dispatch: {epic_id} has no open tasks")
     finish = finish or meta(epic).get("finish") or "review"
     if finish not in FINISH:
         sys.exit(f"dispatch: finish is one of {', '.join(FINISH)}, not {finish}")
-    source = lists()[name]["source"]
+    row = lists()[name]
+    source = row["source"]
     if finish == "deploy" and source != DEPLOY_REPO:
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
     deferred = [i["id"] for i in (*children, epic) if i["status"] == "deferred"]
     if deferred:
         bd(name, "undefer", *deferred)
     clear = [arg for key in ("reviewed", "merged", "fixes") if key in meta(epic) for arg in ("--unset-metadata", key)]
-    bd(name, "update", epic_id, "--status", "open", "--set-metadata", f"finish={finish}", "--set-metadata", f"go={finish}", *clear)
+    bd(name, "update", epic_id, "--status", "open", "--set-metadata", f"finish={finish}", "--set-metadata", f"go={finish}", "--set-metadata", f"runs_on={owner(epic, row)}", *clear)
     print(f"{epic_id} released: {len(children)} tasks, then {finish}")
     return ring_command()
 
@@ -222,9 +310,14 @@ Kuro's words are above. He has no planner on this and is not asked anything:
 - The repo is on GitHub: open a draft PR."""
 
 
-def quick(finish, text):
+def quick(finish, words):
+    profile = None
+    if words[:1] == ["--profile"]:
+        profile = known_profile(words[1] if len(words) > 1 else "")
+        words = words[2:]
+    text = " ".join(words)
     if finish not in FINISH or not text:
-        sys.exit("usage: dispatch quick review|merge|deploy TEXT")
+        sys.exit("usage: dispatch quick review|merge|deploy [--profile NAME] TEXT")
     known = lists()
     words = set(re.findall(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]", text.lower()))
     named = [name for name, row in known.items() if words & {name, row["source"].rsplit("/", 1)[-1].lower()}]
@@ -235,7 +328,8 @@ def quick(finish, text):
     try:
         epic = bd_json(target, "create", text[:120], "--type", "epic", "--labels", "quick", "--status", "deferred")
         target = find_list(epic["id"])
-        source = lists()[target]["source"]
+        row = lists()[target]
+        source = row["source"]
         allowed = finish
         if not source.startswith(f"{OWNER}/"):
             allowed = "review"
@@ -243,7 +337,10 @@ def quick(finish, text):
             allowed = "merge"
         bd(target, "create", text[:120], "--parent", epic["id"], "--description", f"{text}\n{QUICK_RULES}")
         bd(target, "undefer", epic["id"])
-        bd(target, "update", epic["id"], "--set-metadata", f"finish={allowed}", "--set-metadata", f"go={allowed}")
+        if profile:
+            epic["metadata"] = {"profile": profile}
+        fields = meta(epic) | {"finish": allowed, "go": allowed, "runs_on": known_profile(profile or row["profile"])}
+        bd(target, "update", epic["id"], *(arg for key, value in fields.items() for arg in ("--set-metadata", f"{key}={value}")))
     except CommandError as error:
         sys.exit(f"dispatch: {error}")
     note = "" if allowed == finish else f" (not {finish}: {source} is not one of the repos that allows it)"
@@ -252,11 +349,16 @@ def quick(finish, text):
 
 
 def status():
-    for name in lists():
+    for name, row in lists().items():
+        epics = {e["id"]: e for e in bd_json(name, "list", "--all", "--type", "epic", "--limit", "0")}
         for issue in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state"):
             m = meta(issue)
             minutes = int((time.time() - float(m["since"])) / 60)
-            print(f"{issue['id']}  {m['state']} for {minutes} min  {issue['title']}")
+            epic = epics.get(issue.get("parent"), issue)
+            print(f"{issue['id']}  {m['state']} for {minutes} min on {owner(epic, row)}  {issue['title']}")
+        for epic in epics.values():
+            if "profile" in meta(epic) and epic["status"] != "closed":
+                print(f"{epic['id']}  {profile_of(epic, row)}  {epic['title']}")
         for issue in bd_json(name, "list", "--label", "human", "--limit", "0"):
             print(f"{issue['id']}  waits for kuro  {issue['title']}")
     return 0
@@ -265,13 +367,40 @@ def status():
 # ---------------------------------------------------------------- service
 
 
+class Lock:
+    """Shared by the services of all profiles. The kernel frees it when its holder dies."""
+
+    def __init__(self, name):
+        self.path = RUNTIME / name
+        self.file = None
+
+    def take(self, wait=False):
+        if self.file is None:
+            file = self.path.open("a+")
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                file.close()
+                return False
+            self.file = file
+        return True
+
+    def free(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+
 class Dispatcher:
     """One thread owns all decisions. Workers ending, rings and finished merges arrive as events."""
 
     def __init__(self, workers):
         self.workers = workers
         self.events = queue.Queue()  # a connection (ring), a tuple (worker, its last text) or None (look again)
-        self.finisher = ThreadPoolExecutor(1)  # one merge at a time, for all repos
+        self.finisher = ThreadPoolExecutor(1)
+        self.merging = Lock("merging")  # one merge at a time, for all repos and profiles: its checks are heavy
+        self.places = Lock("places")  # held from counting the workers until the new one counts
+        self.waiting = Lock(f"{PROFILE}/waiting")  # held while this service lives; says which start waits for a place
         self.failed = {}  # epic id -> (tries to finish that failed, time of the next)
         self.busy = set()  # epic ids in the finisher
         self.ended = {}  # worker -> its last text, not handled yet
@@ -280,10 +409,13 @@ class Dispatcher:
         self.clock = None  # when to look again without an event
 
     def listen(self):
-        RUNTIME.mkdir(parents=True, exist_ok=True)
-        SOCKET.unlink(missing_ok=True)
+        path = RUNTIME / PROFILE / "ring"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        self.waiting.take(wait=True)
+        self.wait_for_place(None)
         server = socket.socket(socket.AF_UNIX)
-        server.bind(str(SOCKET))
+        server.bind(str(path))
         server.listen(64)
 
         def accept():
@@ -337,8 +469,7 @@ class Dispatcher:
 
     def wake_interrupted(self):
         for name, row in lists().items():
-            for issue in bd_json(name, "list", "--all", "--limit", "0", "--metadata-field", "state=running"):
-                issue.update(list=name, repo=row)
+            for issue in self.own(name, row, "--metadata-field", "state=running"):
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs:
                     continue
@@ -346,6 +477,12 @@ class Dispatcher:
                     log(f"{issue['id']}: {worker} goes on")
                 else:
                     self.replace(issue, int(meta(issue).get("level", 0)))
+
+    def own(self, name, row, *query):
+        """The issues found that belong to this service's epics."""
+        found = bd_json(name, "list", "--all", "--limit", "0", *query)
+        epics = {e["id"]: e for e in bd_json(name, "list", "--all", "--type", "epic", "--limit", "0")} if found else {}
+        return [i | {"list": name, "repo": row} for i in found if owner(epics.get(i.get("parent"), i), row) == PROFILE]
 
     def look_again(self, when):
         self.clock = min(self.clock or when, when)
@@ -367,11 +504,11 @@ class Dispatcher:
         """Ended subagents keep their memory until the session restarts, so it restarts when nothing runs."""
         if not self.workers.jobs or session_mb() < MAX_SESSION_MB:
             return
-        states = [meta(i)["state"] for name in lists() for i in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state")]
+        states = [meta(i)["state"] for name, row in lists().items() for i in self.own(name, row, "--has-metadata-key", "state")]
         if "running" in states:
             return
         if not states:  # nobody has to be woken in this session any more
-            (STATE / "session").unlink(missing_ok=True)
+            (STATES / PROFILE / "session").unlink(missing_ok=True)
         log("restarting the session to free its memory")
         sh("systemctl", "--user", "restart", "--no-block", UNIT)
         time.sleep(60)  # systemd ends this process
@@ -398,13 +535,26 @@ class Dispatcher:
         # Includes tasks their worker already closed: it may still be running.
         for issue in query("list", "--all", "--metadata-field", "state=running"):
             self.check(issue, query)
+            if meta(issue).get("state") == "running" and "make_room" in meta(issue) and meta(issue)["worker"] in self.workers.jobs:
+                self.pause(issue)
 
         unclosed = {i["id"]: i for i in query("list")}
         ready = {i["id"] for i in query("ready")}
         waiting = []
         still = []
         for epic in filter(released, unclosed.values()):
+            if owner(epic, row) != PROFILE:
+                self.still.pop(epic["id"], None)
+                continue
             children = query("list", "--all", "--parent", epic["id"])
+            wanted = wanted_profile(epic, row)
+            if wanted != PROFILE:
+                if epic["id"] not in self.busy and all(meta(i).get("state") != "running" for i in (epic, *children)):
+                    log(f"{epic['id']}: goes to the profile {wanted}")
+                    self.update(epic, runs_on=wanted)
+                continue
+            if meta(epic).get("runs_on") != PROFILE:
+                self.update(epic, runs_on=PROFILE)
             starts = self.feature(epic, children, unclosed, ready)
             waiting += starts
             if any(not self.keeps_failing(s["issue"]) for s in starts) or any(meta(c).get("state") == "running" for c in children):
@@ -565,7 +715,7 @@ class Dispatcher:
             self.no_answer(issue, f"`{word}` is not one of the answers.")
 
     def forget(self):
-        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "before"))
+        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "before", "make_room"))
 
     def parent(self, task):
         epic = bd_json(task["list"], "show", task["parent"])[0]
@@ -614,22 +764,35 @@ class Dispatcher:
     def fill(self, starts):
         """Gives free places to the most urgent starts. `now` pauses the newest worker for its place."""
         if not starts:
-            return
-        starts.sort(key=lambda s: ("now" not in labels(s["issue"]), s["issue"]["priority"], not s["wake"], s["issue"]["created_at"]))
+            return self.wait_for_place(None)
+        if not self.places.take():
+            return self.look_again(time.time() + 2)
+        try:
+            self.give_places(starts)
+        finally:
+            self.places.free()
+
+    def give_places(self, starts):
+        self.wait_for_place(None)
+        starts.sort(key=self.urgency)
         used = set()  # worktrees given away in this round
         for start in starts:
             place = start["issue"]["id"] if start["alone"] else start["epic"]["id"]
             if place in used:
                 continue
+            if any(other < self.urgency(start) for other in self.waiting_elsewhere()):
+                self.wait_for_place(start)
+                return self.look_again(time.time() + 5)
             if start["instead_of"]:
                 self.pause(start["instead_of"])
             active = self.active()
             if len(active) >= MAX_WORKERS and "now" in labels(start["issue"]):
-                self.pause(max((i for i in active if "now" not in labels(i)), key=lambda i: float(meta(i)["since"]), default=None))
+                self.make_room(active)
                 active = self.active()
             if len(active) >= MAX_WORKERS or free_mb() < MIN_FREE_MB:
                 # A place can come free without an event: a worker waits for its own test run, memory is freed.
                 log(f"{start['issue']['id']}: waits for a place: {len(active)} running, {free_mb()} MB free")
+                self.wait_for_place(start)
                 return self.look_again(time.time() + 60)
             used.add(place)
             try:
@@ -641,6 +804,38 @@ class Dispatcher:
                 log(f"{start['issue']['id']}: not started: {error}")
                 self.look_again(time.time() + 60)
 
+    def urgency(self, start):
+        """Sorts the most urgent start first, also between the services."""
+        issue = start["issue"]
+        return ["now" not in labels(issue), issue["priority"], not start["wake"], issue["created_at"]]
+
+    def wait_for_place(self, start):
+        """Tells the other services which start waits here, so that a free place goes to the most urgent one of all."""
+        self.waiting.file.truncate(0)
+        if start:
+            self.waiting.file.write(json.dumps(self.urgency(start)))
+            self.waiting.file.flush()
+
+    def waiting_elsewhere(self):
+        for profile in PROFILES:
+            lock = Lock(f"{profile}/waiting")
+            if profile == PROFILE or not lock.path.exists():
+                continue
+            if lock.take():
+                lock.free()  # nobody lives there
+            elif text := lock.path.read_text():
+                yield json.loads(text)
+
+    def make_room(self, active):
+        """Pauses the newest worker that is not urgent, or has its own service pause it."""
+        if any("make_room" in meta(i) for i in active):
+            return
+        newest = max((i for i in active if "now" not in labels(i)), key=lambda i: float(meta(i)["since"]), default=None)
+        if newest and meta(newest)["worker"] in self.workers.jobs:
+            self.pause(newest)
+        elif newest:
+            self.update(newest, make_room=1)
+
     def active(self):
         running = []
         for name, row in lists().items():
@@ -650,12 +845,10 @@ class Dispatcher:
         return running
 
     def pause(self, issue):
-        if issue is None:
-            return
         self.workers.stop(meta(issue)["worker"])
         if issue["issue_type"] != "epic":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
-        self.update(issue, state="parked", since=int(time.time()), question="You were paused for something urgent. Your work so far is committed; go on.")
+        self.update(issue, state="parked", since=int(time.time()), make_room=None, question="You were paused for something urgent. Your work so far is committed; go on.")
 
     def tell(self, issue, text):
         answers = "`pass` or `fix`" if issue["issue_type"] == "epic" else "`done`, `blocked` or `failed`"
@@ -671,7 +864,7 @@ class Dispatcher:
         now = int(time.time())
         if wake:
             text = m.get("question") or "You can go on: what you waited for is done. Read the task again first."
-            self.update(issue, *claim, state="running", since=now, question=None)
+            self.update(issue, *claim, state="running", since=now, question=None, make_room=None)
             log(f"{issue['id']}: wake {m['worker']}")
             try:
                 found = self.workers.wake(m["worker"], self.tell(issue, text), self.events)
@@ -790,6 +983,7 @@ class Dispatcher:
     def finish(self, epic, folder, children):
         """Runs in the finisher thread. Every step looks at what is already done, so it can be repeated."""
         try:
+            self.merging.take(wait=True)
             self.finish_steps(epic, folder, children)
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] in ("in_review", "closed"):
@@ -802,6 +996,7 @@ class Dispatcher:
                 self.failed.pop(epic["id"])
                 bd(epic["list"], "create", f"Could not finish: {epic['title']}", "--parent", epic["id"], "--labels", "human", "--description", f"{error}\n\nClose this to try again.")
         finally:
+            self.merging.free()
             self.busy.discard(epic["id"])
             self.events.put(None)
 
@@ -940,8 +1135,8 @@ class Workers:
         self.write(f"proc://{self.jobs.pop(worker)}/kill", "")
 
     def own_job(self, worker):
-        """True while the worker sits in a command or a wait of more than a minute, such as its test run."""
-        transcript = next((STATE / "sessions").glob(f"*/{worker}.jsonl"), None)
+        """For a worker of any service: true while it sits in a command or a wait of more than a minute, such as its test run."""
+        transcript = next(STATES.glob(f"*/sessions/*/{worker}.jsonl"), None)
         if transcript is None:
             return False
         with transcript.open("rb") as file:
@@ -961,7 +1156,7 @@ class Workers:
 def serve(agent, wait, write):
     """The loop. Called once by the model of the session, in a cell that never ends."""
     global heartbeat
-    os.environ["DISPATCHER"] = "1"  # the bd hooks do not ring for the dispatcher's own changes
+    os.environ["DISPATCHER"] = PROFILE  # the bd hooks ring only the other dispatchers for its own changes
     workers = Workers(agent, wait, write)
 
     def heartbeat():
@@ -993,11 +1188,13 @@ def main():
         case ["go", epic, *finish] if len(finish) < 2:
             return go(epic, finish[0] if finish else None)
         case ["quick", finish, *text]:
-            return quick(finish, " ".join(text))
+            return quick(finish, text)
+        case ["profile", *args] if len(args) < 3:
+            return profile_command(args)
         case ["ring"]:
             return ring_command()
-        case ["ring-until-answered"]:
-            return ring_until_answered()
+        case ["ring-until-answered", profile]:
+            return ring_until_answered(profile)
         case ["status"]:
             return status()
     sys.exit(__doc__)

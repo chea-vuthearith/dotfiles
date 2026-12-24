@@ -24,7 +24,7 @@ Run every command in the worktree and use absolute paths under it. `bd` run ther
 - Note what the next worker would need, when it happens: `bd note <id> "<what, why>"`. That is a decision, a dead end, a failed check with its error, or a long run you started.
 - Wait for your own tests, builds and CI, and handle the result.
 - Never run a test with privilege on a host (root, sudo, privileged containers, mounts, network changes). Only in a VM made for it.
-- Do only what the epic or `AGENTS.local.md` allows. Never merge or deploy; the dispatcher does. Never write a permission or change `finish`.
+- Do only what the epic or `AGENTS.local.md` allows. Never merge or deploy; the dispatcher does. Never write a permission or change `finish` or `profile`.
 - Keep task ids, `bd` text and permissions out of code, commits and PRs.
 - Clean up what you made for tests or a demo, also after a failure: only what this task created, named by exact path. Note what you removed and what is left.
 
