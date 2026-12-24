@@ -1,7 +1,8 @@
 # Tern: Stencil's terminal, fetched from its GitHub releases. Its self-updater cannot write to
 # the store; updates come through this file (each release lists its hashes in SHA256SUMS.txt).
 # A `tern remote serve` of a newer build replaces the running daemon in place as it starts:
-# panes and their programs stay, windows reconnect.
+# panes and their programs stay, windows reconnect. An older build's service leaves the newer
+# daemon running; only a new daemon (`tern daemon stop` ends every program) goes back.
 #
 # Every host runs `tern remote serve` (UDP 8376, tailnet only: tailscale0 is the trusted
 # interface), so a Tern window on one host can attach to the sessions of the others. Logins are
@@ -63,10 +64,10 @@ in {
 
         tern = final.stdenv.mkDerivation (finalAttrs: {
           pname = "tern";
-          version = "1.0.2";
+          version = "1.0.3";
           src = final.fetchurl {
             url = "https://github.com/stencil-hq/tern/releases/download/v${finalAttrs.version}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
-            hash = "sha256-NGXfcuDQF6ykElnilY/edklBXGs4fJDXm1Hfv5K0Bbo=";
+            hash = "sha256-dzBIZretuffQHTKmGrN5k0pw3ziRYZDDbu/PblOnBJ0=";
           };
           sourceRoot = "tern";
           nativeBuildInputs = [final.autoPatchelfHook final.copyDesktopItems final.makeBinaryWrapper];
