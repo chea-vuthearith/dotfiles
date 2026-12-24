@@ -12,3 +12,7 @@ plugins expect "Show battery of my headphones in the bar"
 plugins run close_pane
 plugins run plugin.beads-board.open
 plugins expect "The old watch ended"
+key /
+type "ticket list"
+key Enter
+plugins expect "followers before, all ended"

@@ -72,7 +72,7 @@ CARDS = [
     card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
-    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer"),
+    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
          planner_pane="elsewhere:7"),
     card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
          red="3 comments wait for your answer", tags=["feedback 1"], items=[
@@ -250,9 +250,58 @@ def watch():
             print(json.dumps(board), flush=True)
 
 
+def follow(id):
+    """Its last line says whether one of the followers before it still runs."""
+    mine = DATA / "followers"
+    olds = [Path("/proc", pid) for pid in mine.read_text().split()] if mine.exists() else []
+    until = time.monotonic() + 2
+    while (alive := any(old.exists() for old in olds)) and time.monotonic() < until:
+        time.sleep(0.05)
+    with mine.open("a") as file:
+        print(os.getpid(), file=file)
+    agent = next(c for c in CARDS if c["id"] == id)["agent"]
+    head = {"worker": agent and agent["name"], "state": agent and agent["state"], "waiting": []}
+    show = lambda line: print(json.dumps(line), flush=True)  # noqa: E731
+    show(head | {"new": True})
+    if agent:
+        for i in range(1, 31):
+            show({"who": "tool", "text": f"bash  step {i} of the tests, " + "with a long command " * 12})
+        show({"who": "worker", "text": "The index works. **Next** is the search box."})
+        show({"who": "tool", "text": f"{len(olds)} followers before, " + ("one still runs" if alive else "all ended")})
+    seen = len(orders())
+    while agent:
+        time.sleep(0.05)
+        for order in orders()[seen:]:
+            seen += 1
+            match order:
+                case "says":
+                    show({"who": "worker", "text": f"This is what I found at {seen}"})
+                case "wake":
+                    texts, head["waiting"], head["state"] = head["waiting"], [], "running"
+                    show(head | {"new": False})
+                    for text in texts:
+                        show({"who": "you", "text": text})
+                case "replace":
+                    head |= {"worker": "worker-9", "state": "running"}
+                    show(head | {"new": True})
+                    show({"who": "worker", "text": "I took over"})
+                case "finish":
+                    head["state"] = "finished"
+                    show(head | {"new": False})
+                case {"words": ["comment", to], "text": text} if to == id and head["state"] == "running":
+                    show({"who": "you", "text": text})
+                    show({"who": "worker", "text": f"I read it: {text}"})
+                case {"words": ["comment", to], "text": text} if to == id:
+                    head["waiting"].append(text)
+                    show(head | {"new": False})
+    time.sleep(3600)
+
+
 match sys.argv[1:]:
     case ["watch"]:
         watch()
+    case ["follow", id]:
+        follow(id)
     case ["plan" | "pair" | "edit" as what, id]:
         pane(what, id)
     case words:

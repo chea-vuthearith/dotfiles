@@ -68,3 +68,14 @@
 [data-surface='plugin.beads-board.board'] .problem{overflow-wrap:anywhere}
 [data-surface='plugin.beads-board.board'] .hint{color:var(--t3)}
 [data-surface='plugin.beads-board.board'] .hint:hover{color:var(--t1)}
+[data-surface='plugin.beads-board.board'] .panel.with-live{height:100%}
+[data-surface='plugin.beads-board.board'] .live-box{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--l1)}
+[data-surface='plugin.beads-board.board'] .live-head{display:flex;gap:8px}
+[data-surface='plugin.beads-board.board'] .live-box>.sf-scroll{flex:1;min-height:0;display:flex;flex-direction:column}
+[data-surface='plugin.beads-board.board'] .live-box .sf-scroll-view{flex:0 1 auto;min-height:0}
+[data-surface='plugin.beads-board.board'] .live-text{padding:4px 0}
+[data-surface='plugin.beads-board.board'] .live-box .sf-scroll-view>*{flex-shrink:0}
+[data-surface='plugin.beads-board.board'] .live-tool{color:var(--t3);font-family:var(--mono);font-size:12px;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+[data-surface='plugin.beads-board.board'] .live-you{display:flex;gap:8px;padding:4px 0}
+[data-surface='plugin.beads-board.board'] .live-said{white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
+[data-surface='plugin.beads-board.board'] .live-write{display:flex;justify-content:space-between;color:var(--t3);border:1px solid var(--l1);border-radius:8px;padding:4px 10px;cursor:pointer}

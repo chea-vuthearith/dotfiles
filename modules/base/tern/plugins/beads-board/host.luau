@@ -41,6 +41,8 @@ local LETTER = {
 local RETRY_MS = 5000
 local ANSWER_MS = 60000 -- how long a command may take
 local CHORD_MS = 200 -- after the last machine
+local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
+local LINES = 200 -- of a worker that are shown
 local NARROW = 100 -- columns of text; below this the open card is shown under its row
 local HALF_PAGE = 6 -- cards
 
@@ -50,6 +52,16 @@ type Mode = { kind: string, id: string?, [string]: any }
 type Draft = { text: string?, skip: boolean }
 -- A move that is shown before `dispatch` did it.
 type Move = { from: string, to: string, done: boolean, undo: boolean }
+-- What the worker of the open card does, from `dispatch follow`.
+type Live = {
+	id: string,
+	child: Child?,
+	timer: TimerHandle?, -- the start, or the next try
+	head: any?, -- the worker, its state and what it has not read yet
+	lines: { Node },
+	count: number, -- of all lines, for their keys
+	lost: string?, -- why the lines are old
+}
 type State = {
 	cards: { Card },
 	errors: { any },
@@ -87,6 +99,7 @@ type State = {
 	drafts: { [string]: Draft }, -- changed answers, by question
 	texts: { [string]: string }, -- texts that could not be sent
 	sending: { [string]: boolean }, -- cards whose answers are on their way
+	live: Live?,
 	follow: string?, -- select this card as soon as it is in the list
 }
 
@@ -97,9 +110,10 @@ local function el(class: string, key: string, children: { Node }, props: { [stri
 	return { k = "el", p = p, c = children } :: any
 end
 
--- The list and the open card scroll on their own, so the bar and its warnings stay on top.
-local function scroller(key: string, children: { Node }): Node
-	return { k = "scroll", p = { key = key, max = { h = 1 } }, c = children } :: any
+-- The list and the open card scroll on their own, so the bar and its warnings stay on top. `height`: at most this part
+-- of what it is in.
+local function scroller(key: string, children: { Node }, height: number?): Node
+	return { k = "scroll", p = { key = key, max = { h = height or 1 } }, c = children } :: any
 end
 
 local function txt(class: string, text: string): Node
@@ -206,6 +220,96 @@ local function pick(s: State, cx: BlockCx, at: number)
 	reveal(s, cx)
 end
 
+-- ── the worker of the open card ────────────────────────────────────────────
+
+local function live_line(live: Live, entry: any): Node
+	live.count += 1
+	local key = "l" .. live.count
+	if entry.who == "tool" then
+		return el("live-tool", key, { txt("", entry.text) })
+	elseif entry.who == "you" then
+		return el("live-you", key, { txt("accent", "you"), txt("live-said", entry.text) })
+	end
+	return el("live-text", key, { ui.md(entry.text) })
+end
+
+local function start_follow(s: State, cx: BlockCx, live: Live)
+	local said = ""
+	local function lose(why: string)
+		live.child = nil
+		if s.live ~= live then
+			return
+		end
+		live.lost = why
+		live.timer = tern.timer(RETRY_MS, function()
+			start_follow(s, cx, live)
+		end)
+		cx:render()
+	end
+	live.timer = nil
+	local ok, child = pcall(tern.process.spawn, { dispatch, "follow", live.id }, {
+		stdout = function(line: string)
+			local read, entry = pcall(tern.json.decode, line)
+			if s.live ~= live or not read or type(entry) ~= "table" then
+				return
+			end
+			if entry.who then
+				table.insert(live.lines, live_line(live, entry))
+				if #live.lines > LINES then
+					table.remove(live.lines, 1)
+				end
+			else
+				live.head, live.lost = entry, nil
+				if entry.new then
+					live.lines = {}
+				end
+			end
+			cx:render()
+		end,
+		stderr = function(line: string)
+			if line ~= "" then
+				said = line
+			end
+		end,
+		exit = function()
+			lose(if said == "" then "`dispatch follow` ended" else said)
+		end,
+	})
+	if ok then
+		live.child = child
+	else
+		lose(tostring(child))
+	end
+end
+
+local function stop_follow(s: State)
+	local live = s.live
+	s.live = nil
+	if live and live.timer then
+		live.timer:cancel()
+	end
+	if live and live.child then
+		live.child:kill()
+	end
+end
+
+-- Follows the card that is open and no other. Called after everything that may open another one.
+local function follow_open(s: State, cx: BlockCx)
+	local card = if s.inside or not narrow(cx) then selected(s) else nil
+	local id = if card then card.id else nil
+	if (if s.live then s.live.id else nil) == id then
+		return
+	end
+	stop_follow(s)
+	if id then
+		local live: Live = { id = id, lines = {}, count = 0 }
+		s.live = live
+		live.timer = tern.timer(FOLLOW_MS, function()
+			start_follow(s, cx, live)
+		end)
+	end
+end
+
 -- ── the cards ──────────────────────────────────────────────────────────────
 
 local function watch(s: State, cx: BlockCx)
@@ -244,6 +348,7 @@ local function watch(s: State, cx: BlockCx)
 			if not s.inside then
 				reveal(s, cx)
 			end
+			follow_open(s, cx)
 		end,
 		stderr = function(line: string)
 			if line ~= "" then
@@ -1019,6 +1124,8 @@ local function step(s: State, cx: BlockCx, by: number, half_page: boolean)
 	end
 end
 
+local LIVE = "main.app.body.panel.live.log"
+
 local function red(card: Card): boolean
 	return card.red ~= nil
 end
@@ -1048,6 +1155,12 @@ local KEYS: { [string]: (s: State, cx: BlockCx) -> () } = {
 	h = function(s, cx)
 		s.inside = false
 		reveal(s, cx)
+	end,
+	J = function(_, cx)
+		cx:frame({ { "scroll", LIVE, "page-down" } })
+	end,
+	K = function(_, cx)
+		cx:frame({ { "scroll", LIVE, "page-up" } })
 	end,
 	["]r"] = function(s, cx)
 		seek(s, cx, 1, red)
@@ -1110,6 +1223,7 @@ local HELP = {
 	{ "ctrl+d ctrl+u", "half a page down, up" },
 	{ "l Enter", "into the card" },
 	{ "h Esc", "out of the card" },
+	{ "J K", "down, up in what its worker does" },
 	{ "]r [r", "next, previous card that needs you" },
 	{ "/", "search the titles" },
 	{ "n N", "next, previous match" },
@@ -1181,6 +1295,48 @@ local function card_node(s: State, card: Card): Node
 	)
 end
 
+-- What its worker does, under the open card; nil when it never had one.
+local function live_node(s: State, card: Card): Node?
+	local live = s.live
+	local head = live and live.id == card.id and live.head
+	if not live or not head or not head.worker then
+		return nil
+	end
+	local parts = {
+		el("live-head", "head", {
+			txt(if head.state == "finished" then "dim" else "live", "● " .. head.worker),
+			txt("dim", head.state or ""),
+		}),
+		{
+			k = "scroll",
+			p = { key = "log", stick = "end", noun = "line", max = { h = 1 } },
+			c = live.lines,
+		} :: any,
+	}
+	if live.lost then
+		table.insert(parts, el("wait", "lost", { txt("", "Not connected, trying again. " .. live.lost) }))
+	end
+	for i, text in head.waiting do
+		table.insert(
+			parts,
+			el("live-you", "w" .. i, {
+				txt("accent", "you"),
+				txt("live-said", text),
+				txt("wait", "waits for the worker to wake"),
+			})
+		)
+	end
+	if head.state ~= "finished" then
+		table.insert(
+			parts,
+			el("live-write", "write", { txt("", "Write to the worker"), txt("menu-key", "Space c") }, {
+				actions = { click = "write" },
+			})
+		)
+	end
+	return el("live-box", "live", parts)
+end
+
 local MARK = { closed = "✓", in_progress = "●" }
 
 local function panel(s: State, card: Card): Node
@@ -1200,7 +1356,8 @@ local function panel(s: State, card: Card): Node
 	end
 	add("redtext", "red", card.red)
 	add("wait", "wait", card.wait)
-	if card.agent then
+	local live = live_node(s, card)
+	if card.agent and not live then
 		add("live", "agent", "● " .. card.agent.name .. (if card.agent.state then "  " .. card.agent.state else ""))
 	end
 	if (card.desc or "") == "" then
@@ -1256,9 +1413,9 @@ local function panel(s: State, card: Card): Node
 	end
 	-- keyed by the card: another card starts at its top
 	return el(
-		"panel" .. (if s.inside then " inside" else ""),
+		"panel" .. (if s.inside then " inside" else "") .. (if live then " with-live" else ""),
 		"panel",
-		{ scroller(key_of(card.id), { el("parts", "parts", parts) }) }
+		{ scroller(key_of(card.id), { el("parts", "parts", parts) }, if live then 0.5 else 1), live }
 	)
 end
 
@@ -1895,6 +2052,57 @@ local function press(s: State, cx: BlockCx, key: Key): boolean
 	return true
 end
 
+local function clicked(s: State, ev: UiEvent, cx: BlockCx)
+	if ev.ev ~= "action" then
+		return
+	end
+	s.note = nil
+	s.presses += 1
+	local to = string.match(ev.act or "", "^drop%-(.+)$")
+	if to then
+		local key = string.match(ev.item or "", "[^%.]+$")
+		for _, card in s.cards do
+			if key_of(card.id) == key then
+				set_mode(s, cx, nil)
+				s.sel, s.inside = card.id, false
+				arrange(s)
+				start_move(s, cx, card.id, to)
+				return
+			end
+		end
+	elseif ev.act == "pick" then
+		set_mode(s, cx, nil)
+		for i, card in s.list do
+			if card.id == ev.value then
+				if i == s.at then
+					s.inside = true
+				else
+					pick(s, cx, i)
+				end
+			end
+		end
+	elseif ev.act == "item" then
+		set_mode(s, cx, nil)
+		s.inside, s.item = true, tonumber(ev.value) or 1
+	elseif ev.act == "row" and s.mode and s.mode.kind == "list" then
+		s.mode.at_row = tonumber(ev.value) or 1
+		press(s, cx, { name = "enter", ctrl = false, alt = false, shift = false, meta = false })
+	elseif ev.act == "write" then
+		local card = selected(s)
+		if card then
+			act(s, cx, card, "c")
+		end
+	elseif ev.act == "repo" then
+		s.repo = if ev.value ~= "" then ev.value else nil
+		arrange(s)
+		reveal(s, cx)
+	elseif ev.act == "key" then
+		local name = ev.value
+		local text = if #name == 1 then name else nil
+		press(s, cx, { name = name, text = text, ctrl = false, alt = false, shift = false, meta = false })
+	end
+end
+
 tern.block.define("board", {
 	font = "sans",
 	init = function(cx, _args, saved)
@@ -1930,6 +2138,7 @@ tern.block.define("board", {
 	end,
 	unmount = function(s: State)
 		s.closed = true
+		stop_follow(s)
 		if s.retry then
 			s.retry:cancel()
 		end
@@ -1945,51 +2154,12 @@ tern.block.define("board", {
 	end,
 	view = view,
 	event = function(s: State, ev, cx)
-		if ev.ev ~= "action" then
-			return
-		end
-		s.note = nil
-		s.presses += 1
-		local to = string.match(ev.act or "", "^drop%-(.+)$")
-		if to then
-			local key = string.match(ev.item or "", "[^%.]+$")
-			for _, card in s.cards do
-				if key_of(card.id) == key then
-					set_mode(s, cx, nil)
-					s.sel, s.inside = card.id, false
-					arrange(s)
-					start_move(s, cx, card.id, to)
-					return
-				end
-			end
-		elseif ev.act == "pick" then
-			set_mode(s, cx, nil)
-			for i, card in s.list do
-				if card.id == ev.value then
-					if i == s.at then
-						s.inside = true
-					else
-						pick(s, cx, i)
-					end
-				end
-			end
-		elseif ev.act == "item" then
-			set_mode(s, cx, nil)
-			s.inside, s.item = true, tonumber(ev.value) or 1
-		elseif ev.act == "row" and s.mode and s.mode.kind == "list" then
-			s.mode.at_row = tonumber(ev.value) or 1
-			press(s, cx, { name = "enter", ctrl = false, alt = false, shift = false, meta = false })
-		elseif ev.act == "repo" then
-			s.repo = if ev.value ~= "" then ev.value else nil
-			arrange(s)
-			reveal(s, cx)
-		elseif ev.act == "key" then
-			local name = ev.value
-			local text = if #name == 1 then name else nil
-			press(s, cx, { name = name, text = text, ctrl = false, alt = false, shift = false, meta = false })
-		end
+		clicked(s, ev, cx)
+		follow_open(s, cx)
 	end,
 	key = function(s: State, key: Key, cx)
-		return press(s, cx, key)
+		local done = press(s, cx, key)
+		follow_open(s, cx)
+		return done
 	end,
 })

@@ -229,14 +229,22 @@ def item(issue):
     }
 
 
-def agent(issues):
+def working(issues):
+    """The issue whose worker the card shows, if it has one."""
     if meta(issues[0]).get("state") == "together":
-        transcript = pair_session(issues[0])
-        return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
-    working = [i for i in issues if "worker" in meta(i)]
-    if not working:
+        return issues[0]
+    having = [i for i in issues if "worker" in meta(i)]
+    return max(having, key=lambda i: (meta(i).get("state") == "running", float(meta(i).get("since", 0))), default=None)
+
+
+def agent(issues):
+    issue = working(issues)
+    if issue is None:
         return None
-    m = meta(max(working, key=lambda i: (meta(i).get("state") == "running", float(meta(i).get("since", 0)))))
+    m = meta(issue)
+    if m.get("state") == "together":
+        transcript = pair_session(issue)
+        return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
     transcript = next(STATES.glob(f"*/sessions/*/{m['worker']}.jsonl"), None)
     return {"name": m["worker"], "state": m.get("state"), "transcript": transcript and str(transcript)}
 

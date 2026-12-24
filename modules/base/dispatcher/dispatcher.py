@@ -38,6 +38,7 @@
   dispatch status                   what is running or waiting, also for kuro
   dispatch cards                    every card of the board as one line of JSON, see ./cards.py
   dispatch watch                    the same line now and after each change, until its reader is gone
+  dispatch follow CARD              what its worker does, line by line, see ./follow.py; until its reader is gone
 
 TEXT may also come on stdin.
 
@@ -1130,17 +1131,28 @@ def status():
     return 0
 
 
-def board_command(name):
+def show_from_server():
     if os.uname().nodename != SERVER:
         # The options end a `watch` whose network is gone. ssh replaces this process: who stops it stops ssh.
         alive = ["-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2"]
-        os.execvp("ssh", ["ssh", "-T", *alive, SERVER, "dispatch", name])
+        os.execvp("ssh", ["ssh", "-T", *alive, SERVER, shlex.join(["dispatch", *sys.argv[1:]])])
+
+
+def board_command(name):
+    show_from_server()
     import cards  # it imports this module
 
     if name == "cards":
         print(json.dumps(cards.board()))
         return 0
     return watch(cards)
+
+
+def follow_command(card_id):
+    show_from_server()
+    import follow  # it imports this module
+
+    return follow.follow(card_id)
 
 
 def watch(cards):
@@ -2408,6 +2420,8 @@ def command():
             return status()
         case ["cards" | "watch" as name]:
             return board_command(name)
+        case ["follow", card]:
+            return follow_command(card)
     sys.exit(__doc__)
 
 
