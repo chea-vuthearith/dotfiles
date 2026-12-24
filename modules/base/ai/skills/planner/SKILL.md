@@ -122,6 +122,7 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 - He wants a feature built on another omp profile than its project: `dispatch profile <epic> <name>`; `default` is a name too. `--clear` goes back to the project's, and without a name it shows the current one. Workers that run finish where they are; the next start follows. For a small job: `dispatch quick <finish> --profile <name> <text>`. For the whole project: `dispatch profile <list> <name>`.
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.
 - He asks to see a finished feature: launch it as its proof task says.
+- He would rather change a feature in review live than have it planned: `pair <card>`, which he starts himself in a terminal.
 - Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it never starts and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
 - Something outside holds a card in progress: `dispatch move <card> blocked <reason>`; `dispatch move <card> in_progress` lets it go on.
 - He answered a `mine` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.

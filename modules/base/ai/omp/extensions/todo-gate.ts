@@ -8,10 +8,10 @@
 // Pure acknowledgements ("thanks", "cool") never arm it; "ok", "yes" and "no" still do,
 // since they often approve a proposal. An empty todo list does not lift it: a request that
 // arrives after everything was reported done is exactly the one that gets dropped.
-// A planner session (skills/planner) is exempt: it records work in `bd`.
+// A planner or pair session (skills/planner, skills/pair) is exempt: it records work in `bd`.
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { isPlannerSession } from "../lib/planner.ts";
+import { isBeadsSession } from "../lib/beads.ts";
 
 const REASON =
   "Blocked: the user sent a message you have not recorded. Before any other action, call `todo`: " +
@@ -62,7 +62,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (READ_ONLY[name] === true) return;
     if (name === "bash" && typeof event.input.command === "string" && TOOL_COMMAND.test(event.input.command)) return;
-    if (isPlannerSession(ctx)) return;
+    if (isBeadsSession(ctx)) return;
     return { block: true, reason: REASON };
   });
 }

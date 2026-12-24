@@ -8,6 +8,10 @@
   dispatch undo CARD                takes the last move back
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
                                     --check: only prints where its repo is, or why not (../beads/plan.sh)
+  dispatch pair CARD PANE           opens a worker to talk to, in the worktree of a card in review, or goes on with the
+                                    one that was closed; runs until it ends (../beads/pair.sh)
+  dispatch pair CARD --done         run by that worker, with what changed on stdin: pushes the branch, closes the session
+                                    and gives the changes to the reviewer
   dispatch answer ITEM [TEXT | --skip]
                                     answers a question, or closes it without an answer; its worker goes on
   dispatch comment CARD [TEXT]      kept on the card, and its workers read it; never on GitHub
@@ -43,6 +47,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
                 question = what it is asked when woken; said = kuro's comments it has not read yet; make_room = 1: another service needs its place
+                state = together: only on an epic, kuro works on it with `dispatch pair`, and nothing else starts on it;
+                together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
+                Its session holds the lock pair/CARD as long as it is open
   card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps kuro allowed that are not used yet, and the hosts: `approve merge deploy server laptop`
@@ -57,6 +64,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -233,6 +241,32 @@ def by_kuro(card_id, text):
 
 def on_github(row):
     return re.fullmatch(r"[^/]+/[^/]+", row["source"]) is not None
+
+
+def worktree_of(issue, row):
+    """The worktree the issue has, made again when somebody removed it; None when it never had one."""
+    folder = meta(issue).get("worktree")
+    if folder and not Path(folder).is_dir():
+        if not row["checkout"]:
+            raise CommandError(f"there is no checkout of {row['source']} on this machine")
+        sh("wt", "-C", row["checkout"], "switch", meta(issue)["branch"], "--no-cd", "--yes")
+    return folder
+
+
+def pair_lock(card_id):
+    lock = Lock(f"pair/{card_id}")
+    lock.path.parent.mkdir(parents=True, exist_ok=True)
+    return lock
+
+
+def pair_session(issue):
+    """The omp session kuro has or had on the card, if it was saved."""
+    folder = pair_sessions(issue["id"], meta(issue)["since"])
+    return max(folder.glob("*.jsonl"), key=lambda path: path.stat().st_mtime, default=None)
+
+
+def pair_sessions(card_id, since):
+    return STATES / "pair" / f"{card_id}-{since}"
 
 
 def own_pull_request(issue, row):
@@ -603,6 +637,117 @@ def today():
     return f"{now.day} {now:%B %Y}"
 
 
+def pair(card_id, pane):
+    if not sys.stdin.isatty():
+        sys.exit("dispatch: pair is a session to talk to and needs a terminal")
+    lock = pair_lock(card_id)
+    until = time.monotonic() + 2  # who only looks whether it is held has it for a moment
+    while not lock.take():
+        if time.monotonic() > until:
+            there = find_card(card_id).card["pair_pane"]
+            sys.exit(f"dispatch: you work on {card_id} already" + (f", in the pane {there}" if there else ""))
+        time.sleep(0.1)
+    found = find_card(card_id)
+    name, row, _, issue, *_ = found
+    since = meta(issue).get("since") if meta(issue).get("state") == "together" else None
+    refuse_pair(found, going_on=since is not None)
+    folder = worktree_of(issue, row)
+    where = {"pair_pane": None if pane == "-" else pane}
+    if since is None:
+        since = int(time.time())
+        # `go` = review: he looks at the changes before anything is merged
+        fields = where | dict.fromkeys(("from", "to", "back", "auto", "review", "fixes")) | {
+            "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "runs_on": owner(issue, row),
+        }
+        bd(name, "update", card_id, "--status", "in_progress", "--append-notes", f"Changed together, {today()}", *metadata(issue, fields))
+        session = None
+    else:
+        if where["pair_pane"] != meta(issue).get("pair_pane"):
+            bd(name, "update", card_id, *metadata(issue, where))
+        session = pair_session(issue)
+    sessions = pair_sessions(card_id, since)
+    sessions.mkdir(parents=True, exist_ok=True)
+    prompt = f"/skill:pair Card: {card_id} (bd @{name} show {card_id}). Worktree: {folder}. Base branch: {meta(issue)['base']}."
+    what = ["--restore", str(session)] if session else ["--model", "@task", prompt]
+    run_pair(lock, ["omp", "--session-dir", str(sessions), *what], folder, wanted_profile(issue, row))
+    (RUNTIME / "changed").touch()
+    if "done" not in meta(bd_json(name, "show", card_id)[0]):
+        print(f"{card_id} stays in In progress; go on with: pair {card_id}")
+        return 0
+    print(f"{card_id}: the reviewer checks the changes, then it is back in In review")
+    return ring_command()
+
+
+def refuse_pair(found, going_on):
+    import cards  # it imports this module
+
+    _, row, card, issue, children, _ = found
+    key = card["id"]
+    m = meta(issue)
+    place = cards.NAMES[card["column"]]
+    if going_on:
+        if card["column"] != "in_progress":
+            sys.exit(f"dispatch: {key} is in {place}; bring it back first with dispatch move")
+        if "done" in m:
+            sys.exit(f"dispatch: you said {key} is done; its reviewer starts next")
+        return
+    if any("worker" in meta(i) for i in (issue, *children)):
+        sys.exit(f"dispatch: an agent is working on {key}; pair takes it up when it is in In review")
+    if card["column"] != "in_review":
+        sys.exit(f"dispatch: {key} is in {place}; pair takes up only cards in In review")
+    if issue["issue_type"] != "epic" or not {"worktree", "branch", "base"} <= m.keys():
+        sys.exit(f"dispatch: {key} was not built by the dispatcher, so it has no worktree to work in")
+    pr = own_pull_request(issue, row)
+    if "merged" in m or (pr and pr["state"] == "MERGED"):
+        sys.exit(f"dispatch: {key} is merged already; make a new card for more changes")
+
+
+def run_pair(lock, argv, folder, profile):
+    """Runs omp and holds the lock until it is gone, also when the pane is closed."""
+
+    def end(*_):
+        child.terminate()
+
+    def end_soon(*_):  # from pair_done(), which the session itself runs: its answer is shown first
+        threading.Timer(5, end).start()
+
+    signal.signal(signal.SIGINT, lambda *_: None)  # a handler and not SIG_IGN, which omp would inherit
+    child = subprocess.Popen(argv, cwd=folder, env=os.environ | {"OMP_PROFILE": profile})
+    signal.signal(signal.SIGHUP, end)  # a closed pane tells only this process, when it leads the terminal's session
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGUSR1, end_soon)
+    lock.file.truncate(0)
+    lock.file.write(str(os.getpid()))
+    lock.file.flush()
+    child.wait()
+    lock.free()
+
+
+def pair_done(card_id):
+    text = needed_text([], f"dispatch pair {card_id} --done").strip()
+    name, row, _, issue, children, _ = find_card(card_id)
+    m = meta(issue)
+    if m.get("state") != "together":
+        sys.exit(f"dispatch: nobody works on {card_id} with pair")
+    folder = worktree_of(issue, row)
+    if git(folder, "branch", "--show-current") != m["branch"]:
+        sys.exit(f"dispatch: {folder} is not on the branch {m['branch']}")
+    if git(folder, "status", "--porcelain"):
+        sys.exit(f"dispatch: {folder} has changes that are not committed")
+    if git(folder, "rev-parse", "HEAD") != m["together"]:
+        if left := [f"{c['id']} {c['title']} ({c['status']})" for c in children if c["status"] not in NOT_NEEDED]:
+            sys.exit(f"dispatch: close these first, or ask kuro whether to drop them: {', '.join(left)}")
+        if on_github(row):
+            git(folder, "push", "origin", m["branch"])
+    bd(name, "update", card_id, "--set-metadata", f"done={text}")
+    lock = pair_lock(card_id)
+    if not lock.held():
+        return ring_command()
+    os.kill(int(lock.path.read_text()), signal.SIGUSR1)
+    print("Done. This session closes in 5 seconds; change nothing more.")
+    return 0
+
+
 def undo(card_id):
     import cards  # it imports this module
 
@@ -636,7 +781,7 @@ def put(found, to, note=None, undone=False, fields=()):
     status = to
     epic = issue["issue_type"] == "epic"
     if epic and to in ("open", "in_progress"):
-        status = "open" if "go" in m else "in_progress"
+        status = "open" if "go" in m and m.get("state") != "together" else "in_progress"
     if to == "planned":
         reset = ["open"] if "go" in m else []
         if place in away and "from" not in m:  # put away by hand, together with its tasks
@@ -1201,7 +1346,7 @@ class Dispatcher:
             if not released(issue):
                 self.still.pop(issue["id"], None)
             try:
-                if epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked"):
+                if epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
                     log(f"{issue['id']}: stopped, {epic['id']} is {epic['status']}")
                     self.pause(issue, "Your card was stopped and goes on now. Your work so far is committed. Read the task and its notes again first.")
                 if "close_pr_at" in meta(issue):
@@ -1359,6 +1504,10 @@ class Dispatcher:
         """Starts for one feature. A task that is not `parallel` holds the feature's worktree while it runs or waits."""
         if epic["id"] in self.busy:
             return []
+        if meta(epic).get("state") == "together":
+            if "done" in meta(epic):
+                self.take_over(epic)
+            return []
         if "worker" in meta(epic):  # under review
             return [self.job(epic, epic, wake=True)] if meta(epic)["state"] != "running" else []
         if finished(children):
@@ -1388,6 +1537,31 @@ class Dispatcher:
             if "now" in labels(start["issue"]) and meta(holder)["state"] == "running":
                 start["instead_of"] = holder
         return [s for s in starts if s["alone"] or s["issue"] is holder or s["instead_of"]]
+
+    def take_over(self, epic):
+        """Kuro is done with the changes he made with `pair`: from here on it is a feature like any other."""
+        lock = pair_lock(epic["id"])
+        if not lock.take():  # its session is still open
+            return self.look_again(time.time() + 10)
+        try:
+            m = meta(epic)
+            folder = self.folder(epic)
+            if git(folder, "status", "--porcelain"):  # changed after he was done: it waits for him again
+                return self.update(epic, done=None)
+            left = dict.fromkeys(("state", "since", "together", "pair_pane", "done"))
+            if git(folder, "rev-parse", "HEAD") == m["together"]:
+                log(f"{epic['id']}: nothing changed together")
+                return self.update(epic, "--status", "in_review", **left)
+            title, _, text = m["done"].partition("\n")
+            commits = git(folder, "log", "--reverse", "--format=- %h %s", f"{m['together']}..HEAD")
+            text = f"{text.strip()}\n\nCommits:\n{commits}".strip()
+            task = bd(epic["list"], "create", f"--title={title.strip()[:120]}", "--parent", epic["id"], "--body-file", "-", "--silent", stdin=text).strip()
+            bd(epic["list"], "close", task, "--reason", "Changed together with kuro")
+            log(f"{epic['id']}: changed together, {task}")
+            self.update(epic, "--status", "open", **left)
+            self.events.put(None)
+        finally:
+            lock.free()
 
     def job(self, epic, issue, wake=False):
         return {"epic": epic, "issue": issue, "alone": "parallel" in labels(issue), "wake": wake, "instead_of": None}
@@ -1610,15 +1784,11 @@ class Dispatcher:
         """The feature's worktree, or the task's own for a parallel task; made on first use."""
         alone = issue is not None and "parallel" in labels(issue)
         owner = issue if alone else epic
-        folder = meta(owner).get("worktree")
-        if folder and Path(folder).is_dir():
+        if folder := worktree_of(owner, epic["repo"]):
             return folder
         checkout = epic["repo"]["checkout"]
         if not checkout:
             raise CommandError(f"the list {epic['list']} has no checkout on this machine")
-        if folder:  # somebody removed it; the branch has the work
-            sh("wt", "-C", checkout, "switch", meta(owner)["branch"], "--no-cd", "--yes")
-            return folder
         remote = "origin" in git(checkout, "remote").split()
         if remote:
             git(checkout, "fetch", "--quiet", "origin")
@@ -1930,7 +2100,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "move", "undo", "plan", "answer", "comment", "edit", "todo", "auto", "tag")
+ON_SERVER = ("go", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag")
 
 
 def main():
@@ -1955,6 +2125,10 @@ def command():
             return undo(card)
         case ["plan", card, pane, *check] if check in ([], ["--check"]):
             return plan(card, pane, bool(check))
+        case ["pair", card, "--done"]:
+            return pair_done(card)
+        case ["pair", card, pane]:
+            return pair(card, pane)
         case ["answer", item, *text]:
             return answer(item, text)
         case ["comment", card, *text]:

@@ -10,7 +10,24 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from dispatcher import PROFILES, STATES, CommandError, Lock, auto_of, blockers, go_question, labels, lists, may_approve_itself, meta, sh, steps, wanted_profile
+from dispatcher import (
+    PROFILES,
+    STATES,
+    CommandError,
+    Lock,
+    auto_of,
+    blockers,
+    go_question,
+    labels,
+    lists,
+    may_approve_itself,
+    meta,
+    pair_lock,
+    pair_session,
+    sh,
+    steps,
+    wanted_profile,
+)
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
@@ -105,6 +122,7 @@ def card(name, row, issue, children, known):
         "start_at": m.get("start_at"),
         "repeat": m.get("repeat"),
         "planner_pane": m.get("planner_pane"),
+        "pair_pane": m.get("pair_pane"),
         "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
         "profiles": PROFILES,
     }
@@ -155,6 +173,8 @@ def waits(issue, children, place, known):
     reasons = []
     if issue["status"] not in COLUMNS:
         reasons.append(f"has the status {issue['status']}, which has no column")
+    if place == "in_progress" and meta(issue).get("state") == "together" and "done" not in meta(issue) and not pair_lock(issue["id"]).held():
+        reasons.append("you were working on this")
     if issue["status"] == "blocked" and (why := reason(issue)):
         reasons.append(why)
     own = {issue["id"], *(c["id"] for c in children)}
@@ -184,6 +204,9 @@ def item(issue):
 
 
 def agent(issues):
+    if meta(issues[0]).get("state") == "together":
+        transcript = pair_session(issues[0])
+        return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
     working = [i for i in issues if "worker" in meta(i)]
     if not working:
         return None

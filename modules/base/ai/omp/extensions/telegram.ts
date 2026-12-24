@@ -26,7 +26,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { hostname } from "node:os";
 import path from "node:path";
 import { Board } from "../lib/board.ts";
-import { isPlannerSession } from "../lib/planner.ts";
+import { isBeadsSession } from "../lib/beads.ts";
 import { readBot, sendTelegram } from "../lib/telegram-bot.ts";
 
 const CHECK_LID_VALUE: string = "@checkLid@"; // typed string: it differs once Nix has filled it in
@@ -282,9 +282,9 @@ export default function (pi: ExtensionAPI) {
     onChecklist = !checkedInDone;
   });
   // The model can't see the away flag: while it is set, every turn of an interactive main session is told what away
-  // means. Print and RPC runs are not, and have no `checkin`. Planner sessions are not either, and get no checks.
+  // means. Print and RPC runs are not, and have no `checkin`. Planner and pair sessions are not either, and get no checks.
   pi.on("before_agent_start", (event, ctx) => {
-    if (!ctx.hasUI || ctx.agent.kind !== "main" || !existsSync(AWAY_FILE) || isPlannerSession(ctx)) return;
+    if (!ctx.hasUI || ctx.agent.kind !== "main" || !existsSync(AWAY_FILE) || isBeadsSession(ctx)) return;
     return {
       systemPrompt: [
         ...event.systemPrompt,
@@ -362,7 +362,7 @@ export default function (pi: ExtensionAPI) {
       nextCheck = undefined;
       return;
     }
-    if (sessionCtx && isPlannerSession(sessionCtx)) return;
+    if (sessionCtx && isBeadsSession(sessionCtx)) return;
     if (busy && !retrying && Date.now() - progressAt >= STUCK_HOURS * 3_600_000) {
       const why = waitingFor();
       progressAt = Date.now(); // next stuck-check after another STUCK_HOURS without progress
