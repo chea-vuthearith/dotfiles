@@ -186,9 +186,14 @@ ship() {
   proc=$(tern process "$pane" --json)
   pid=$(jq -r 'select(.foreground.name == "omp") | .foreground.pid' <<<"$proc")
   [[ -n $pid ]] || die "$pane: omp process not found"
-  # the pane's Tern session and tab names, carried over to the target
-  IFS=$'\t' read -r session tab < <(tern ls --json | jq -r --argjson p "$pane" \
-    'first(.sessions[] | . as $s | .tabs[] | select(any(.blocks[]; .id == $p)) | [$s.name, .name // ""] | @tsv)')
+  # The pane's Tern session and tab names, carried over to the target. A parked pane is in no tab:
+  # Tern 1.0.2+ lists it under its session; older ones do not say whose it is, so the shown one.
+  IFS=$'\t' read -r session tab < <(tern ls --json | jq -r --argjson p "$pane" '
+    first(
+      (.sessions[] | . as $s | .tabs[] | select(any(.blocks[]; .id == $p)) | [$s.name, .name // ""]),
+      (.sessions[] | select(any(.parked[]?; .id == $p)) | [.name, ""]),
+      (.sessions | first(.[] | select(.shown)) // .[0] | [.name, ""])
+    ) | @tsv')
   say "$pane: $(jq -r .title <<<"$info")"
 
   if [[ $pane == "$me" ]]; then
