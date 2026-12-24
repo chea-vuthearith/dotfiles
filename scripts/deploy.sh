@@ -5,8 +5,7 @@
 # woke it from off, i.e. it booted after the wake was sent (a desktop resumed from suspend
 # is left on); holds it awake (DMS suspends after 60 min without input, SSH does not
 # count) unless the user already turned keep-awake on.
-# Not systemd-inhibit (polkit wants interactive auth over SSH) nor `keep-awake toggle`
-# (it also mutes the speakers).
+# Not `keep-awake toggle`: it also mutes the speakers.
 set -euo pipefail
 
 usage() {
