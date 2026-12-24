@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, go_question, labels, lists, meta, sh, wanted_profile
+from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, go_question, labels, lists, meta, sh, steps, wanted_profile
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
@@ -88,6 +88,7 @@ def card(name, row, issue, children, known):
         "wait": wait,
         "review": m.get("review") if place == "in_review" else None,
         "go": go_question(name, issue) if place == "in_review" else None,  # to ask before `dispatch go ID --yes`
+        "steps": steps(name, row) if place in ("planning", "planned") else [],
         "tags": [label for label in labels(issue) if label not in OWN_LABELS],
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],

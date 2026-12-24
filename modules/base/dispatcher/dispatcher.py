@@ -6,6 +6,8 @@
   dispatch move CARD COLUMN [REASON]
                                     the moves kuro may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
+  dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
+                                    --check: only prints where its repo is, or why not (../beads/plan.sh)
   dispatch quick FINISH [--profile NAME] TEXT...
                                     one task without a planner (zsh: t, tm, tmd)
   dispatch profile [LIST | EPIC [NAME | --clear]]
@@ -67,6 +69,7 @@ SERVER = os.environ.get("DISPATCHER_HOST", "server")
 HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
+PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 MAX_WORKERS = 3  # of all services together, like the next one
@@ -174,6 +177,15 @@ def settings_of(name):
 def merges(name):
     """Whether kuro's go on a card in review merges its pull request."""
     return settings_of(name).get("ending") == "merge"
+
+
+def steps(name, row):
+    """How far a finished plan may go without kuro; each step includes the ones before it."""
+    if name == "personal":
+        return []
+    if not merges(name):
+        return ["approve"]
+    return ["approve", "merge", *(["deploy"] if row["source"] == DEPLOY_REPO else [])]
 
 
 def on_github(row):
@@ -487,6 +499,41 @@ def approve_plan(found):
     return go(key, None, note=f"Permission, {today()}: moved to Open by kuro on the board")
 
 
+def plan(card_id, pane, check):
+    import cards  # it imports this module
+
+    found = find_card(card_id)
+    name, row, card, issue, *_ = found
+    place = card["column"]
+    if place not in PLANNABLE:
+        sys.exit(f"dispatch: {card_id} is in {cards.NAMES[place]}; a planner takes up only cards in {', '.join(cards.NAMES[p] for p in PLANNABLE)}")
+    now = card["planner_pane"]
+    if now and now != pane and has_planner(now):
+        sys.exit(f"dispatch: {card_id} already has a planner, in the pane {now}")
+    if check:
+        print(json.dumps({"list": name, "source": row["source"], "checkout": row["checkout"], "column": cards.NAMES[place]}))
+        return
+    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane})
+    if issue["issue_type"] != "epic":  # the changes become tasks under it
+        fields += ["--type", "epic"]
+    if place != "planning":
+        put(found, "planning", f"Changes planned, {today()}" if place == "in_review" else None, fields=fields)
+    elif fields:
+        bd(name, "update", card_id, *fields)
+
+
+def has_planner(pane):
+    """Whether omp runs in the pane HOST:PANE. A host that does not answer counts as no."""
+    host, _, block = pane.rpartition(":")
+    # an ssh session has no XDG_RUNTIME_DIR, where tern's socket is
+    ask = f"XDG_RUNTIME_DIR=${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}} tern process {shlex.quote(block)} --json"
+    where = ["sh", "-c"] if host == os.uname().nodename else ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host]
+    try:
+        return json.loads(sh(*where, ask, timeout=20))["foreground"]["name"] == "omp"
+    except CommandError:
+        return False
+
+
 def today():
     now = datetime.now()
     return f"{now.day} {now:%B %Y}"
@@ -504,24 +551,24 @@ def undo(card_id):
     return put(found, m["from"], undone=True)
 
 
-def put(found, to, note=None, undone=False):
-    """Writes a move. The dispatcher stops the workers of a card that is no longer released."""
+def put(found, to, note=None, undone=False, fields=()):
+    """Writes a move, together with `fields`, more arguments for `bd update`. The dispatcher stops the workers of a card that is no longer released."""
     from cards import unfinished  # it imports this module
 
     name, row, card, issue, children, known = found
     m = meta(issue)
     place = card["column"]
     away = ("deferred", "dropped")
-    fields = {
+    moved = {
         "from": m.get("back") if (place, to) == ("dropped", "deferred") else place,
         "to": to,
         "back": m.get("from") if (place, to) == ("deferred", "dropped") else None,
         "close_pr_at": int(time.time()) + UNDO if to == "dropped" and on_github(row) and ("pr" in m or "branch" in m) else None,
     }
     if undone or (place, to) == ("dropped", "deferred"):
-        fields["to"] = None
+        moved["to"] = None
         if to not in away:
-            fields["from"] = None
+            moved["from"] = None
     status = to
     epic = issue["issue_type"] == "epic"
     if epic and to in ("open", "in_progress"):
@@ -533,14 +580,14 @@ def put(found, to, note=None, undone=False):
         if tasks := [c["id"] for c in children if c["status"] in reset]:
             bd(name, "update", *tasks, "--status", "planned")
         if "go" in m:
-            fields["go"] = None
+            moved["go"] = None
             if undone and place not in away:
                 note = f"Permission taken back, {today()}: moved to Planned by kuro on the board"
     if place == "blocked" and to == "in_progress":
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
             bd(name, "update", *tasks, "--status", "open")
-    bd(name, "update", issue["id"], "--status", status, *(["--append-notes", note] if note else []), *metadata(issue, fields))
+    bd(name, "update", issue["id"], "--status", status, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
     print(f"{issue['id']}: {place} -> {to}")
     return ring_command()
 
@@ -1557,7 +1604,7 @@ def free_mb():
 
 
 def main():
-    if sys.argv[1:2] in (["go"], ["move"], ["undo"]) and os.uname().nodename != SERVER:
+    if sys.argv[1:2] in (["go"], ["move"], ["undo"], ["plan"]) and os.uname().nodename != SERVER:
         terminal = "-t" if sys.stdin.isatty() else "-T"  # for the question of `go`
         os.execvp("ssh", ["ssh", terminal, SERVER, shlex.join(["dispatch", *sys.argv[1:]])])
     try:
@@ -1576,6 +1623,8 @@ def command():
             return move(card, column, reason)
         case ["undo", card]:
             return undo(card)
+        case ["plan", card, pane, *check] if check in ([], ["--check"]):
+            return plan(card, pane, bool(check))
         case ["quick", finish, *text]:
             return quick(finish, text)
         case ["profile", *args] if len(args) < 3:

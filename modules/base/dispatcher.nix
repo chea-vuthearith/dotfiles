@@ -1,5 +1,5 @@
-# Gives the tasks kuro released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `t`, `tm`
-# and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
+# Gives the tasks kuro released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `plan`,
+# `t`, `tm` and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
 {config, ...}: let
   inherit (config) username ompProfiles;
   profiles = toString ompProfiles.names;
@@ -10,9 +10,16 @@ in {
         export DISPATCHER_PROFILES="${profiles}"
         exec ${pkgs.python3}/bin/python3 ${./dispatcher}/dispatcher.py "$@"
       '')
+      (pkgs.writeShellApplication {
+        name = "plan";
+        # dispatch, omp and ssh come from the system
+        runtimeInputs = [pkgs.git pkgs.jq pkgs.coreutils];
+        text = builtins.readFile ./beads/project.sh + builtins.readFile ./beads/plan.sh;
+      })
     ];
     # noglob: the text may hold ? and *
     programs.zsh.shellAliases = {
+      plan = "noglob plan";
       t = "noglob dispatch quick review";
       tm = "noglob dispatch quick merge";
       tmd = "noglob dispatch quick deploy";
