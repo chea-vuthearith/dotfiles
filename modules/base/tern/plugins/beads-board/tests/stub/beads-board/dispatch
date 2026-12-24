@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stands in for `dispatch watch`: made-up cards, and a change for each word written to $TERN_PLUGIN_DATA/do."""
+"""Stands in for `dispatch`: made-up cards, and a change for each line in the file `do` of the plugin's data. A line is a
+word from ../orders or a command with its text, which this script itself adds. `plan ID` and `pair ID` are those programs."""
 
 import json
 import os
@@ -7,12 +8,44 @@ import sys
 import time
 from pathlib import Path
 
-DATA = Path(os.environ["TERN_PLUGIN_DATA"])
+# a pane has the HOME of the test and not the variables of the plugin
+DATA = Path(os.environ.get("TERN_PLUGIN_DATA") or f"{os.environ['HOME']}/tmp/tern-plugins-load/data/beads-board")
+ORDERS = DATA / "do"
+HOSTS = ["server", "laptop", "desktop"]
+NAMES = {"in_progress": "In progress", "in_review": "In review"}
+MOVES = {
+    "mine": {"closed": "finished"},
+    "planned": {"open": "approve, a worker may start"},
+    "in_progress": {"blocked": "something outside holds it"},
+    "blocked": {"in_progress": "nothing holds it any more"},
+    "deferred": {"planned": "go on where it stopped"},
+    "dropped": {"todo": "bring it back"},
+}
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "moves": []}
-    return {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, **empty, **more}
+    empty = {"red": None, "wait": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
+    made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
+    made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
+    return derive(made | more)
+
+
+def derive(card):
+    """What follows from the column."""
+    place, ends = card["column"], card["repo"] == "dotfiles"
+    moves = {} if place == "closed" else dict(MOVES.get(place, {}))
+    if place not in ("closed", "dropped"):
+        moves |= {} if place == "deferred" else {"deferred": "stop for now"}
+        moves["dropped"] = "not wanted any more"
+    card["moves"] = [{"to": to, "why": why} for to, why in moves.items()]
+    merge = ["merge", "deploy"] if ends else []
+    card["steps"] = {"planning": ["approve", *merge], "planned": ["approve", *merge], "open": merge, "in_progress": merge}.get(place, [])
+    card["machines"] = HOSTS if ends and (card["steps"] or place == "in_review") else []
+    card["go"] = None
+    if place == "in_review":
+        number = card["pr"]["number"]
+        card["go"] = f"Merge #{number} into main and close the card?" if ends else f"Take #{number} out of draft for your coworkers?"
+    return card
 
 
 def tasks(*states):
@@ -21,15 +54,15 @@ def tasks(*states):
 
 
 def item(who, says, verdict, answer):
-    return {"id": says, "from": who, "says": says, "verdict": verdict, "answer": answer, "skip": False}
+    return {"id": says, "from": who, "says": says, "verdict": verdict, "answer": answer, "skip": False, "open": True}
 
 
 def pr(number):
     return {"number": number, "url": f"https://github.com/example/shop/pull/{number}"}
 
 
-def agent(name):
-    return {"name": name, "state": "running", "transcript": None}
+def agent(name, state="running"):
+    return {"name": name, "state": state, "transcript": None}
 
 
 LONG = "## Goal\n\n" + "\n".join(f"- Point {i} of a long plan, with `code` in it" for i in range(1, 60)) + "\n\nThe last line of the plan"
@@ -39,7 +72,8 @@ CARDS = [
     card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
-    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer")),
+    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer"),
+         planner_pane="elsewhere:7"),
     card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
          red="3 comments wait for your answer", tags=["feedback 1"], items=[
              item("tester", "Form is lost when the phone restarts", "Right, I could repeat it", "Fix: save the form before sending"),
@@ -52,6 +86,7 @@ CARDS = [
          items=[item("worker-1", "Which port is the sensor on?", None, None)]),
     card("shop.6", "in_progress", "shop", "Faster search in the ticket list", "Search answers in under a second.", agent=agent("worker-2"),
          tasks=tasks("closed", "in_progress", "open"), comments=[{"who": "user", "when": "2026-12-24T10:00:00Z", "text": "Keep the box where it is."}]),
+    card("shop-11", "in_progress", "shop", "Bigger map", agent=agent("you + worker", "together"), profile={"name": "personal", "override": True}),
     card("dot-3", "blocked", "dotfiles", "Update the desktop", wait="the desktop to be switched on"),
     card("shop-7", "deferred", "shop", "Import from Excel", "On ice since Monday."),
     card("dot-4", "in_review", "dotfiles", "Quiet start after a reboot", red="Look at it", tags=["your look"], pr=pr(279)),
@@ -62,33 +97,163 @@ CARDS = [
 ]
 
 
-def main():
-    if sys.argv[1:] != ["watch"]:
-        sys.exit(f"the stub does not know {sys.argv[1:]}")
-    board = {"cards": CARDS, "errors": [], "stopped": []}
-    mine, orders = DATA / "pid", DATA / "do"
+
+
+class Refused(Exception):
+    pass
+
+
+def apply(board, order):
+    """Does a command on the board and returns what it prints."""
+    if isinstance(order, str):
+        match order:
+            case "change":
+                board["cards"] = [card(f"new-{i}", "todo", "shop", f"New idea {i}") for i in range(12)] + board["cards"]
+            case "error":
+                board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
+        return ""
+    text, words = order["text"], order["words"]
+    find = lambda id: next(c for c in board["cards"] if c["id"] == id)  # noqa: E731
+    match words:
+        case ["move", id, to]:
+            c = find(id)
+            name = NAMES.get(to, to.capitalize())
+            if to not in [m["to"] for m in c["moves"]]:
+                raise Refused(f"{id} does not go to {name}")
+            if to == "blocked" and "fail" in text:
+                raise Refused("the list is locked")
+            c.update({"from": c["column"], "column": to, "wait": text or None, "red": None})
+            derive(c)
+            return f"{id}: moved"
+        case ["undo", id]:
+            c = find(id)
+            c.update({"column": c["from"], "wait": None})
+            derive(c)
+            return f"{id}: undone"
+        case ["go", id, "--yes"]:
+            find(id).update({"column": "open", "red": None, "desc": "Being merged"})
+            return f"{id}: is being merged\nmore"
+        case ["ship", id, *hosts, "--yes"]:
+            find(id).update({"column": "open", "red": None, "desc": f"Shipped to {' and '.join(hosts)}"})
+            return f"{id}: is being merged, then main is deployed to {', '.join(hosts)}"
+        case ["answer", item, *skip]:
+            c = next(c for c in board["cards"] if any(i["id"] == item for i in c["items"]))
+            c["items"] = [i for i in c["items"] if i["id"] != item]
+            c["comments"] = [*c["comments"], {"who": "stub", "when": None, "text": "Skipped" if skip else f"Got: {text}"}]
+            if not c["items"]:
+                c["red"] = None
+            return "answered"
+        case ["comment", id]:
+            if "fail" in text:
+                raise Refused("the comment was not taken")
+            c = find(id)
+            c["comments"] = [*c["comments"], {"who": "user", "when": "2026-12-25T10:00:00Z", "text": text}]
+            return "kept"
+        case ["todo", name]:
+            title, _, desc = text.partition("\n")
+            board["cards"] = [card(f"{name}-idea", "todo", name, title, desc), *board["cards"]]
+            return f"{name}-idea"
+        case ["auto", id, step, *hosts]:
+            steps = ["approve", "merge", "deploy"]
+            find(id)["auto"] = None if step == "off" else {"steps": steps[: steps.index(step) + 1], "hosts": hosts}
+            return "auto"
+        case ["tag", id, change]:
+            c = find(id)
+            c["tags"] = [t for t in c["tags"] if t != change[1:]] + ([change[1:]] if change[0] == "+" else [])
+            return "\n".join(c["tags"]) or " "
+        case ["profile", id, name]:
+            find(id)["profile"] = {"name": "default" if name == "--clear" else name, "override": name != "--clear"}
+            return id
+        case ["pause"]:
+            board["paused"] = "paused since 25 December 14:05"
+            return board["paused"]
+        case ["resume"]:
+            board["paused"] = None
+            return "resumed"
+        case ["plan", id, "-", "--check"]:
+            if pane := find(id)["planner_pane"]:
+                raise Refused(f"{id} already has a planner, in the pane {pane}")
+            return "{}"
+        case ["note", id, what, value]:  # from the panes below
+            find(id)[what] = value
+            return ""
+    sys.exit(f"the stub does not know {words}")
+
+
+def orders():
+    return [json.loads(line) for line in ORDERS.read_text().splitlines()] if ORDERS.exists() else []
+
+
+def command(*words, text=""):
+    board = first()
+    for order in orders():
+        apply(board, order)
+    order = {"words": words, "text": text}
+    try:
+        print(apply(board, json.loads(json.dumps(order))))
+    except Refused as why:
+        sys.exit(f"dispatch: {why}")
+    with ORDERS.open("a") as file:
+        print(json.dumps(order), file=file)
+
+
+def pane(what, id):
+    """What `plan`, `pair` and `edit` show in their pane."""
+    here = f"{os.uname().nodename}:{os.environ.get('TERN_PANE', 0)}"
+    if what == "edit":
+        input(f"The editor of {id}, Enter saves ")
+        command("note", id, "desc", "Written in the editor")
+        return
+    if what == "pair" and id == "shop-8":
+        sys.exit(f"dispatch: {id} cannot be opened")
+    command("note", id, "planner_pane" if what == "plan" else "pair_pane", here)
+    if what == "plan":
+        command("note", id, "column", "planning")
+    else:
+        command("note", id, "agent", agent("you + worker", "together"))
+    input(f"This is the {what} of {id} ")
+
+
+def first():
+    many = [{**CARDS[i % 11], "id": f"many-{i}", "title": f"Card number {i}", "column": "todo" if i < 120 else "in_review"} for i in range(200)]
+    names = ("dotfiles", "logger", "personal", "shop")
+    return {
+        "cards": many if "many" in orders() else json.loads(json.dumps(CARDS)),
+        "errors": [],
+        "stopped": [],
+        "paused": None,
+        "lists": [{"name": name, "repo": name} for name in names],
+    }
+
+
+def watch():
+    mine = DATA / "pid"
     if mine.exists():
         old, until = Path("/proc", mine.read_text()), time.monotonic() + 2
         while (alive := old.exists()) and time.monotonic() < until:
             time.sleep(0.05)
         CARDS[0]["title"] = "The old watch still runs" if alive else "The old watch ended"
     mine.write_text(str(os.getpid()))
-    if orders.exists() and "many" in orders.read_text().split():
-        board["cards"] = [{**CARDS[i % 11], "id": f"many-{i}", "title": f"Card number {i}", "column": "todo" if i < 120 else "in_review"} for i in range(200)]
-    seen = len(orders.read_text().split()) if orders.exists() else 0
+    board = first()
+    seen = len(orders())
+    for order in orders():
+        if order != "gone":
+            apply(board, order)
     print(json.dumps(board), flush=True)
     while True:
         time.sleep(0.05)
-        words = orders.read_text().split() if orders.exists() else []
-        for word in words[seen:]:
-            if word == "gone":
+        for order in orders()[seen:]:
+            if order == "gone":
                 sys.exit("ssh: connect to host server port 22: No route to host")
-            if word == "change":
-                board["cards"] = [card(f"new-{i}", "todo", "shop", f"New idea {i}") for i in range(12)] + board["cards"]
-            if word == "error":
-                board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
+            apply(board, order)
+            seen += 1
             print(json.dumps(board), flush=True)
-        seen = len(words)
 
 
-main()
+match sys.argv[1:]:
+    case ["watch"]:
+        watch()
+    case ["plan" | "pair" | "edit" as what, id]:
+        pane(what, id)
+    case words:
+        command(*words, text=sys.stdin.read())

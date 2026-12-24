@@ -1,0 +1,17 @@
+# Space e: the description in an editor beside the board, which has the focus again afterwards.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "pin a dashboard"
+key Enter
+key Space
+key e
+expect "The editor of shop-2, Enter saves"
+wait 300
+shot editor
+key Enter
+plugins expect "Written in the editor"
+key Space
+plugins expect "Edit the description in nvim"

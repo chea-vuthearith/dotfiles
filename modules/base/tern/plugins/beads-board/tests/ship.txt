@@ -1,0 +1,29 @@
+# Space G: letters add up, the same letter takes one out, and it goes on by itself.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "after a reboot"
+key Enter
+key Space
+plugins expect "Merge and deploy to the machines you choose"
+key Shift+g
+plugins expect "☐ laptop"
+wait 300
+shot machines
+key s
+key d
+key l
+key d
+plugins expect "Merge #279 and deploy to server, laptop?"
+wait 300
+shot question
+key Escape
+plugins expect "In review  ·  dotfiles"
+key Space
+key Shift+g
+key a
+plugins expect "Merge #279 and deploy to server, laptop, desktop?"
+key Enter
+plugins expect "Shipped to server and laptop and desktop"

@@ -4,7 +4,7 @@ for _, what in { "many", "change", "gone", "error" } do
 		title = "Stub: " .. what,
 		run = function()
 			local script =
-				'mkdir -p "$TERN_PLUGIN_DATA/../beads-board"; echo "$1" >> "$TERN_PLUGIN_DATA/../beads-board/do"'
+				'mkdir -p "$TERN_PLUGIN_DATA/../beads-board"; echo "\\"$1\\"" >> "$TERN_PLUGIN_DATA/../beads-board/do"'
 			tern.process.run({ "sh", "-c", script, "sh", what }, function() end)
 		end,
 	})

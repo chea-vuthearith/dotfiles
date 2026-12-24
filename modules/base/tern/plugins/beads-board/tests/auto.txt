@@ -1,0 +1,43 @@
+# Space a: ticking a step ticks those before it, unticking one those after it.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "old build results"
+key Enter
+key Space
+key a
+plugins expect "☑ Approve"
+plugins expect "☐ Merge"
+key d
+plugins expect "☑ Merge"
+plugins expect "☑ Deploy"
+wait 300
+shot ticks
+key m
+plugins expect "☐ Deploy"
+key m
+key Enter
+plugins expect "auto: merge  ·  profile default"
+key Space
+key a
+plugins expect "☑ Merge"
+key d
+key Enter
+plugins expect "Deploy it to"
+key l
+plugins expect "Merge it and deploy it to laptop without asking you again?"
+key Enter
+plugins expect "auto: deploy laptop"
+key Space
+key a
+key a
+key Enter
+plugins expect "auto: off"
+key /
+type "Dark mode"
+key Enter
+key Space
+key a
+plugins expect "☑ Approve"

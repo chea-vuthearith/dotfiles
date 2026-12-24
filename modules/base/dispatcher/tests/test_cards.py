@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 if "THROWAWAY" not in os.environ:
@@ -154,6 +155,25 @@ class Table(unittest.TestCase):
         self.assertEqual([(i["id"], i["from"], i["says"], i["verdict"]) for i in card["items"]], [("q", None, "Q\n\n1 or 2?", None), ("f", "tester", "F", "fix")])
         self.assertEqual(card["agent"], {"name": "a-1", "state": "running", "transcript": None})
         self.assertEqual(card["comments"], [{"who": "kuro", "when": "now", "text": "a\nb"}])
+
+    def test_which_questions_take_an_answer(self):
+        card = made(epic("planned"), issue("q", "mine", "e"), issue("f", "planned", "e", labels=["feedback"]))["e"]
+        self.assertEqual({i["id"]: i["open"] for i in card["items"]}, {"q": True, "f": False})
+
+    def test_machines_only_where_main_can_be_deployed(self):
+        def machines(place, source="chea-vuthearith/dotfiles", ending="merge"):
+            with mock.patch.object(dispatcher, "settings_of", lambda _: {"ending": ending}):
+                return list(made(epic(place), row=ROW | {"source": source})["e"]["machines"])
+
+        for place in ("planning", "planned", "in_review"):
+            self.assertEqual(machines(place), list(dispatcher.HOSTS), place)
+        self.assertEqual(machines("todo"), [])
+        self.assertEqual(machines("in_review", source="someone/repo"), [])
+        self.assertEqual(machines("in_review", ending=None), [])
+
+    def test_only_a_feature_of_a_project_has_a_choice_of_profiles(self):
+        self.assertEqual(made(epic("planned"))["e"]["profiles"], dispatcher.PROFILES)
+        self.assertEqual(made(issue("t", "todo"))["t"]["profiles"], [])
 
     def test_profile(self):
         def profile(row, **metadata):

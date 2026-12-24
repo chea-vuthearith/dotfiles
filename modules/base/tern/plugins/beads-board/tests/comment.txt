@@ -1,0 +1,47 @@
+# Space c: a comment. One that fails keeps its text, also when cards arrive meanwhile.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "ticket list"
+key Enter
+key Space
+key c
+plugins expect "Comment on Faster search"
+type "please fail"
+plugins run plugin.orders.change
+plugins expect "New idea 11"
+type " now"
+plugins expect "please fail now"
+wait 300
+shot typing
+key Control+s
+plugins expect "the comment was not taken"
+plugins expect "please fail now"
+wait 300
+shot failed
+key Home
+key Delete
+key Delete
+key Delete
+key Delete
+key Delete
+key Delete
+key ArrowRight
+key ArrowRight
+key ArrowRight
+key ArrowRight
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key End
+key Shift+Enter
+type "second line"
+key ArrowUp
+key End
+type "!"
+key Enter
+plugins expect "Comment kept on the card"
+plugins expect "now!"

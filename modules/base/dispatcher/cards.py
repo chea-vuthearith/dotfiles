@@ -11,6 +11,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 from dispatcher import (
+    DEPLOY_REPO,
+    HOSTS,
     PROFILES,
     STATES,
     CommandError,
@@ -21,6 +23,7 @@ from dispatcher import (
     labels,
     lists,
     may_approve_itself,
+    merges,
     meta,
     pair_lock,
     pair_session,
@@ -47,7 +50,12 @@ def board():
         "errors": [{"list": name, "error": error} for name, (_, error) in zip(rows, read, strict=True) if error],
         "stopped": stopped(),
         "paused": paused(),  # `paused since TIME`, or None
+        "lists": [{"name": name, "repo": repo_of(row)} for name, row in rows.items()],
     }
+
+
+def repo_of(row):
+    return row["source"].rsplit("/", 1)[-1]
 
 
 def stopped():
@@ -104,7 +112,7 @@ def card(name, row, issue, children, known):
     made = {
         "id": issue["id"],
         "list": name,
-        "repo": row["source"].rsplit("/", 1)[-1],
+        "repo": repo_of(row),
         "title": issue["title"],
         "desc": issue.get("description", ""),
         "column": place,
@@ -114,6 +122,7 @@ def card(name, row, issue, children, known):
         "review": m.get("review") if place == "in_review" else None,
         "go": go_question(name, issue) if place == "in_review" else None,  # to ask before `dispatch go ID --yes`
         "steps": steps(name, row, issue, place),
+        "machines": machines(name, row, issue, place),
         "tags": [label for label in labels(issue) if is_tag(label)],
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
@@ -126,10 +135,16 @@ def card(name, row, issue, children, known):
         "planner_pane": m.get("planner_pane"),
         "pair_pane": m.get("pair_pane"),
         "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
-        "profiles": PROFILES,
+        "profiles": PROFILES if issue["issue_type"] == "epic" and name != "personal" else [],  # what it may be set to
     }
     made["moves"] = moves(made)
     return (0 if red else 2 if wait else 1, issue["priority"], issue["created_at"]), made
+
+
+def machines(name, row, issue, place):
+    """Where the card can be deployed, now with `dispatch ship` or later with `dispatch auto`."""
+    ships = place == "in_review" and row["source"] == DEPLOY_REPO and merges(name)
+    return HOSTS if ships or "deploy" in steps(name, row, issue, place) else ()
 
 
 def column(issue, children):
@@ -203,7 +218,15 @@ def reason(issue):
 def item(issue):
     m = meta(issue)
     text = "\n\n".join(filter(None, (issue["title"], issue.get("description"))))
-    return {"id": issue["id"], "from": m.get("from"), "says": text, "verdict": m.get("verdict"), "answer": m.get("answer"), "skip": "skip" in m}
+    return {
+        "id": issue["id"],
+        "from": m.get("from"),
+        "says": text,
+        "verdict": m.get("verdict"),
+        "answer": m.get("answer"),
+        "skip": "skip" in m,
+        "open": issue["status"] == "mine",  # `dispatch answer` takes it
+    }
 
 
 def agent(issues):

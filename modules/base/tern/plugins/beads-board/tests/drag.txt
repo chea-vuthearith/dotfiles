@@ -1,0 +1,27 @@
+# Dragging does the same moves; a column the card may not go to gives the reason and leaves it where it was.
+# The cards below the dragged one move up while it is held.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+down 200 221
+move 210 235
+move 210 280
+move 210 330
+up 210 330
+plugins expect "shop-2 does not go to Planning"
+plugins expect "Todo  ·  shop"
+wait 2000
+plugins expect "Asked twice this month."
+wait 300
+shot refused
+key Escape
+down 200 663
+move 210 680
+move 210 720
+move 210 740
+up 210 740
+plugins expect "Clean up old build results every week is now in Open"
+plugins expect "Open  ·  dotfiles"
+wait 300
+shot moved

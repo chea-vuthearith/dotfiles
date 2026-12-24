@@ -12,6 +12,6 @@ shot start
 key Control+d
 key j
 key Space
-plugins expect "Nothing to do with this card here"
+plugins expect "Move it"
 wait 300
 shot page

@@ -1160,7 +1160,7 @@ def watch(cards):
         try:
             line = json.dumps(cards.board())
         except CommandError as error:  # not even the names of the lists
-            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2]})
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "lists": []})
         if line != printed:
             print(line, flush=True)
             printed = line
