@@ -5,7 +5,7 @@
 
 - Owner spawned as an omp `task` subagent: works in the worktree the orchestrator created (see the `orchestrator` skill).
 - Interactive session: move itself into a worktree only with the omp `tern_worktree` tool, as the last action of the turn. Never `/move` by hand.
-- `~/dotfiles` is the deploy checkout: it stays on `main`, clean, and only ever moves by `git pull` (via `nsw`). Hot-reload symlinks point into it, so a branch checked out there goes live immediately.
+- `~/dotfiles` is the deploy checkout: it stays on `main`, clean, and only ever moves by `git pull` (via `nsw`) or to the commit just deployed (`deploy-main`). Hot-reload symlinks point into it, so a branch checked out there goes live immediately.
 - Read-only inspection (`git log`, `git show`, `nix eval`) from `~/dotfiles` is fine. Rebase stacked PR branches with the omp `stack` tool (`rebase`/`sync`) from a worktree on one of the stack's branches.
 - If you find yourself in `~/dotfiles` with changes or off `main`, stop and move the work to a worktree before continuing.
 
@@ -57,10 +57,11 @@ nswu   # zsh alias: nix flake update + nsw --upgrade
 alejandra -q modules   # Nix
 stylua <file.lua>      # Lua (config: modules/base/nvim/conf/stylua.toml)
 ```
-There is no `formatter`, `devShell` or `checks` output; `nix fmt` errors.
+There is no `formatter` or `devShell` output; `nix fmt` errors.
 
 Agents never build on the laptop; they build on the desktop or server. Any remote work on the desktop follows `scripts/deploy.sh`'s rules: check it is up first, hold it awake, and power it off only if you woke it.
-Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes the desktop if needed, holds it awake, runs `nsw` on the desktop, then the laptop and server (which substitute from the desktop's cache), and powers the desktop off only if it woke it from off. `--dry-run` prints the steps.
+Deploy with `scripts/deploy.sh` (no password or SSH agent needed; never from the laptop): it wakes the desktop if needed, holds it awake, runs `deploy-main` on the desktop, then the laptop and server (which substitute from the desktop's cache), reports each host, and powers the desktop off only if it woke it from off. `--dry-run` prints the steps.
+`deploy-main` (`modules/base/deploy/`) starts the root unit `nixos-upgrade.service`, which deploys GitHub's `main` and nothing else, then fast-forwards `~/dotfiles` to that commit. polkit lets the user start that one unit. Which commit runs: `nixos-version --configuration-revision`.
 
 ## Code Conventions & Common Patterns
 - Feature module shape:
@@ -96,7 +97,7 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 
 ## Runtime/Tooling Preferences
 - Nix flakes only; never `--impure`, never `/etc/nixos` imports.
-- `secrets` input is a **private** git+ssh flake (`inputs.secrets.{sshConfig,lanMacs,sopsFile}`); evaluation needs the user's SSH agent, which is why `nsw` builds as the user with `--sudo`. On remote hosts use `ssh -A`.
+- `secrets` input is a **private** git+ssh flake (`inputs.secrets.{sshConfig,lanMacs,sopsFile}`); evaluation needs the user's SSH agent, which is why `nsw` builds as the user with `--sudo` (on remote hosts use `ssh -A`). `nixos-upgrade.service` reads it with a read-only GitHub deploy key instead (sops `dotfiles-deploy-key`).
 - Secrets use **sops-nix** (`modules/base/secrets.nix`): `secrets.yaml` (age-encrypted, recipients in its `.sops.yaml`) lives in the secrets repo and is decrypted to `/run/secrets/<name>` on activation. Each feature declares its own `sops.secrets.<name>` and reads `config.sops.secrets.<name>.path` (aria2, harmonia, server hindsight). One shared age key (the admin key, backed up in Bitwarden) is the only recipient and sits on every host at `/var/lib/sops-nix/key.txt` (`scripts/sops-setup.sh` installs and verifies it; `generateKey = false`). Edit with `./edit.sh` in the secrets repo (reads the host key via sudo), then bump the lock.
 - Store mesh (`modules/base/binary-cache.nix`): every host serves its store via harmonia on `:5080` (signed with the shared `harmonia-key`; the firewall admits only the hosts' network cards, `lanMacs` in the secrets flake) and substitutes from the other two at `<host>.local`, so only on the same LAN (mDNS via systemd-resolved in `modules/base/mdns.nix`; never Tailscale). Only peers that answer the `nix-peer-probe` service (boot, every 5 min, NetworkManager events, start of `nsw`) are used: it writes them to `/run/nix-peers/peers.conf`, which nix.conf `!include`s, and restarts nix-daemon when that file changes. Each host still builds locally (no `buildMachines`: offloaded builds OOMed the server). Add new hosts to its `hosts` list.
 - Fresh machine (no GitHub SSH yet): `scripts/bootstrap.sh <host>` (installed system) or `scripts/bootstrap.sh <host> --install /mnt` (installer ISO) overrides the input with `bootstrap/secrets-stub` (`sshConfig = ""`, empty `lanMacs`, empty `secrets.yaml`, `bootstrap = true`; lock file untouched). `secrets.nix` then skips sops validation/decryption, so sops consumers stay down until the shared key is placed and a real `nsw` runs. Keep the stub's attributes in sync with every `inputs.secrets.*` use.
@@ -107,4 +108,4 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.
 
 ## Testing & QA
-No tests or CI. Every host build type-checks our omp extensions and tools (`base/ai/omp-typecheck.nix`); to run only that: `nix build --no-link .#nixosConfigurations.server.pkgs.omp-agent-src`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).
+No CI. One VM test, for the deploy job: `nix build --no-link .#checks.x86_64-linux.deploy` (run it on the desktop). Every host build type-checks our omp extensions and tools (`base/ai/omp-typecheck.nix`); to run only that: `nix build --no-link .#nixosConfigurations.server.pkgs.omp-agent-src`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).
