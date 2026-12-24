@@ -23,22 +23,31 @@ in {
         ];
         warn-dirty = false;
         build-use-substitutes = true;
+        # A build that leaves less than 10 GiB free deletes unused store paths until 30 GiB is free. Old
+        # generations are not unused; those go weekly (programs.nh.clean below).
+        min-free = 10 * 1024 * 1024 * 1024;
+        max-free = 30 * 1024 * 1024 * 1024;
       };
 
       # Builds yield CPU and disk to interactive work.
       daemonCPUSchedPolicy = "idle";
       daemonIOSchedClass = "idle";
 
-      gc = {
-        automatic = true;
-        dates = ["weekly"];
-        # Without this, gc never removes old system/home generations.
-        options = "--delete-older-than 14d";
-      };
       # Weekly dedup instead of auto-optimise-store, which slows every build.
       optimise = {
         automatic = true;
         dates = ["weekly"];
+      };
+    };
+    # Weekly: delete system and home generations older than 7 days, then collect garbage. nh instead of nix.gc,
+    # whose --delete-older-than cannot also keep the last 5 on a host that was not deployed for a while.
+    programs.nh = {
+      enable = true;
+      clean = {
+        enable = true;
+        dates = "weekly";
+        # Without --no-gcroots it would also delete `result` links and direnv shells in the repos.
+        extraArgs = "--keep-since 7d --keep 5 --no-gcroots";
       };
     };
   };
