@@ -1,4 +1,19 @@
-{...}: {
+{config, ...}: let
+  inherit (config) username;
+in {
+  # logind lets only a local, active session block sleep and the lid switch. keep-awake.service also holds the
+  # desktop awake for deploys over SSH (scripts/deploy.sh), when nobody is logged in there.
+  flake.modules.nixos.desktop.security.polkit.extraConfig = ''
+    polkit.addRule(function(action, subject) {
+      if ((action.id == "org.freedesktop.login1.inhibit-block-idle" ||
+           action.id == "org.freedesktop.login1.inhibit-block-sleep" ||
+           action.id == "org.freedesktop.login1.inhibit-handle-lid-switch") &&
+          subject.user == "${username}") {
+        return polkit.Result.YES;
+      }
+    });
+  '';
+
   flake.modules.homeManager.desktop = {pkgs, ...}: let
     # Toggle with SUPER+C (binds below). While on:
     # - speakers are muted (unmuted again when toggled off)

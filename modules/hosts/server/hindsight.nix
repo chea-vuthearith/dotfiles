@@ -59,7 +59,10 @@
           HINDSIGHT_API_WORKER_ID = "hindsight";
         };
         environmentFiles = [envFile keyEnv.path];
-        extraOptions = ["--network=host" "--shm-size=1g"];
+        # On a stop the worker waits up to 30 s for its tasks, then puts them back in the queue. Docker kills after
+        # 10 s and the image's start script after 30 s, which systemd reports as a failure; give both longer.
+        extraOptions = ["--network=host" "--shm-size=1g" "--stop-timeout=60"];
+        cmd = ["bash" "-c" ''exec bash <(sed "s/local timeout=30$/local timeout=50/" /app/start-all.sh)''];
       };
     };
 
