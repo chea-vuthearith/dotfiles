@@ -135,7 +135,7 @@ in {
           remindersMax = 5;
         };
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
-        secrets.enabled = true;
+        secrets.enabled = "on";
         lsp.diagnosticsOnEdit = true;
         # the webkit browser backend on Tern's ABKit (base/tern.nix), not one omp installs into ~/.o2
         browser.webkitPath = "${pkgs.abkit}";
@@ -155,7 +155,7 @@ in {
           dark = "titanium";
           light = "light";
         };
-        setupVersion = 2;
+        setupVersion = 3;
         colorBlindMode = false;
         statusLine = {
           preset = "default";
