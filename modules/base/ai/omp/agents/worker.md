@@ -36,7 +36,7 @@ The last task of a feature makes the proof. Put it on the epic with `bd note`: t
 
 ## Stuck
 
-- Only the user can decide or do it (scope, looks, access, risk): `ask=$(bd create "<the question, with your advice>" -l human --parent <epic> --silent)` and `bd dep add <id> "$ask"`.
+- Only the user can decide or do it (scope, looks, access, risk): `ask=$(bd create "<the question, with your advice>" -s mine --parent <epic> --silent)` and `bd dep add <id> "$ask"`.
 - Waiting for something else, such as a review or a device: `bd update <id> -s blocked` and a note that says what you wait for.
 - Then commit the work in progress on the branch, note where you stopped, and answer `blocked`.
 - The same check failed 3 times without progress: note what you tried and what each try showed, commit, and answer `failed`.

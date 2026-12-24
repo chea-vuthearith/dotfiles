@@ -55,6 +55,7 @@ RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
 HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
+NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 MAX_WORKERS = 3  # of all services together, like the next one
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))
@@ -153,12 +154,14 @@ def released(epic):
 
 
 def finished(children):
-    """Nothing is left to do; ideas do not count."""
-    return bool(children) and all(c["status"] in ("closed", "idea") and "worker" not in meta(c) for c in children)
+    """Nothing is left to do."""
+    return bool(children) and all(c["status"] in NOT_NEEDED and "worker" not in meta(c) for c in children)
 
 
 def can_go_on(task, unclosed):
-    """For a task with a worker that is not running. A paused one is always woken: it has a question to answer."""
+    """For a task with a worker that is not running. A paused one is woken in any case but `mine`: it has a question to answer."""
+    if task["status"] == "mine":
+        return False
     asked = blockers(task)
     return meta(task)["state"] == "paused" or task["status"] != "blocked" or bool(asked and not unclosed.keys() & asked)
 
@@ -274,9 +277,11 @@ def profile_of(epic, row):
 def go(epic_id, finish):
     name, epic = find_epic(epic_id)
     known_profile(meta(epic).get("profile") or lists()[name]["profile"])
-    children = [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in ("closed", "idea")]
+    if epic["status"] in ("deferred", "dropped"):
+        sys.exit(f"dispatch: {epic_id} is {epic['status']}; set it and the tasks it needs to planned first")
+    children = [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in (*NOT_NEEDED, "deferred")]
     if not children:
-        sys.exit(f"dispatch: {epic_id} has no open tasks")
+        sys.exit(f"dispatch: {epic_id} has no tasks to release")
     finish = finish or meta(epic).get("finish") or "review"
     if finish not in FINISH:
         sys.exit(f"dispatch: finish is one of {', '.join(FINISH)}, not {finish}")
@@ -284,9 +289,9 @@ def go(epic_id, finish):
     source = row["source"]
     if finish == "deploy" and source != DEPLOY_REPO:
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
-    deferred = [i["id"] for i in (*children, epic) if i["status"] == "deferred"]
-    if deferred:
-        bd(name, "undefer", *deferred)
+    planned = [c["id"] for c in children if c["status"] == "planned"]
+    if planned:
+        bd(name, "update", *planned, "--status", "open")
     clear = [arg for key in ("reviewed", "merged", "fixes") if key in meta(epic) for arg in ("--unset-metadata", key)]
     bd(name, "update", epic_id, "--status", "open", "--set-metadata", f"finish={finish}", "--set-metadata", f"go={finish}", "--set-metadata", f"runs_on={owner(epic, row)}", *clear)
     print(f"{epic_id} released: {len(children)} tasks, then {finish}")
@@ -326,7 +331,7 @@ def quick(finish, words):
     target = named[0] if named else None
     # Without a name in the text `bd` takes the current folder's repo, and refuses outside one.
     try:
-        epic = bd_json(target, "create", text[:120], "--type", "epic", "--labels", "quick", "--status", "deferred")
+        epic = bd_json(target, "create", text[:120], "--type", "epic", "--labels", "quick", "--status", "planned")
         target = find_list(epic["id"])
         row = lists()[target]
         source = row["source"]
@@ -336,11 +341,10 @@ def quick(finish, words):
         elif finish == "deploy" and source != DEPLOY_REPO:
             allowed = "merge"
         bd(target, "create", text[:120], "--parent", epic["id"], "--description", f"{text}\n{QUICK_RULES}")
-        bd(target, "undefer", epic["id"])
         if profile:
             epic["metadata"] = {"profile": profile}
         fields = meta(epic) | {"finish": allowed, "go": allowed, "runs_on": known_profile(profile or row["profile"])}
-        bd(target, "update", epic["id"], *(arg for key, value in fields.items() for arg in ("--set-metadata", f"{key}={value}")))
+        bd(target, "update", epic["id"], "--status", "open", *(arg for key, value in fields.items() for arg in ("--set-metadata", f"{key}={value}")))
     except CommandError as error:
         sys.exit(f"dispatch: {error}")
     note = "" if allowed == finish else f" (not {finish}: {source} is not one of the repos that allows it)"
@@ -359,7 +363,7 @@ def status():
         for epic in epics.values():
             if "profile" in meta(epic) and epic["status"] != "closed":
                 print(f"{epic['id']}  {profile_of(epic, row)}  {epic['title']}")
-        for issue in bd_json(name, "list", "--label", "human", "--limit", "0"):
+        for issue in bd_json(name, "list", "--status", "mine", "--limit", "0"):
             print(f"{issue['id']}  waits for kuro  {issue['title']}")
     return 0
 
@@ -538,7 +542,8 @@ class Dispatcher:
             if meta(issue).get("state") == "running" and "make_room" in meta(issue) and meta(issue)["worker"] in self.workers.jobs:
                 self.pause(issue)
 
-        unclosed = {i["id"]: i for i in query("list")}
+        # without --all `bd` leaves out frozen statuses such as `mine`
+        unclosed = {i["id"]: i for i in query("list", "--all") if i["status"] != "closed"}
         ready = {i["id"] for i in query("ready")}
         waiting = []
         still = []
@@ -589,11 +594,11 @@ class Dispatcher:
             errors = "".join(f"\n{i['id']} does not start: {self.refused[i['id']][1]}" for i in [epic, *children[key]] if self.keeps_failing(i))
             log(f"{key}: stuck\n{facts}{errors}")
             question = bd_json(
-                epic["list"], "create", f"Nothing moves: {epic['title']}", "--parent", key, "--labels", "human", "--description",
+                epic["list"], "create", f"Nothing moves: {epic['title']}", "--parent", key, "--status", "mine", "--description",
                 "No task of this feature runs, can start or waits for you. Change what holds it, for example set a task to open "
                 f"or remove a dependency, then close this.\n\n{facts}{errors}",
             )
-            question |= {"parent": key, "labels": ["human"]}
+            question |= {"parent": key}
             known[question["id"]] = question  # what waits for this feature waits for the same answer
             children[key].append(question)
             self.still.pop(key)
@@ -616,13 +621,13 @@ class Dispatcher:
             if parent:  # a dependency in another feature waits for what holds that feature
                 todo.append(parent["id"])
             if issue["issue_type"] == "epic":
-                todo += [c["id"] for c in children[key] if c["status"] != "idea"]
+                todo += [c["id"] for c in children[key] if c["status"] not in NOT_NEEDED]
         return False
 
     def is_moving(self, issue, parent, children, unclosed, ready):
         state = meta(issue).get("state")
-        if "human" in labels(issue):
-            return issue["status"] != "idea"
+        if issue["status"] == "mine":
+            return True
         if state == "running" or issue["id"] in self.busy:
             return True
         if self.keeps_failing(issue):
@@ -668,7 +673,7 @@ class Dispatcher:
                 holder = task
             if state in ("waiting", "parked", "paused") and free:
                 starts.append(self.job(epic, task, wake=True))
-            elif state is None and task["id"] in ready and "human" not in labels(task) and task["issue_type"] != "epic":
+            elif state is None and task["id"] in ready and task["status"] != "mine" and task["issue_type"] != "epic":
                 starts.append(self.job(epic, task))
         if holder is None:
             return starts
@@ -745,7 +750,7 @@ class Dispatcher:
         if "quick" in labels(epic):
             return self.stop_quick(epic, issue, "failed")
         question = bd_json(
-            issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--labels", "human",
+            issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--status", "mine",
             "--description", f"Three workers could not finish {issue['id']}; their notes are on it. Close this when they can go on.",
         )
         if issue is epic:
@@ -955,11 +960,11 @@ class Dispatcher:
         return []
 
     def reviewed(self, epic, word, query):
-        still_open = [c for c in query("list", "--parent", epic["id"]) if c["status"] != "idea"]
+        still_open = [c for c in query("list", "--all", "--parent", epic["id"]) if c["status"] not in NOT_NEEDED]
         log(f"{epic['id']}: open after the review: {[(c['id'], c['status'], *labels(c)) for c in still_open]}")
         if word == "pass" and not still_open:
             self.update(epic, reviewed=git(self.folder(epic), "rev-parse", "HEAD"), **self.forget())
-        elif word == "fix" and any(c["status"] != "deferred" for c in still_open):  # nobody would release a deferred one
+        elif word == "fix" and any(c["status"] not in ("deferred", "planned") for c in still_open):  # nobody would release these
             self.update(epic, **self.forget())
         else:
             self.no_answer(epic, "`pass` needs all tasks closed, `fix` needs at least one new task with the status open.")
@@ -977,7 +982,7 @@ class Dispatcher:
     def add_fix(self, epic, title, text):
         fixes = int(meta(epic).get("fixes", 0)) + 1
         self.update(epic, fixes=fixes)
-        who = ["--labels", "human"] if fixes > 3 else []
+        who = ["--status", "mine"] if fixes > 3 else []
         bd(epic["list"], "create", title, "--parent", epic["id"], "--description", text, *who)
 
     def finish(self, epic, folder, children):
@@ -994,7 +999,7 @@ class Dispatcher:
             log(f"{epic['id']}: finishing failed ({tries}): {error!r}")
             if tries >= 3:
                 self.failed.pop(epic["id"])
-                bd(epic["list"], "create", f"Could not finish: {epic['title']}", "--parent", epic["id"], "--labels", "human", "--description", f"{error}\n\nClose this to try again.")
+                bd(epic["list"], "create", f"Could not finish: {epic['title']}", "--parent", epic["id"], "--status", "mine", "--description", f"{error}\n\nClose this to try again.")
         finally:
             self.merging.free()
             self.busy.discard(epic["id"])

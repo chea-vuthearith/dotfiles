@@ -37,7 +37,7 @@ bd create "<outcome>" --parent <epic> --silent --acceptance "<...>" --metadata '
 EOF
 ```
 
-- A choice only the user can make is a task with the label `human`.
+- A choice only the user can make is a task with the status `mine` (`-s mine`).
 - `bd note <epic> "Review: <what you ran, what it showed, what you could not check>"`.
 
 End with one line and nothing else: `pass <epic>` without findings, `fix <epic>` with them.

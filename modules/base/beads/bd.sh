@@ -154,7 +154,7 @@ create() {
       --prefix "$1" --database "beads_${1//-/_}_${suffix,,}"
     bd config set dolt.local-only true
     bd config set dolt.auto-commit on
-    bd config set status.custom idea:frozen,in_review:wip
+    bd config set status.custom todo:frozen,mine:frozen,in_review:wip,planning:frozen,planned:frozen,dropped:frozen
   ) >"$new/init.log" 2>&1 || {
     cat "$new/init.log" >&2
     die "could not create the list $1"
