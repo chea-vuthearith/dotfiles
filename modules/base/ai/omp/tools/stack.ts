@@ -1,7 +1,18 @@
 // omp custom tool: stack
 // GitHub stacked PRs through `gh stack`; the work is in omp-stack (./stack.sh), this file checks
 // params and the confirm gate. Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
+import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
+
+const parameters = (z: typeof Zod) =>
+  z.object({
+    action: z.enum(["view", "link", "rebase", "sync", "merge"]),
+    repo: z.string().optional().describe("Path inside the repo (default: current directory); rebase/sync act on its checked-out branch's stack"),
+    prs: z.array(z.number().int()).optional()
+      .describe("PR numbers, bottom to top. link: 2+; view: one PR in the stack (optional); merge: the top PR to merge up to"),
+    confirm: z.boolean().optional().describe("Run rebase/sync/merge instead of returning the plan"),
+  });
+type Params = Zod.infer<ReturnType<typeof parameters>>;
 
 const factory: CustomToolFactory = (pi) => ({
   name: "stack",
@@ -14,15 +25,9 @@ const factory: CustomToolFactory = (pi) => ({
     "without confirm returns the plan (branches to force-push, current vs new base); refused while the trunk's checkout is behind the remote. " +
     "merge: merges prs[0] and every open PR below it, all or nothing; without confirm returns the PRs that would merge. " +
     "Set confirm=true only after the user approved that exact rebase/sync/merge.",
-  parameters: pi.zod.object({
-    action: pi.zod.enum(["view", "link", "rebase", "sync", "merge"]),
-    repo: pi.zod.string().optional().describe("Path inside the repo (default: current directory); rebase/sync act on its checked-out branch's stack"),
-    prs: pi.zod.array(pi.zod.number().int()).optional()
-      .describe("PR numbers, bottom to top. link: 2+; view: one PR in the stack (optional); merge: the top PR to merge up to"),
-    confirm: pi.zod.boolean().optional().describe("Run rebase/sync/merge instead of returning the plan"),
-  }),
+  parameters: parameters(pi.zod),
 
-  async execute(_id, params, _onUpdate, _ctx, signal) {
+  async execute(_id, params: Params, _onUpdate, _ctx, signal) {
     const prs = (params.prs ?? []).map(String);
     const want = (ok: boolean, msg: string) => {
       if (!ok) throw new Error(`stack ${params.action}: ${msg}`);

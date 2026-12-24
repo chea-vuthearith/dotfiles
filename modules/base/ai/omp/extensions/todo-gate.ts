@@ -8,7 +8,8 @@
 // Pure acknowledgements ("thanks", "cool") never arm it; "ok", "yes" and "no" still do,
 // since they often approve a proposal. An empty todo list does not lift it: a request that
 // arrives after everything was reported done is exactly the one that gets dropped.
-// @ts-nocheck
+
+import type { ExtensionAPI, ToolCallEvent } from "@oh-my-pi/pi-coding-agent";
 
 const REASON =
   "Blocked: the user sent a message you have not recorded. Before any other action, call `todo`: " +
@@ -18,7 +19,7 @@ const REASON =
   "answer, thanks), call `todo` with `op: view` and add no item. Then retry this call.";
 
 // tools that cannot change state; read as `TABLE[name] === true` so inherited keys never match
-const READ_ONLY = {
+const READ_ONLY: Record<string, boolean> = {
   read: true,
   grep: true,
   glob: true,
@@ -31,19 +32,19 @@ const READ_ONLY = {
   reflect: true,
 };
 // xd:// devices reachable through `write` that record work or only read
-const RECORDING_DEVICES = { board: true };
-const READ_ONLY_DEVICES = { lsp: true, recall: true, reflect: true, report_issue: true };
+const RECORDING_DEVICES: Record<string, boolean> = { board: true };
+const READ_ONLY_DEVICES: Record<string, boolean> = { lsp: true, recall: true, reflect: true, report_issue: true };
 
-function device(event) {
-  if (event.toolName !== "write") return null;
-  const m = /^xd:\/\/([a-z_]+)/.exec(event.input?.path ?? "");
-  return m ? m[1] : null;
+// "" when the call is not a device write; no table has that key
+function device(event: ToolCallEvent) {
+  if (event.toolName !== "write" || typeof event.input.path !== "string") return "";
+  return /^xd:\/\/([a-z_]+)/.exec(event.input.path)?.[1] ?? "";
 }
 
 // whole-message acknowledgements that never carry work
 const ACK = /^(thanks?( you)?|thx|ty|cool|nice|great|perfect|got it|👍)[\s.!]*$/i;
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   let armed = false;
 
   pi.on("input", (event) => {

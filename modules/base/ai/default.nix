@@ -203,12 +203,12 @@ in {
     # Everything under ~/.omp/agent is mirrored into the `personal` profile
     # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
-      # ./omp as one store dir, telegram's placeholder filled in: the files importing ../lib/board.ts
+      # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing ../lib/board.ts
       # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
       # a module's imports from its real path and a file in its own store path could not reach lib/.
       # checkLid: lid closed = away, laptop only.
       omp = pkgs.runCommand "omp-agent-files" {} ''
-        cp -r --no-preserve=mode ${./omp} $out
+        cp -r --no-preserve=mode ${pkgs.omp-agent-src} $out
         substituteInPlace $out/extensions/telegram.ts \
           --replace-fail @checkLid@ ${lib.boolToString (osConfig.networking.hostName == "laptop")}
       '';

@@ -8,15 +8,18 @@
 // omp rebinds this factory to every in-process subagent session (same pid), so only a main
 // session claims the inbox, at session_start: the process binds the socket once, and the
 // latest main session (/new, resume) receives. Subagents never touch it.
-// @ts-nocheck
 
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-const inbox = (globalThis[Symbol.for("dotfiles.omp-inbox")] ??= { target: undefined, bound: false });
+declare global {
+  var dotfilesOmpInbox: { target?: ExtensionAPI; bound: boolean } | undefined;
+}
+const inbox = (globalThis.dotfilesOmpInbox ??= { bound: false });
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   if (!process.env.TERN_PANE) return;
   pi.on("session_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
@@ -29,11 +32,11 @@ export default function (pi) {
     fs.rmSync(sock, { force: true });
 
     const server = net.createServer((conn) => {
-      const chunks = [];
-      conn.on("data", (c) => chunks.push(c));
+      let text = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (c) => (text += c));
       conn.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8").trim();
-        if (text) inbox.target.sendUserMessage(text);
+        if (text.trim()) inbox.target?.sendUserMessage(text.trim());
         conn.end();
       });
       conn.on("error", () => {});

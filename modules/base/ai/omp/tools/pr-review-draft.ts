@@ -33,8 +33,8 @@ const factory: CustomToolFactory = (pi) => {
   const PrFile = z.object({ filename: z.string(), patch: z.string().optional() });
   type PrFile = { filename: string; patch?: string };
   const Review = z.object({ id: z.number(), state: z.string(), html_url: z.string(), user: z.object({ login: z.string() }).nullable() });
-  const Pages = <T extends Zod.ZodType>(item: T) => z.array(z.array(item)).transform((p) => p.flat());
-  async function gh<T extends Zod.ZodType>(schema: T, args: string[], signal?: AbortSignal): Promise<Zod.infer<T>> {
+  const Pages = <T>(item: Zod.ZodLikeSchema<T>) => z.array(z.array(item)).transform((p) => p.flat());
+  async function gh<T>(schema: Zod.ZodLikeSchema<T>, args: string[], signal?: AbortSignal): Promise<T> {
     const r = await pi.exec("gh", args, { signal });
     if (r.killed) throw new Error("cancelled");
     if (r.code !== 0) throw new Error(`gh ${args.join(" ")} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);

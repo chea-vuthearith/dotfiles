@@ -104,4 +104,4 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
 - Work lands as stacked draft PRs (`gh stack`), one worktree and one concern per branch.
 
 ## Testing & QA
-No tests, CI or `checks`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).
+No tests or CI. Every host build type-checks our omp extensions and tools (`base/ai/omp-typecheck.nix`); to run only that: `nix build --no-link .#nixosConfigurations.server.pkgs.omp-agent-src`. Before pushing, build and run the `abort-on-warn` eval for all three hosts (commands above; `base/` affects every host), spot-check merged values with `nix eval` when moving options, and exercise runtime behaviour where possible (`hyprctl dispatch`, built `home-files`).

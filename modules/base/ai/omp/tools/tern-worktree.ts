@@ -3,6 +3,7 @@
 // the current turn ends, then delivers "continue" so the agent resumes without user input.
 // Tern only: /move has to be typed into this agent's pane.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
+import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
@@ -56,6 +57,11 @@ const factory: CustomToolFactory = (pi) => {
     if (r.code !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);
     return r.stdout.trim();
   }
+  const parameters = pi.zod.object({
+    branch: pi.zod.string().describe("New branch name, e.g. docs/milkrun"),
+    base: pi.zod.string().optional().describe("Base ref for the branch (default: HEAD)"),
+    repo: pi.zod.string().optional().describe("Path inside the repo (default: current directory)"),
+  });
 
   return {
     name: "tern_worktree",
@@ -65,13 +71,9 @@ const factory: CustomToolFactory = (pi) => {
       "after the current turn ends), then prompt the agent with \"continue\" so it resumes in the worktree. " +
       "Call it as the LAST action of a turn and end the turn: the session move runs only once the agent is idle. " +
       "Files you want in the worktree must be moved before calling. Requires running inside Tern.",
-    parameters: pi.zod.object({
-      branch: pi.zod.string().describe("New branch name, e.g. docs/milkrun"),
-      base: pi.zod.string().optional().describe("Base ref for the branch (default: HEAD)"),
-      repo: pi.zod.string().optional().describe("Path inside the repo (default: current directory)"),
-    }),
+    parameters,
 
-    async execute(_id, params, onUpdate, _ctx, signal) {
+    async execute(_id, params: Zod.infer<typeof parameters>, onUpdate, _ctx, signal) {
       const pane = process.env.TERN_PANE;
       if (!pane) throw new Error("not running inside Tern (TERN_PANE unset); nothing created");
       const step = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });

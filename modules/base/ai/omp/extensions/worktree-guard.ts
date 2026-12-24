@@ -5,7 +5,8 @@
 // Remote commands of `ssh host '...'` and `bash|sh|zsh -c '...'` are checked the same way.
 // `git worktree list` stays allowed. `wt` itself runs git inside its own process, which
 // never passes through this tool_call hook.
-// @ts-nocheck
+
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const REASON =
   "Blocked: create and remove worktrees only through `wt`, which keeps the one registry of every worktree. " +
@@ -13,9 +14,9 @@ const REASON =
   "`wt adopt` for an existing one, `wt ls` to list. Read-only `git worktree list` is allowed.";
 
 // static lookup tables; read as `TABLE[word] === true` so inherited keys never match
-const WRITE_SUBCOMMANDS = { add: true, move: true, mv: true, remove: true, rm: true, prune: true };
+const WRITE_SUBCOMMANDS: Record<string, boolean> = { add: true, move: true, mv: true, remove: true, rm: true, prune: true };
 // git global options whose value may be the next word
-const GIT_VALUE_OPTS = {
+const GIT_VALUE_OPTS: Record<string, boolean> = {
   "-C": true,
   "-c": true,
   "--git-dir": true,
@@ -27,13 +28,13 @@ const GIT_VALUE_OPTS = {
 };
 // ssh options that take a value
 const SSH_VALUE_OPTS = Object.fromEntries("bcDEeFIiJLlmOoPpQRSWw".split("").map((c) => [`-${c}`, true]));
-const PREFIXES = { sudo: true, env: true, command: true, exec: true, nohup: true, time: true, builtin: true };
+const PREFIXES: Record<string, boolean> = { sudo: true, env: true, command: true, exec: true, nohup: true, time: true, builtin: true };
 
 // Split a shell command into simple commands (arrays of words, quotes removed).
-function simpleCommands(src) {
-  const cmds = [];
-  let words = [];
-  let word = null;
+function simpleCommands(src: string) {
+  const cmds: string[][] = [];
+  let words: string[] = [];
+  let word: string | null = null;
   const endWord = () => {
     if (word !== null) words.push(word);
     word = null;
@@ -71,7 +72,7 @@ function simpleCommands(src) {
   return cmds;
 }
 
-function blocked(words) {
+function blocked(words: string[]): boolean {
   let i = 0;
   while (
     i < words.length &&
@@ -79,7 +80,7 @@ function blocked(words) {
   )
     i++;
   const argv = words.slice(i);
-  const cmd = (argv[0] ?? "").split("/").pop();
+  const cmd = (argv[0] ?? "").split("/").at(-1) ?? "";
   if (cmd === "git") {
     let j = 1;
     while (j < argv.length && argv[j].startsWith("-")) j += GIT_VALUE_OPTS[argv[j]] === true ? 2 : 1;
@@ -98,13 +99,13 @@ function blocked(words) {
   return false;
 }
 
-function check(command) {
+function check(command: string) {
   return simpleCommands(command).some(blocked);
 }
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event) => {
-    if (event.toolName !== "bash") return;
-    if (check(event.input?.command ?? "")) return { block: true, reason: REASON };
+    if (event.toolName !== "bash" || typeof event.input.command !== "string") return;
+    if (check(event.input.command)) return { block: true, reason: REASON };
   });
 }
