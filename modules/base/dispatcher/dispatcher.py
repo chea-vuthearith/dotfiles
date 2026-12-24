@@ -10,6 +10,8 @@
   dispatch ring-until-answered PROFILE
                                     the same for one service, retried until it answers (started by the bd hooks)
   dispatch status                   what is running or waiting, also for kuro
+  dispatch cards                    every card of the board as one line of JSON, see ./cards.py
+  dispatch watch                    the same line now and after each change, until its reader is gone
 
 One service (`serve`) runs per omp profile, in the Python kernel of one omp session, ./session.sh, and its workers are
 subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
@@ -29,6 +31,7 @@ import json
 import os
 import queue
 import re
+import select
 import shlex
 import shutil
 import socket
@@ -110,9 +113,10 @@ def git(cwd, *argv):
     return sh("git", *argv, cwd=cwd).strip()
 
 
-def lists():
+def lists(personal=False):
+    """Every list with a repo; `personal`: also kuro's own one, which no dispatcher works on."""
     rows = [line.split("\t") for line in bd(None, "lists").splitlines()]
-    return {row[0]: {"source": row[1], "checkout": row[2], "profile": row[3] or "default"} for row in rows if row[0] != "personal"}
+    return {row[0]: {"source": row[1], "checkout": row[2], "profile": row[3] or "default"} for row in rows if personal or row[0] != "personal"}
 
 
 def telegram(text):
@@ -183,6 +187,7 @@ def ring(profile, timeout):
 def ring_command():
     if os.uname().nodename != SERVER:
         return subprocess.run(["ssh", "-T", SERVER, "dispatch", "ring"]).returncode
+    (RUNTIME / "changed").touch()
     silent = [profile for profile in PROFILES if not ring(profile, 30)]
     for profile in silent:
         pending = RUNTIME / profile / "pending"
@@ -368,6 +373,41 @@ def status():
     return 0
 
 
+def board_command(name):
+    if os.uname().nodename != SERVER:
+        os.execvp("ssh", ["ssh", "-T", SERVER, "dispatch", name])  # replaces this process: who stops it stops ssh
+    import cards  # it imports this module
+
+    if name == "cards":
+        print(json.dumps(cards.board()))
+        return 0
+    return watch(cards)
+
+
+def watch(cards):
+    """Prints when the bd hooks touched `changed` or a dispatcher stopped or came back. The rest, such as a list that can
+    be read again, is found every 30 seconds."""
+    reader = select.poll()
+    reader.register(sys.stdout, 0)  # only tells when the other end is closed
+    changed = RUNTIME / "changed"
+    printed = seen = None
+    read_at = 0
+    while not reader.poll(300):
+        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped())
+        if now == seen and time.monotonic() < read_at + 30:
+            continue
+        seen = now  # before reading: a change meanwhile is read next
+        read_at = time.monotonic()
+        try:
+            line = json.dumps(cards.board())
+        except CommandError as error:  # not even the names of the lists
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1]})
+        if line != printed:
+            print(line, flush=True)
+            printed = line
+    return 0
+
+
 # ---------------------------------------------------------------- service
 
 
@@ -393,6 +433,13 @@ class Lock:
         if self.file is not None:
             self.file.close()
             self.file = None
+
+    def held(self):
+        """Whether another process has it."""
+        if self.path.exists() and not self.take():
+            return True
+        self.free()
+        return False
 
 
 class Dispatcher:
@@ -824,11 +871,7 @@ class Dispatcher:
     def waiting_elsewhere(self):
         for profile in PROFILES:
             lock = Lock(f"{profile}/waiting")
-            if profile == PROFILE or not lock.path.exists():
-                continue
-            if lock.take():
-                lock.free()  # nobody lives there
-            elif text := lock.path.read_text():
+            if profile != PROFILE and lock.held() and (text := lock.path.read_text()):
                 yield json.loads(text)
 
     def make_room(self, active):
@@ -1202,6 +1245,8 @@ def main():
             return ring_until_answered(profile)
         case ["status"]:
             return status()
+        case ["cards" | "watch" as name]:
+            return board_command(name)
     sys.exit(__doc__)
 
 

@@ -1,0 +1,194 @@
+"""The cards of the board, made from the lists in Beads. A card is an epic with the tasks below it, or a task without a
+parent. Metadata read here and written elsewhere:
+  from      the column before the last move
+  review    what a card in review waits for, such as `coworker review` or `QA`; without it, for kuro's look
+  pr        number of its pull request
+"""
+
+import json
+import re
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, labels, lists, meta, sh, wanted_profile
+
+COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
+OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not kuro's tags
+WORKING = ("open", "in_progress", "blocked")
+
+
+def board():
+    """Every card in the order of the board, the lists that could not be read and the profiles whose dispatcher is stopped."""
+    rows = lists(personal=True)
+    with ThreadPoolExecutor(8) as pool:
+        read = list(pool.map(lambda name: read_list(name, rows[name]), rows))
+    return {
+        "cards": sorted((card for found, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
+        "errors": [{"list": name, "error": error} for name, (_, error) in zip(rows, read, strict=True) if error],
+        "stopped": stopped(),
+    }
+
+
+def stopped():
+    return [profile for profile in PROFILES if not Lock(f"{profile}/waiting").held()]
+
+
+def read_list(name, row):
+    try:
+        lines = sh("bd", f"@{name}", "export", timeout=30).splitlines()
+    except CommandError as error:
+        return [], str(error)
+    return cards(name, row, [json.loads(line) for line in lines]), None
+
+
+def cards(name, row, issues):
+    known = {issue["id"]: issue for issue in issues}
+
+    def top(issue):
+        while issue["issue_type"] != "epic" and (parent := known.get(parent_id(issue))):
+            issue = parent
+        return issue["id"]
+
+    home = {key: top(issue) for key, issue in known.items()}
+    children = defaultdict(list)
+    for key, issue in known.items():
+        if home[key] != key:
+            children[home[key]].append(issue)
+    order = lambda issue: (issue["priority"], issue["created_at"])  # noqa: E731
+    found = [card(name, row, known[key], sorted(children[key], key=order), known) for key in home if home[key] == key]
+    return [c for _, c in sorted(found, key=lambda pair: pair[0])]
+
+
+def parent_id(issue):
+    return next((d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "parent-child"), None)
+
+
+def card(name, row, issue, children, known):
+    """The card, with its place inside its column."""
+    m = meta(issue)
+    place = column(issue, children)
+    red = needs_kuro(issue, children, place, known)
+    wait = waits(issue, children, place, known)
+    profile = wanted_profile(issue, row)
+    pr = m.get("pr")
+    made = {
+        "id": issue["id"],
+        "list": name,
+        "repo": row["source"].rsplit("/", 1)[-1],
+        "title": issue["title"],
+        "desc": issue.get("description", ""),
+        "column": place,
+        "from": m.get("from"),
+        "red": red,
+        "wait": wait,
+        "review": m.get("review") if place == "in_review" else None,
+        "tags": [label for label in labels(issue) if label not in OWN_LABELS],
+        "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
+        "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
+        "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
+        "agent": agent([issue, *children]),
+        "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
+        "auto": m.get("auto"),
+        "start_at": m.get("start_at"),
+        "repeat": m.get("repeat"),
+        "planner_pane": m.get("planner_pane"),
+        "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
+        "profiles": PROFILES,
+    }
+    made["moves"] = moves(made)
+    return (0 if red else 2 if wait else 1, issue["priority"], issue["created_at"]), made
+
+
+def column(issue, children):
+    status = issue["status"]
+    if status not in COLUMNS:  # bd's own `pinned` and `hooked`; waits() says so on the card
+        return "todo"
+    if issue["issue_type"] != "epic" or status != "open":
+        return status
+    if "go" not in meta(issue):
+        return "planned"
+    return "in_progress" if "state" in meta(issue) or any(map(started, children)) else "open"
+
+
+def started(task):
+    return task["status"] in ("in_progress", "blocked", "in_review") or "started_at" in task or "state" in meta(task)
+
+
+def unfinished(issue, known):
+    """What the issue depends on and is not closed."""
+    return [known[key] for key in blockers(issue) if key in known and known[key]["status"] != "closed"]
+
+
+def needs_kuro(issue, children, place, known):
+    if place == "planned" and any(re.fullmatch(r"feedback \d+", label) for label in labels(issue)):
+        return "Approve the plan for the feedback"
+    if "go" in meta(issue) and place in (*WORKING, "in_review"):
+        asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
+        if asked:
+            return "; ".join(asked)
+    if place == "in_review" and "review" not in meta(issue):
+        return "Look at the result"
+    return None
+
+
+def waits(issue, children, place, known):
+    if place in ("in_review", "closed", "dropped"):
+        return None
+    reasons = []
+    if issue["status"] not in COLUMNS:
+        reasons.append(f"has the status {issue['status']}, which has no column")
+    if issue["status"] == "blocked" and (why := reason(issue)):
+        reasons.append(why)
+    own = {issue["id"], *(c["id"] for c in children)}
+    needed = unfinished(issue, known)
+    for task in children:
+        if task["status"] in ("closed", "dropped"):
+            continue
+        # what it needs inside the card is the normal order of the tasks or a question, which is red
+        needed += [other for other in unfinished(task, known) if other["id"] not in own]
+        if task["status"] == "blocked" and not blockers(task):
+            reasons.append(f"{task['title']}: {reason(task) or 'blocked, no reason noted'}")
+    if needed:
+        reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))
+    return "; ".join(reasons) or ("blocked, no reason noted" if place == "blocked" else None)
+
+
+def reason(issue):
+    """The last line of the notes: who blocks an issue notes why."""
+    return (issue.get("notes") or "").strip().rsplit("\n", 1)[-1]
+
+
+def item(issue):
+    m = meta(issue)
+    text = "\n\n".join(filter(None, (issue["title"], issue.get("description"))))
+    return {"id": issue["id"], "from": m.get("from"), "says": text, "verdict": m.get("verdict"), "answer": m.get("answer"), "skip": "skip" in m}
+
+
+def agent(issues):
+    working = [i for i in issues if "worker" in meta(i)]
+    if not working:
+        return None
+    m = meta(max(working, key=lambda i: (meta(i).get("state") == "running", float(meta(i).get("since", 0)))))
+    transcript = next(STATES.glob(f"*/sessions/*/{m['worker']}.jsonl"), None)
+    return {"name": m["worker"], "state": m.get("state"), "transcript": transcript and str(transcript)}
+
+
+def moves(card):
+    """Where kuro may put the card, and what that does."""
+    place = card["column"]
+    if place == "closed":
+        return []
+    found = {
+        "mine": {"closed": "finished"},
+        "planned": {"open": "approve, a worker may start"},
+        "in_progress": {"blocked": "something outside holds it"},
+        "blocked": {"in_progress": "nothing holds it any more"},
+    }.get(place, {})
+    if place in ("deferred", "dropped"):
+        back = card["from"] or ("planned" if card["tasks"] else "todo")
+        found = {"open" if back in WORKING else back: "go on where it stopped" if place == "deferred" else "bring it back"}
+    if place not in ("deferred", "dropped"):
+        found["deferred"] = "stop for now"
+    if place != "dropped":
+        found["dropped"] = "not wanted any more"
+    return [{"to": to, "why": why} for to, why in found.items()]

@@ -1,0 +1,254 @@
+"""`dispatch cards` and `dispatch watch`: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_cards.py'"""
+
+import fcntl
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if "THROWAWAY" not in os.environ:
+    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
+    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+sys.path.insert(0, str(HERE.parent))
+sys.dont_write_bytecode = True
+import cards  # noqa: E402
+import dispatcher  # noqa: E402
+
+HOME = Path(os.environ["HOME"])
+LISTS = Path(os.environ["XDG_DATA_HOME"]) / "beads/lists"
+ROW = {"source": "someone/repo", "checkout": "", "profile": "default"}
+GO = {"go": "review"}
+
+
+def issue(key, status, parent=None, needs=(), type="task", **fields):
+    links = [{"type": "blocks", "depends_on_id": n} for n in needs]
+    if parent:
+        links.append({"type": "parent-child", "depends_on_id": parent})
+    base = {"id": key, "title": key.upper(), "status": status, "issue_type": type, "priority": 2, "created_at": "2026-01-01T00:00:00Z"}
+    return base | {"dependencies": links} | fields
+
+
+def epic(status, metadata=None, **fields):
+    return issue("e", status, type="epic", metadata=metadata or {}, **fields)
+
+
+def made(*issues, row=ROW):
+    return {card["id"]: card for card in cards.cards("repo", row, list(issues))}
+
+
+class Table(unittest.TestCase):
+    def column(self, *issues):
+        return made(*issues)[issues[0]["id"]]["column"]
+
+    def colour(self, *issues):
+        card = made(*issues)[issues[0]["id"]]
+        return card["red"], card["wait"]
+
+    def test_the_status_is_the_column(self):
+        for status in ("todo", "mine", "planning", "planned", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped"):
+            with self.subTest(status):
+                self.assertEqual(self.column(issue("t", status)), status)
+                self.assertEqual(self.column(epic(status, GO), issue("a", "in_progress", "e")), status)
+
+    def test_planned(self):
+        self.assertEqual(self.column(epic("open"), issue("a", "open", "e")), "planned")
+
+    def test_open(self):
+        self.assertEqual(self.column(issue("t", "open")), "open")
+        self.assertEqual(self.column(epic("open", GO), issue("a", "open", "e"), issue("q", "mine", "e")), "open")
+
+    def test_in_progress(self):
+        for task in (
+            issue("a", "in_progress", "e"),
+            issue("a", "blocked", "e"),
+            issue("a", "closed", "e", started_at="2026-01-01T00:00:00Z"),
+        ):
+            with self.subTest(task["status"]):
+                self.assertEqual(self.column(epic("open", GO), task, issue("b", "open", "e")), "in_progress")
+
+    def test_a_status_without_a_column_is_shown_with_a_note(self):
+        self.assertEqual(self.column(issue("t", "pinned")), "todo")
+        self.assertIn("pinned", self.colour(issue("t", "pinned"))[1])
+
+    def test_red_plan_only_from_feedback(self):
+        self.assertEqual(self.colour(epic("planned"), issue("a", "planned", "e")), (None, None))
+        self.assertTrue(self.colour(epic("planned", labels=["feedback 1"]))[0])
+
+    def test_red_question(self):
+        asked = issue("q", "mine", "e")
+        self.assertEqual(self.colour(epic("open", GO), asked)[0], "Q")
+        self.assertIsNone(self.colour(epic("planned"), asked)[0])
+        self.assertIsNone(self.colour(epic("deferred", GO), asked)[0])
+        later = issue("q", "mine", "e", needs=["a"])
+        self.assertIsNone(self.colour(epic("open", GO), later, issue("a", "open", "e"))[0])
+        self.assertEqual(self.colour(epic("open", GO), later, issue("a", "closed", "e"))[0], "Q")
+
+    def test_red_review_only_when_it_waits_for_him(self):
+        self.assertTrue(self.colour(epic("in_review", GO))[0])
+        self.assertEqual(self.colour(epic("in_review", GO | {"review": "QA"})), (None, None))
+
+    def test_yellow_dependency(self):
+        other = issue("o", "open")
+        self.assertEqual(self.colour(epic("open", GO, dependencies=[{"type": "blocks", "depends_on_id": "o"}]), other), (None, "waits for O"))
+        self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["o"]), other), (None, "waits for O"))
+        self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["o"]), other | {"status": "closed"}), (None, None))
+        self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["b"]), issue("b", "open", "e")), (None, None))
+
+    def test_yellow_blocked(self):
+        self.assertEqual(self.colour(issue("t", "blocked", notes="tried\nthe sensor is not here")), (None, "the sensor is not here"))
+        self.assertEqual(self.colour(epic("open", GO), issue("a", "blocked", "e", notes="no device")), (None, "A: no device"))
+        self.assertTrue(self.colour(epic("blocked", GO))[1])
+
+    def test_no_colour(self):
+        for status in ("todo", "mine", "planning", "open", "in_progress", "deferred", "closed", "dropped"):
+            with self.subTest(status):
+                self.assertEqual(self.colour(issue("t", status)), (None, None))
+
+    def test_order(self):
+        found = made(
+            issue("yellow", "todo", needs=["none"], priority=0),
+            issue("none", "todo", priority=3),
+            issue("young", "todo", created_at="2026-02-01T00:00:00Z"),
+            issue("old", "todo"),
+            issue("red", "planned", labels=["feedback 2"], priority=4),
+        )
+        self.assertEqual(list(found), ["red", "old", "young", "none", "yellow"])
+
+    def test_moves(self):
+        def to(place, before=None, tasks=()):
+            return {move["to"] for move in cards.moves({"column": place, "from": before, "tasks": tasks})}
+
+        away = {"deferred", "dropped"}
+        for place in ("todo", "planning", "open", "in_review"):
+            self.assertEqual(to(place), away, place)
+        self.assertEqual(to("mine"), away | {"closed"})
+        self.assertEqual(to("planned"), away | {"open"})
+        self.assertEqual(to("in_progress"), away | {"blocked"})
+        self.assertEqual(to("blocked"), away | {"in_progress"})
+        self.assertEqual(to("closed"), set())
+        self.assertEqual(to("deferred", "in_progress"), {"open", "dropped"})
+        self.assertEqual(to("deferred", "in_review"), {"in_review", "dropped"})
+        self.assertEqual(to("dropped", "mine"), {"mine"})
+        self.assertEqual(to("deferred"), {"todo", "dropped"})
+        self.assertEqual(to("deferred", None, ["task"]), {"planned", "dropped"})
+
+    def test_what_a_card_holds(self):
+        found = made(
+            epic("open", GO | {"pr": 7}, labels=["quick", "nice"], comments=[{"author": "kuro", "created_at": "now", "text": "a\nb"}]),
+            issue("a", "in_progress", "e", metadata={"worker": "a-1", "state": "running", "since": 1}),
+            issue("deep", "open", "a"),
+            issue("q", "mine", "e", description="1 or 2?"),
+            issue("f", "planned", "e", labels=["feedback"], metadata={"from": "tester", "verdict": "fix"}),
+        )
+        self.assertEqual(list(found), ["e"])
+        card = found["e"]
+        self.assertEqual(card["pr"], {"number": 7, "url": "https://github.com/someone/repo/pull/7"})
+        self.assertEqual(card["tags"], ["nice"])
+        self.assertEqual({t["id"]: t["state"] for t in card["tasks"]}, {"a": "in_progress", "deep": "open", "q": "mine"})
+        self.assertEqual([(i["id"], i["from"], i["says"], i["verdict"]) for i in card["items"]], [("q", None, "Q\n\n1 or 2?", None), ("f", "tester", "F", "fix")])
+        self.assertEqual(card["agent"], {"name": "a-1", "state": "running", "transcript": None})
+        self.assertEqual(card["comments"], [{"who": "kuro", "when": "now", "text": "a\nb"}])
+
+    def test_profile(self):
+        def profile(row, **metadata):
+            return made(issue("t", "open", metadata=metadata), row=ROW | {"profile": row})["t"]["profile"]
+
+        self.assertEqual(profile("personal"), {"name": "personal", "override": False})
+        self.assertEqual(profile("personal", profile="default"), {"name": "default", "override": True})
+        self.assertEqual(profile("personal", profile="personal"), {"name": "personal", "override": False})
+
+
+class Live(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        hooks = Path(os.environ["XDG_CONFIG_HOME"]) / "beads/hooks"
+        hooks.mkdir(parents=True)
+        script = (HERE.parent / "changed.sh").read_text().replace("@profiles@", os.environ["DISPATCHER_PROFILES"])
+        for name in ("on_create", "on_update", "on_close"):
+            (hooks / name).write_text(f"#!{shutil.which('bash')}\n{script}")
+            (hooks / name).chmod(0o755)
+        for profile in dispatcher.PROFILES:
+            (dispatcher.RUNTIME / profile).mkdir(parents=True)
+        cls.ids = {}
+        for name in ("one", "two"):
+            dispatcher.sh("git", "init", "-q", "-b", "main", str(HOME / name))
+            cls.ids[name] = cls.create(name, "first")
+        (LISTS / "two/settings.json").write_text('{"profile": "personal"}')
+        cls.ids["personal"] = dispatcher.bd("personal", "create", "milk", "-s", "mine", "--silent").strip()
+
+    @staticmethod
+    def create(name, title):
+        return dispatcher.sh("bd", "create", title, "--silent", cwd=HOME / name).strip()
+
+    def dispatcher_runs(self, profile):
+        file = (dispatcher.RUNTIME / profile / "waiting").open("a+")
+        self.addCleanup(file.close)
+        fcntl.flock(file, fcntl.LOCK_EX)
+        return file
+
+    def watch(self):
+        child = subprocess.Popen([sys.executable, HERE.parent / "dispatcher.py", "watch"], stdout=subprocess.PIPE)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.addCleanup(child.stdout.close)
+        return child
+
+    def line(self, child, seconds):
+        self.assertTrue(select.select([child.stdout], [], [], seconds)[0], f"no line within {seconds} s")
+        return json.loads(child.stdout.readline())
+
+    def test_all_lists_of_all_profiles(self):
+        self.dispatcher_runs("default")
+        self.dispatcher_runs("personal")
+        out = json.loads(dispatcher.sh(sys.executable, str(HERE.parent / "dispatcher.py"), "cards"))
+        self.assertEqual((out["errors"], out["stopped"]), ([], []))
+        found = [(c["id"], c["list"], c["profile"]["name"]) for c in out["cards"] if c["id"] in self.ids.values()]
+        self.assertCountEqual(found, [(self.ids["one"], "one", "default"), (self.ids["two"], "two", "personal"), (self.ids["personal"], "personal", "default")])
+
+    def test_watch_shows_a_change_within_two_seconds(self):
+        child = self.watch()
+        self.line(child, 20)
+        # as the dispatcher does it: its own changes count too
+        dispatcher.sh("env", "DISPATCHER=default", "bd", "@one", "update", self.ids["one"], "--title", "renamed")
+        card = next(c for c in self.line(child, 2)["cards"] if c["id"] == self.ids["one"])
+        self.assertEqual(card["title"], "renamed")
+        dispatcher.bd("two", "comment", self.ids["two"], "hello")
+        card = next(c for c in self.line(child, 2)["cards"] if c["id"] == self.ids["two"])
+        self.assertEqual([c["text"] for c in card["comments"]], ["hello"])
+
+    def test_watch_names_a_stopped_dispatcher(self):
+        self.dispatcher_runs("default")
+        personal = self.dispatcher_runs("personal")
+        child = self.watch()
+        self.assertEqual(self.line(child, 20)["stopped"], [])
+        personal.close()
+        line = self.line(child, 2)
+        self.assertEqual(line["stopped"], ["personal"])
+        self.assertIn(self.ids["two"], [c["id"] for c in line["cards"]])
+
+    def test_watch_ends_with_its_reader(self):
+        child = self.watch()
+        self.line(child, 20)
+        child.stdout.close()
+        self.assertEqual(child.wait(2), 0)
+
+    def test_a_list_that_cannot_be_read(self):
+        broken = LISTS / "broken"
+        shutil.copytree(LISTS / "one", broken, symlinks=True)
+        self.addCleanup(shutil.rmtree, broken)
+        settings = broken / ".beads/metadata.json"
+        settings.write_text(json.dumps(json.loads(settings.read_text()) | {"dolt_database": "gone"}))
+        line = self.line(self.watch(), 20)
+        self.assertEqual([e["list"] for e in line["errors"]], ["broken"])
+        self.assertTrue(line["errors"][0]["error"])
+        self.assertLessEqual(set(self.ids.values()), {c["id"] for c in line["cards"]})
+
+
+if __name__ == "__main__":
+    unittest.main()
