@@ -24,6 +24,10 @@
       url = "github:obra/superpowers";
       flake = false;
     };
+    mattpocock-skills = {
+      url = "github:mattpocock/skills";
+      flake = false;
+    };
     apple-fonts.url = "github:Lyndeno/apple-fonts.nix";
     stylix = {
       url = "github:nix-community/stylix";
