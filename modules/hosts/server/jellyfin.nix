@@ -31,6 +31,7 @@ in {
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        ExecStartPre = "${lib.getExe config.services.tailscale.package} wait --timeout=2m";
         ExecStart = "${lib.getExe config.services.tailscale.package} serve --bg --yes --https=8443 http://127.0.0.1:8096";
         Restart = "on-failure";
         RestartSec = "10s";

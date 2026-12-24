@@ -152,8 +152,9 @@
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # tailscaled.service counts as started before it is connected, and refuses this until then.
+        ExecStartPre = "${lib.getExe config.services.tailscale.package} wait --timeout=2m";
         ExecStart = "${lib.getExe config.services.tailscale.package} funnel --bg --yes --https=443 http://127.0.0.1:80";
-        # tailscaled may still be starting/logging in.
         Restart = "on-failure";
         RestartSec = "10s";
       };
