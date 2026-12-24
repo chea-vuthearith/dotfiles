@@ -116,6 +116,8 @@ in {
       description = "Probe the peer binary caches and keep only the live ones in nix.conf";
       wantedBy = ["multi-user.target"];
       after = ["network.target" "nss-lookup.target"];
+      # Every caller only asks for a fresh probe, so a burst of starts is not a fault.
+      startLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = lib.getExe probe;
@@ -127,14 +129,17 @@ in {
     systemd.timers.nix-peer-probe = {
       wantedBy = ["timers.target"];
       timerConfig = {
-        OnUnitActiveSec = "5min";
+        # By the clock, not OnUnitActiveSec: it fires whatever state the last probe left the service in.
+        OnCalendar = "*:0/5";
         AccuracySec = "30s";
       };
     };
-    # Our own link up/down (joining or leaving the home LAN) re-probes at once.
+    # Our own link up/down (joining or leaving the home LAN) re-probes at once. CONNECTION_EXTERNAL marks
+    # interfaces NetworkManager did not set up (Docker bridges, wg0), which are never the LAN.
     networking.networkmanager.dispatcherScripts = [
       {
         source = pkgs.writeShellScript "nix-peer-probe-dispatch" ''
+          [[ "''${CONNECTION_EXTERNAL:-}" == 1 ]] && exit 0
           case "$2" in
             up | down | connectivity-change) ${pkgs.systemd}/bin/systemctl start --no-block nix-peer-probe.service ;;
           esac

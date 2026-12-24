@@ -54,6 +54,8 @@ in {
       };
       Service = {
         Type = "oneshot";
+        # A user unit cannot be ordered after the system's vikunja.service, so wait until the board answers.
+        ExecStartPre = "${pkgs.curl}/bin/curl -fsS -o /dev/null --max-time 5 --retry 60 --retry-delay 1 --retry-max-time 60 --retry-all-errors http://localhost:${toString osConfig.services.vikunja.port}/api/v1/info";
         ExecStart = "${commitments}/bin/commitments ${mode}";
         StateDirectory = "commitments";
         Environment = env;
