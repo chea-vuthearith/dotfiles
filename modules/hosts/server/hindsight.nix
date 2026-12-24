@@ -10,8 +10,18 @@
     # sops `hindsight-env`: HINDSIGHT_API_LLM_API_KEY=sk-ant-oat01-... (an Anthropic OAuth token),
     # unused with the ollama provider; kept for switching back to the Anthropic provider.
     envFile = config.sops.secrets.hindsight-env.path;
+    keyEnv = config.sops.templates."hindsight-server.env";
   in {
     sops.secrets.hindsight-env = {};
+    # The key is the login of the web page, and what the page and omp (base/ai/hindsight-key.nix) send to the API.
+    # To read it: sudo cat /run/secrets/hindsight-api-key
+    sops.templates."hindsight-server.env" = {
+      content = ''
+        HINDSIGHT_CP_ACCESS_KEY=${config.sops.placeholder.hindsight-api-key}
+        HINDSIGHT_CP_DATAPLANE_API_KEY=${config.sops.placeholder.hindsight-api-key}
+      '';
+      restartUnits = ["docker-hindsight.service"];
+    };
     virtualisation.oci-containers = {
       backend = "docker";
       containers.hindsight = {
@@ -45,7 +55,7 @@
           # Stable identity so tasks claimed before a restart are resumed.
           HINDSIGHT_API_WORKER_ID = "hindsight";
         };
-        environmentFiles = [envFile];
+        environmentFiles = [envFile keyEnv.path];
         extraOptions = ["--network=host" "--shm-size=1g"];
       };
     };
