@@ -32,8 +32,8 @@ flake.nix ─ import-tree ./modules ─► every modules/**/*.nix is a flake-par
 
 ## Key Directories
 - `modules/flake/` – scaffolding: `flake-parts.nix`, `meta.nix` (options), `hosts.nix` (host builder, `lib.toLocal`).
-- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, herdr, ai (omp), `langs/*` (toolchains + LSPs).
-- `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, `omp/RULES.md` (rules that also reach task subagents), and agent skills in `skills/` plus upstream `herdr`.
+- `modules/base/` – every host: nix settings, users/sudo, cli, zsh, nvim, git, ssh, tailscale, tern, ai (omp), `langs/*` (toolchains + LSPs).
+- `modules/base/ai/` – `programs.omp` from the `omp` flake (package from nixpkgs), custom tools, extensions, `APPEND_SYSTEM.md`, `agent-rules.md`, `omp/RULES.md` (rules that also reach task subagents), and agent skills in `skills/` plus upstream `gh-attach` and superpowers.
 - `modules/desktop/` – workstation profile: hyprland (`conf/*.lua`), DMS shell (`shell.nix`), stylix theme, ghostty, zed, yazi, xdg, sound, keep-awake.
 - `modules/hosts/<h>/` – `default.nix` (profiles + `_hardware-configuration.nix` import) and host-only modules.
 - `wallpapers/` – stylix image.
@@ -71,14 +71,13 @@ Deploy with `scripts/deploy.sh` (over `ssh -A`, never from the laptop): it wakes
   }
   ```
   Use `{...}:` when no flake-scope args are needed. Files are named after the feature (`tailscale.nix`, `nvim/default.nix` with assets alongside).
-- Overlays live with their feature (`nixpkgs.overlays` in `ai`, `herdr`, `hyprland`, `theme`); use `final.stdenv.hostPlatform.system`, never `pkgs.system` (deprecated, warns).
+- Overlays live with their feature (`nixpkgs.overlays` in `ai`, `tern`, `hyprland`, `theme`); use `final.stdenv.hostPlatform.system`, never `pkgs.system` (deprecated, warns).
 - User groups are appended by the owning feature: `users.users.${username}.extraGroups = ["docker"];`.
 - HM reads host facts via `osConfig` (e.g. `osConfig.networking.hostName`).
 - Host-specific opt-out: `lib.mkForce` in `modules/hosts/<h>/` (e.g. `server/agent.nix` disables keychain/ssh-agent to keep the forwarded agent).
-- Hot-reload configs: `config.lib.file.mkOutOfStoreSymlink (lib.toLocal ./conf)` links into the `~/dotfiles` checkout (nvim `conf/`, hypr `conf/`, zed, herdr `config.toml`). Edits in a worktree go live only after merge + `nsw`; verify them beforehand through build output. Everything else (`builtins.readFile`, `./file` sources, zsh `*.sh` snippets) needs `nsw`.
-- Files herdr/apps rewrite are copied by `home.activation`, not symlinked (`base/herdr/machines.nix`).
-- herdr is patched (`base/herdr/session-machines.patch`) so saved SSH machines are per local session: `default` uses `~/.local/state/herdr/client/endpoints.json`, others `client/sessions/<name>/endpoints.json`. Declare them in the `sessions` attrset of `base/herdr/machines.nix`; re-check the patch when bumping the `herdr` input.
-- `herdr-ship` (`base/herdr/ship.sh`, keys `prefix+m` / `prefix+shift+m`) and `tern-ship` (`base/tern/ship.sh`, packaged in `base/tern.nix`) move an omp session to another machine (agent rule in `ai/omp/APPEND_SYSTEM.md`). `tern-msg` (`base/tern/msg.sh`, rule in `ai/agent-rules.md`) messages a Tern pane; omp receives it through `ai/omp/extensions/inbox.ts`. All need rsync (and for Tern, `tern-msg` and omp) on the target.
+- Hot-reload configs: `config.lib.file.mkOutOfStoreSymlink (lib.toLocal ./conf)` links into the `~/dotfiles` checkout (nvim `conf/`, hypr `conf/`, zed). Edits in a worktree go live only after merge + `nsw`; verify them beforehand through build output. Everything else (`builtins.readFile`, `./file` sources, zsh `*.sh` snippets) needs `nsw`.
+- Files apps rewrite are copied by `home.activation`, not symlinked (Tern's `settings.json` in `base/tern.nix`).
+- `tern-ship` (`base/tern/ship.sh`, packaged in `base/tern.nix`) moves an omp session to another machine (agent rule in `ai/omp/APPEND_SYSTEM.md`). `tern-msg` (`base/tern/msg.sh`, rule in `ai/agent-rules.md`) messages a Tern pane; omp receives it through `ai/omp/extensions/inbox.ts`. `tern-ship` needs rsync, `tern-msg` and omp on the target.
 - `omp` typed in a shell is a zsh function (`base/ai/omp/crash-resume.zsh`): after a crash it runs `omp --restore <session>` in the same pane, at most 3 times an hour. `ai/omp/extensions/crash-resume.ts` tells it which session. `command omp` skips it. `base/ai/crash-resume.nix` also patches omp; drop a patch once nixpkgs' omp has the fix.
 - ovnfs (`base/ovnfs/`): `ovnfs.path` in `base/ai/default.nix` stops omp from telling agents to use it instead of worktrees; the `ovnfs` skill says when to use it. `ovnfs-gc` cleans up checkouts every 6 hours; run `ovnfs-gc-test.sh` after bumping ovnfs.
 - Worktrunk (`base/worktrunk/`) is `wt`, through home-manager's `programs.worktrunk`. Its `pre-remove` hooks stop the loss of detached commits and uncommitted work; `ai/omp/extensions/worktree-guard.ts` refuses raw `git worktree` commands. A host without Nix gets the release binary plus a copy of the config: `tar xJ -C ~/.local/bin --strip-components=1 worktrunk-x86_64-unknown-linux-musl/wt` on the [release](https://github.com/max-sixty/worktrunk/releases/latest) tarball, then `scp ~/.config/worktrunk/{config.toml,*.sh} <host>:.config/worktrunk/`.

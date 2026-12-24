@@ -22,8 +22,8 @@
         confirm-close-surface = false;
         mouse-hide-while-typing = true;
         resize-overlay = "never";
-        # herdr owns tabs/splits: drop Ghostty's tab/split defaults, which take keys
-        # (alt+1..9 = herdr tabs) before they reach herdr.
+        # Tern owns tabs/splits: drop Ghostty's tab/split defaults, so their keys reach
+        # the programs in it (nvim, yazi).
         keybind =
           [
             "ctrl+tab=unbind"

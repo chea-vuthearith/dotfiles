@@ -26,6 +26,3 @@ secrets/
 *.pem
 
 __pycache__/  
-
-# herdr runtime state (config dir is symlinked into the repo)
-modules/base/herdr/release-notes.json

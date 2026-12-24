@@ -14,7 +14,7 @@ doesn't validate or decrypt them. After the first real `nsw`, everything runs no
 ## 1. Install NixOS (installer ISO)
 
 Partition, format and mount the target at `/mnt` as usual. Clone straight to where the installed system
-expects the checkout (`repoDir` = `/home/kuro/dotfiles`). The nvim, hypr, zed and herdr configs are
+expects the checkout (`repoDir` = `/home/kuro/dotfiles`). The nvim, hypr and zed configs are
 out-of-store symlinks into it (`lib.toLocal`), so they only resolve if the checkout is there:
 
 ```sh
