@@ -10,10 +10,10 @@ Don't stack branches unnecessarily. When new work supersedes an open feature PR 
 
 # Moving to another machine
 
-When asked to move yourself (session or pane) to another machine, or when a `[tern-ship]` or `[herdr-ship]` message asks you to, use `tern-ship` inside Tern (`TERN_PANE` set) or `herdr-ship` inside herdr. In neither, say so and stop.
+When asked to move yourself (session or pane) to another machine, or when a `[tern-ship]` message asks you to, use `tern-ship`. It works only inside Tern (`TERN_PANE` set); outside Tern, say so and stop.
 
 - The git repo of your working directory (worktree included, gitignored files too, dependency dirs skipped) is mirrored automatically. Pass anything else the remaining work needs with `--path` (repeatable). Dirs are mirrored with deletion: name specific folders, never `~`, `~/.config` or `~/code`.
-- Run `tern-ship --to <machine> [--path <path>]...` (or `herdr-ship …`; default `server`; machines in `~/.config/tern/hosts` or `herdr machine list`) as the LAST action, then end the turn. A "continue" prompt arrives on the target; running processes and unpassed files stay behind. If none arrives, the user reads the printed log path.
+- Run `tern-ship --to <machine> [--path <path>]...` (default `server`; machines in `~/.config/tern/hosts`) as the LAST action, then end the turn. A "continue" prompt arrives on the target; running processes and unpassed files stay behind. If none arrives, the user reads the printed log path.
 
 # Generated artifacts
 

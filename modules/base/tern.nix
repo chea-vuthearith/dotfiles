@@ -19,7 +19,7 @@
   mobileKeys = {
     "SHA256:iKefY3iY9E1xh9cQ3vlpLbQKcHCkd6g8oWiAlcxyAoM" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA86xqlC03W1twcnwPVRgAkx9fFZSLbmiwGQgRZmD+CN poco-x8-pro-max";
   };
-  # herdr's prefix (base/herdr/config.toml), so its key table carries over
+  # first key of the two-key bindings below
   prefix = "alt+w";
 in {
   flake.modules.nixos.base = {...}: {
@@ -250,12 +250,12 @@ in {
           "ctrl+alt+down" = "unbind";
           "ctrl+alt+left" = "unbind";
           "ctrl+alt+right" = "unbind";
-          # herdr's: panes on ctrl+h/j/k/l (editor blocks keep Tern's ctrl+j/ctrl+l)
+          # panes on ctrl+h/j/k/l (editor blocks keep Tern's ctrl+j/ctrl+l)
           "ctrl+h" = "focus_pane:left";
           "ctrl+j" = ["editor.join_lines" "focus_pane:down"];
           "ctrl+k" = "focus_pane:up";
           "ctrl+l" = ["editor.select_line" "focus_pane:right"];
-          # herdr's: tabs on alt+h/l (alt+1..9 are Tern's defaults too)
+          # tabs on alt+h/l (alt+1..9 are Tern's defaults too)
           "alt+h" = "previous_tab";
           "alt+l" = "next_tab";
           "alt+shift+h" = "move_tab_left";
@@ -278,14 +278,14 @@ in {
           s = "switch_session";
           "/" = "find";
           "shift+s" = "palette";
-          # in place of herdr's copy mode: the scrollback in the text editor (nvim, desktop/xdg)
+          # the scrollback in the text editor (nvim, desktop/xdg)
           v = "open_scrollback";
           g = "new_git_block";
           h = "switch_host";
           # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
           a = "plugin.agent-list.open";
           "shift+a" = "inbox";
-          # herdr's chord popups: tab (tabs), w (panes); new/close/rename session via the palette
+          # second key after tab (tabs), w (panes); new/close/rename session via the palette
           "tab>tab" = "new_tab";
           "tab>d" = "close_tab";
           "tab>r" = "rename_tab";

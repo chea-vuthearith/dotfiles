@@ -17,14 +17,12 @@ in {
     ...
   }: let
     # Agent skills for omp.
-    # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # ovnfs: throwaway checkouts and their cleanup;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
     skills =
       {
-        herdr = "${inputs.herdr}/skills/herdr";
         orchestrator = ./skills/orchestrator;
         spec-cycle = ./skills/spec-cycle;
         gh-stack = ./skills/gh-stack;
@@ -126,7 +124,7 @@ in {
           # notes-backed context windows: rollover keeps a notebook + searchable full history instead of lossy summaries
           experimentalContextManagement = true;
         };
-        # many herdr agents share one repo: refuse stash / reset --hard / checkout that discard others' work
+        # many agents share one repo: refuse stash / reset --hard / checkout that discard others' work
         bash.gitGuard = true;
         # omp's built-in todo reminder resumes a turn that stops with open todos (it skips
         # turns ending on a question to the user); 5 instead of 3 because long sessions hit 3/3
@@ -243,19 +241,6 @@ in {
           "RULES.md".source = ./omp/RULES.md;
           # tern-msg delivers to omp through this socket instead of typing into the prompt
           "extensions/inbox.ts".source = ./omp/extensions/inbox.ts;
-          # herdr's omp integration (state reporting + session resume), generated from the
-          # pinned herdr instead of a manual `herdr integration install omp`.
-          # force: replaces the copy herdr installed by hand.
-          "extensions/herdr-omp-agent-state.ts" = {
-            force = true;
-            source = "${
-              pkgs.runCommand "herdr-omp-integration" {} ''
-                export HOME=$out XDG_CONFIG_HOME=$out/.config
-                mkdir -p $out/.omp/agent/extensions
-                ${pkgs.herdr}/bin/herdr integration install omp
-              ''
-            }/.omp/agent/extensions/herdr-omp-agent-state.ts";
-          };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
           # each typed user message blocks state-changing tools until it is recorded in todo or a board card

@@ -6,7 +6,7 @@
   }: {
     programs.zsh = {
       initContent = lib.mkMerge [
-        # Shells under a herdr server that was started from SSH (or before Hyprland)
+        # Shells under a Tern daemon that was started at boot, before Hyprland,
         # lack the graphical session env, which breaks xdg-open, wl-copy, dragon-drop.
         # Pull it from the systemd user manager, which Hyprland populates.
         (lib.mkOrder 500 ''
