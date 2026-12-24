@@ -2,9 +2,9 @@
   # A crashed omp comes back in the same pane and goes on with its work (see ./omp/crash-resume.zsh).
   flake.modules.homeManager.base = {
     programs.zsh.initContent = builtins.readFile ./omp/crash-resume.zsh;
-    # default profile and the `personal` profile, like session-host.nix
-    home.file.".omp/agent/extensions/crash-resume.ts".source = ./omp/extensions/crash-resume.ts;
-    home.file.".omp/profiles/personal/agent/extensions/crash-resume.ts".source = ./omp/extensions/crash-resume.ts;
+    # default profile and the `personal` profile, like session-host.nix; from the whole ./omp because it imports ../lib
+    home.file.".omp/agent/extensions/crash-resume.ts".source = "${./omp}/extensions/crash-resume.ts";
+    home.file.".omp/profiles/personal/agent/extensions/crash-resume.ts".source = "${./omp}/extensions/crash-resume.ts";
   };
 
   # Two fixes omp 18.20.3 lacks. Drop each once nixpkgs' omp has it: it then no longer applies.

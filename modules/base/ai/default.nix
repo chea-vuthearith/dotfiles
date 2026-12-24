@@ -203,15 +203,13 @@ in {
     # Everything under ~/.omp/agent is mirrored into the `personal` profile
     # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
-      # ./omp as one store dir, telegram's placeholders filled in: the files importing ../lib/board.ts
+      # ./omp as one store dir, telegram's placeholder filled in: the files importing ../lib/board.ts
       # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
       # a module's imports from its real path and a file in its own store path could not reach lib/.
-      # chatId: the user's Telegram user id (= private chat id), not secret; checkLid: lid closed = away, laptop only.
+      # checkLid: lid closed = away, laptop only.
       omp = pkgs.runCommand "omp-agent-files" {} ''
         cp -r --no-preserve=mode ${./omp} $out
         substituteInPlace $out/extensions/telegram.ts \
-          --replace-fail @tokenFile@ ${osConfig.sops.secrets.telegram-bot-token.path} \
-          --replace-fail @chatId@ 1176935257 \
           --replace-fail @checkLid@ ${lib.boolToString (osConfig.networking.hostName == "laptop")}
       '';
       agentFiles =
