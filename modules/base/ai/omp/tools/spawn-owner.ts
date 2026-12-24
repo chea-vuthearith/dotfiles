@@ -3,6 +3,7 @@
 // from the orchestrator skill's "Brief template", and the `task` call to spawn the owner.
 // It does not spawn the agent.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
+import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -29,6 +30,17 @@ const factory: CustomToolFactory = (pi) => {
     if (r.code !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);
     return r.stdout.trim();
   }
+  const parameters = z.object({
+    repo: z.string().describe("Path inside the repo"),
+    owner: z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/).describe("Owner agent name (CamelCase), also the team dir name"),
+    branch: z.string().describe("New branch, e.g. feat/foo"),
+    base: z.string().describe("Base ref: top of the linear PR stack"),
+    purpose: z.string().describe("What the PR does (goal line, wt --for)"),
+    mode: z.enum(["SPEC-ONLY", "CODE"]),
+    decisions: z.string().optional().describe("Decisions already made"),
+    start_from: z.string().optional().describe("Files / symbols to start from"),
+    out_of_scope: z.string().optional(),
+  });
 
   return {
     name: "spawn_owner",
@@ -37,19 +49,9 @@ const factory: CustomToolFactory = (pi) => {
       "Orchestrator setup for one owner (one PR): creates the worktree with `wt add`, the team dir, the owner's " +
       "board card (Backlog), and team/<owner>/brief.md from the orchestrator skill's Brief template; returns the " +
       "`task` call to spawn the owner. Does not spawn the agent. Refuses if the branch, worktree or brief exists.",
-    parameters: z.object({
-      repo: z.string().describe("Path inside the repo"),
-      owner: z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/).describe("Owner agent name (CamelCase), also the team dir name"),
-      branch: z.string().describe("New branch, e.g. feat/foo"),
-      base: z.string().describe("Base ref: top of the linear PR stack"),
-      purpose: z.string().describe("What the PR does (goal line, wt --for)"),
-      mode: z.enum(["SPEC-ONLY", "CODE"]),
-      decisions: z.string().optional().describe("Decisions already made"),
-      start_from: z.string().optional().describe("Files / symbols to start from"),
-      out_of_scope: z.string().optional(),
-    }),
+    parameters,
 
-    async execute(_id, p, _onUpdate, _ctx, signal) {
+    async execute(_id, p: Zod.infer<typeof parameters>, _onUpdate, _ctx, signal) {
       const common = await must("git", ["-C", p.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], signal);
       const root = dirname(common); // main checkout, also when `repo` is a linked worktree
       const name = basename(root);

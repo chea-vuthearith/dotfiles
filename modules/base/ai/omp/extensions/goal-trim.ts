@@ -3,11 +3,12 @@
 // that list which goes stale while the live list arrives beside it in todo_context. Before
 // each model request this drops the snapshot ("Todo list now:" to the end of the objective)
 // and the steer's second copy. Deterministic, so the rewritten history stays prompt-cached.
-// @ts-nocheck
+
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const SNAPSHOT = /(<objective>[\s\S]*?)\n+Todo list now:[\s\S]*?(\n<\/objective>)/g;
 
-function trim(text) {
+function trim(text: string) {
   if (!text.includes("<objective>")) return text;
   let out = text.replace(SNAPSHOT, "$1$2");
   // the continuation steer restates the objective right after goal_context already gave it
@@ -17,20 +18,20 @@ function trim(text) {
   return out;
 }
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   pi.on("context", (event) => {
     let changed = false;
     const messages = event.messages.map((m) => {
+      if (m.role !== "custom") return m; // omp sends both goal texts as custom messages
       if (typeof m.content === "string") {
         const t = trim(m.content);
         if (t === m.content) return m;
         changed = true;
         return { ...m, content: t };
       }
-      if (!Array.isArray(m.content)) return m;
       let hit = false;
       const content = m.content.map((c) => {
-        if (c?.type !== "text" || typeof c.text !== "string") return c;
+        if (c.type !== "text") return c;
         const t = trim(c.text);
         if (t === c.text) return c;
         hit = true;

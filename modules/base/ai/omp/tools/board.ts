@@ -2,12 +2,35 @@
 // The agents' kanban board (one project per repo, buckets Backlog/Doing/Blocked/Review/Done).
 // Backend: Vikunja, through ../lib/board.ts only.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
+import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { basename, dirname } from "node:path";
 import { Board, FIELDS, formatCard, NEEDS_USER, STATES } from "../lib/board.ts";
 
 const factory: CustomToolFactory = (pi) => {
   const z = pi.zod;
+  const parameters = z.object({
+    action: z.enum(["list", "get", "add", "move", "update", "note", "stale"]),
+    project: z.string().optional().describe("Board project, one per repo (default: the current repo's folder name)"),
+    task: z.number().int().optional().describe("Card id (the #number)"),
+    state: z.enum(STATES).optional(),
+    title: z.string().optional(),
+    text: z
+      .string()
+      .optional()
+      .describe(
+        "note: the note; add/update: the card's free text, for the user: **What**, **Why it matters**, **Where it stands**, **Next**; under ~150 words. Light Markdown (paragraphs, - bullets, ### headings, **bold**, `code`, URLs) renders as Vikunja rich text",
+      ),
+    fields: z
+      .record(z.enum(FIELDS), z.string())
+      .optional()
+      .describe("Card fields to set; an empty string clears one"),
+    labels: z.array(z.string()).optional(),
+    blocker: z.string().optional().describe("move Blocked: what blocks it and who can unblock it"),
+    needs_user: z.boolean().optional().describe(`move Blocked: only the user can unblock (label ${NEEDS_USER})`),
+    pr: z.string().optional().describe("move Review: the PR url"),
+    hours: z.number().optional().describe("stale: no check-in for this many hours"),
+  });
 
   return {
     name: "board",
@@ -29,30 +52,9 @@ const factory: CustomToolFactory = (pi) => {
       "check-in for `hours`). `project` defaults to the current repo's name. Card fields: " +
       `${FIELDS.join(", ")} (checkin is stamped on every write; session defaults to this session on add). ` +
       "If the board is unreachable the tool errors: keep working and say so in your reply.",
-    parameters: z.object({
-      action: z.enum(["list", "get", "add", "move", "update", "note", "stale"]),
-      project: z.string().optional().describe("Board project, one per repo (default: the current repo's folder name)"),
-      task: z.number().int().optional().describe("Card id (the #number)"),
-      state: z.enum(STATES).optional(),
-      title: z.string().optional(),
-      text: z
-        .string()
-        .optional()
-        .describe(
-          "note: the note; add/update: the card's free text, for the user: **What**, **Why it matters**, **Where it stands**, **Next**; under ~150 words. Light Markdown (paragraphs, - bullets, ### headings, **bold**, `code`, URLs) renders as Vikunja rich text",
-        ),
-      fields: z
-        .record(z.enum(FIELDS), z.string())
-        .optional()
-        .describe("Card fields to set; an empty string clears one"),
-      labels: z.array(z.string()).optional(),
-      blocker: z.string().optional().describe("move Blocked: what blocks it and who can unblock it"),
-      needs_user: z.boolean().optional().describe(`move Blocked: only the user can unblock (label ${NEEDS_USER})`),
-      pr: z.string().optional().describe("move Review: the PR url"),
-      hours: z.number().optional().describe("stale: no check-in for this many hours"),
-    }),
+    parameters,
 
-    async execute(_id, p, _onUpdate, ctx, signal) {
+    async execute(_id, p: Zod.infer<typeof parameters>, _onUpdate, ctx, signal) {
       const need = <T>(v: T | undefined, what: string): T => {
         if (v === undefined || v === "") throw new Error(`board ${p.action}: ${what} is required`);
         return v;

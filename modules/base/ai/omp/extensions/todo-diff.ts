@@ -2,33 +2,41 @@
 // mode already shows the agent the live list each turn. This replaces the reply to a
 // successful mutation with what changed plus the next open item. `todo view` and errors
 // keep the full text.
-// @ts-nocheck
 
-const MARK = { completed: "x", in_progress: "/", abandoned: "-", pending: " " };
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { TodoItem, TodoPhase, TodoStatus, TodoToolDetails } from "@oh-my-pi/pi-coding-agent/tools";
 
-function flatten(phases) {
-  const items = new Map();
-  for (const phase of phases ?? []) {
-    for (const task of phase.tasks ?? []) items.set(`${phase.name}\u0000${task.content}`, { phase: phase.name, ...task });
+type Entry = TodoItem & { phase: string };
+
+const MARK: Record<TodoStatus, string> = { completed: "x", in_progress: "/", abandoned: "-", pending: " " };
+
+function flatten(phases: TodoPhase[]) {
+  const items = new Map<string, Entry>();
+  for (const phase of phases) {
+    for (const task of phase.tasks) items.set(`${phase.name}\u0000${task.content}`, { phase: phase.name, ...task });
   }
   return items;
 }
 
-export default function (pi) {
-  let previous = null; // items after the last todo call; null until the first one this process
+// omp types the details of its own `todo` tool as unknown here
+function isTodoDetails(details: unknown): details is TodoToolDetails {
+  return typeof details === "object" && details !== null && "phases" in details && Array.isArray(details.phases);
+}
+
+export default function (pi: ExtensionAPI) {
+  let previous: Map<string, Entry> | null = null; // items after the last todo call; null until the first one this process
 
   pi.on("tool_result", (event) => {
     if (event.toolName !== "todo" || event.isError) return;
-    const phases = event.details?.phases;
-    if (!Array.isArray(phases)) return;
-    const now = flatten(phases);
+    if (!isTodoDetails(event.details)) return;
+    const now = flatten(event.details.phases);
     const before = previous;
     previous = now;
-    const text = (event.content ?? []).map((c) => c.text ?? "").join("\n");
+    const text = event.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
     // view is an explicit request for the list; partial errors need the full text to fix
-    if (event.input?.op === "view" || before === null || /error/i.test(text.split("Remaining items")[0])) return;
+    if (event.input.op === "view" || before === null || /error/i.test(text.split("Remaining items")[0])) return;
 
-    const lines = [];
+    const lines: string[] = [];
     for (const [key, item] of now) {
       const old = before.get(key);
       if (!old) lines.push(`+ [${MARK[item.status] ?? " "}] ${item.content} (${item.phase})`);

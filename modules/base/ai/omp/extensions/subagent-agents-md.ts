@@ -3,13 +3,13 @@
 // subagent's cwd. It uses `context`, which runs on every request: `before_agent_start` can set the
 // system prompt, but omp skips it when a message or a finished job wakes a subagent.
 // The text goes into the first message, not a new one: omp keeps added messages out of the prompt cache.
-// @ts-nocheck
 
 import path from "node:path";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   // read once per session: changed text would drop the prompt cache
-  let files;
+  let files: { path: string; content: string }[] | undefined;
 
   pi.on("context", async (event, ctx) => {
     if (ctx.agent.kind !== "sub") return;
@@ -17,12 +17,13 @@ export default function (pi) {
     // a /tan clone starts from the main session's prompt, which already has them
     const system = ctx.getSystemPrompt();
     const missing = files.filter((f) => !system.some((part) => part.includes(f.content)));
-    const at = event.messages.findIndex((m) => m.role !== "assistant" && (typeof m.content === "string" || Array.isArray(m.content)));
-    if (!missing.length || at < 0) return;
+    if (!missing.length) return;
     const body = missing.map((f) => `<file path="${f.path}">\n${f.content}\n</file>`).join("\n");
-    const rules = { type: "text", text: `<repo-rules>\nMUST follow these context files for all tasks:\n${body}\n</repo-rules>` };
-    const first = event.messages[at];
-    const content = typeof first.content === "string" ? [{ type: "text", text: first.content }] : first.content;
-    return { messages: event.messages.with(at, { ...first, content: [rules, ...content] }) };
+    const text = `<repo-rules>\nMUST follow these context files for all tasks:\n${body}\n</repo-rules>`;
+    for (const [at, first] of event.messages.entries()) {
+      if (first.role !== "user" && first.role !== "developer" && first.role !== "custom" && first.role !== "hookMessage") continue;
+      const content = typeof first.content === "string" ? [{ type: "text" as const, text: first.content }] : first.content;
+      return { messages: event.messages.with(at, { ...first, content: [{ type: "text", text }, ...content] }) };
+    }
   });
 }

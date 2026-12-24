@@ -17,6 +17,7 @@
 // files into INBOX_DIR/<date>/ on this machine and then acknowledges the updates. The bot is shared by
 // every host and Telegram keeps one update queue per bot, so a read on any host consumes the messages for
 // all of them: the files land only on the host that read first. Bot API getFile stops at 20 MB.
+import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
@@ -25,7 +26,8 @@ import path from "node:path";
 import { Board } from "../lib/board.ts";
 import { readBot, sendTelegram } from "../lib/telegram-bot.ts";
 
-const CHECK_LID = "@checkLid@" === "true";
+const CHECK_LID_VALUE: string = "@checkLid@"; // typed string: it differs once Nix has filled it in
+const CHECK_LID = CHECK_LID_VALUE === "true";
 const LID_DIR = "/proc/acpi/button/lid";
 const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "omp/away");
 const RECHECK_FILE = `${AWAY_FILE}-recheck`; // touched by /away while already away: check every idle session now
@@ -417,6 +419,12 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  const checkinParameters = z.object({
+    state: z.enum(["assigned", "working", "blocked", "done"]),
+    summary: z
+      .string()
+      .describe("One line: the assignment (assigned), what is finished (done), the needs-you cards waited on (blocked), or what is still open and who owns it (working)"),
+  });
   pi.registerTool({
     name: "checkin",
     label: "Check in",
@@ -432,13 +440,8 @@ export default function (pi: ExtensionAPI) {
       "self-checks until the user's next message; waiting on anything else is `working`, and you are asked again " +
       "in 30 minutes. While the user is away, call it (`assigned` or `working`) first whenever they give you work: " +
       "it then keeps this session on the self-check list.",
-    parameters: z.object({
-      state: z.enum(["assigned", "working", "blocked", "done"]),
-      summary: z
-        .string()
-        .describe("One line: the assignment (assigned), what is finished (done), the needs-you cards waited on (blocked), or what is still open and who owns it (working)"),
-    }),
-    async execute(_id, { state, summary }, _signal, _onUpdate, ctx) {
+    parameters: checkinParameters,
+    async execute(_id, { state, summary }: Zod.infer<typeof checkinParameters>, _signal, _onUpdate, ctx) {
       if (state === "assigned") assignment = summary.trim();
       if (state === "done" || state === "blocked") assignment = undefined;
       checkedInDone = state === "done" || state === "blocked";
@@ -517,6 +520,18 @@ export default function (pi: ExtensionAPI) {
     askTimers.delete(event.toolCallId);
   });
 
+  const telegramParameters = z.object({
+    action: z.enum(["ping", "status", "read"]),
+    message: z
+      .string()
+      .optional()
+      .describe("ping: the message; for an unforced ping, what blocks you and exactly what you need, one or two lines"),
+    force: z
+      .boolean()
+      .optional()
+      .describe("ping: send even if the user is not away; set it whenever the user explicitly told you to ping or message them"),
+    file: z.string().optional().describe("ping: absolute path of a file to send as a document"),
+  });
   pi.registerTool({
     name: "telegram",
     label: "Telegram",
@@ -535,19 +550,8 @@ export default function (pi: ExtensionAPI) {
       "`read`: fetch messages the user sent the bot (text, photos, documents); files are downloaded and their absolute paths returned. " +
       "Use it when the user says they sent you something on Telegram. Always allowed. Each message is returned once, " +
       "on whichever machine reads first.",
-    parameters: z.object({
-      action: z.enum(["ping", "status", "read"]),
-      message: z
-        .string()
-        .optional()
-        .describe("ping: the message; for an unforced ping, what blocks you and exactly what you need, one or two lines"),
-      force: z
-        .boolean()
-        .optional()
-        .describe("ping: send even if the user is not away; set it whenever the user explicitly told you to ping or message them"),
-      file: z.string().optional().describe("ping: absolute path of a file to send as a document"),
-    }),
-    async execute(_id, { action, message, force, file }, signal, _onUpdate, ctx) {
+    parameters: telegramParameters,
+    async execute(_id, { action, message, force, file }: Zod.infer<typeof telegramParameters>, signal, _onUpdate, ctx) {
       switch (action) {
         case "status":
           return result(awayReason() ?? "User is at the computer; Telegram pings are refused.");

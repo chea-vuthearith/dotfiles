@@ -5,8 +5,8 @@
 // - A save is dated by its last message. omp dates every save with the session's start, so in a session open for
 //   weeks a new decision looked older than the one it replaces.
 // Drop this once omp does both: session end since 19.4.2, the date not as of 19.8.11.
-// @ts-nocheck
 
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { computeBankScope, ensureBankExists } from "@oh-my-pi/pi-coding-agent/hindsight/bank";
 import { createHindsightClient } from "@oh-my-pi/pi-coding-agent/hindsight/client";
 import { isHindsightConfigured, loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
@@ -20,27 +20,34 @@ const MARKER = "hindsight-saved";
 // omp allows shutdown handlers 2 s. A save cut off here is sent again, under the same id, if the session is resumed.
 const EXIT_TIMEOUT_MS = 1_800;
 
-const userTurns = (messages) => messages.filter((m) => m.role === "user").length;
+const userTurns = (messages: { role: string }[]) => messages.filter((m) => m.role === "user").length;
 
-export default function (pi) {
+export default function (pi: ExtensionAPI) {
   if (process.env.HINDSIGHT_AUTO_RETAIN === "false") return;
-  const banks = new Set();
-  let saved; // user turns of this session already saved
-  let queue = Promise.resolve(); // one save at a time
+  const banks = new Set<string>();
+  let saved: number | undefined; // user turns of this session already saved
+  let queue: Promise<void> = Promise.resolve(); // one save at a time
 
-  const save = async (ctx, atEnd) => {
+  const save = async (ctx: ExtensionContext, atEnd: boolean) => {
     const config = loadHindsightConfig(settings);
     if (!isHindsightConfigured(config)) return;
     const messages = extractMessages(ctx.sessionManager);
     const turns = userTurns(messages);
     if (saved === undefined) {
-      const marker = ctx.sessionManager.getEntries().findLast((e) => e.type === "custom" && e.customType === MARKER);
+      const marker = ctx.sessionManager
+        .getEntries()
+        .filter((e) => e.type === "custom")
+        .findLast((e) => e.customType === MARKER)?.data;
       // Without a marker, omp's own auto-retain saved all but the newest turns.
-      saved = marker?.data.turns ?? Math.max(0, turns - config.retainEveryNTurns);
+      saved =
+        typeof marker === "object" && marker !== null && "turns" in marker && typeof marker.turns === "number"
+          ? marker.turns
+          : Math.max(0, turns - config.retainEveryNTurns);
     }
-    if (turns - saved < (atEnd ? 1 : config.retainEveryNTurns)) return;
+    const from = saved; // a session switch can clear `saved` during the awaits below
+    if (turns - from < (atEnd ? 1 : config.retainEveryNTurns)) return;
 
-    const window = sliceLastTurnsByUserBoundary(messages, turns - saved + config.retainOverlapTurns);
+    const window = sliceLastTurnsByUserBoundary(messages, turns - from + config.retainOverlapTurns);
     const { transcript } = prepareRetentionTranscript(window, true, { includeTimestamps: true });
     if (!transcript) return;
     const sessionId = ctx.sessionManager.getSessionId();
@@ -48,18 +55,18 @@ export default function (pi) {
     const client = createHindsightClient(config);
     await ensureBankExists(client, bankId, config, banks);
     await client.retain(bankId, transcript, {
-      documentId: `${sessionId}-${saved + 1}-${turns}`,
+      documentId: `${sessionId}-${from + 1}-${turns}`,
       context: config.retainContext,
       metadata: { session_id: sessionId },
       tags: retainTags,
-      timestamp: new Date(messages.at(-1).timestamp ?? Date.now()),
+      timestamp: new Date(messages.at(-1)?.timestamp ?? Date.now()),
       async: true,
       signal: atEnd ? AbortSignal.timeout(EXIT_TIMEOUT_MS) : undefined,
     });
     saved = turns;
     pi.appendEntry(MARKER, { turns });
   };
-  const enqueue = (ctx, atEnd = false) => {
+  const enqueue = (ctx: ExtensionContext, atEnd = false) => {
     // Subagents are not saved, like in omp; their results reach the main session's transcript.
     if (ctx.agent.kind !== "main") return;
     queue = queue
