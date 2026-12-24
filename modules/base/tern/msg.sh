@@ -2,6 +2,7 @@
 #   tern-msg [HOST:]TO KIND TEXT...   with the header "[tern from:<tab name> pane:<host>:<pane>] KIND TEXT"
 #   tern-msg --raw [HOST:]TO TEXT...  the text alone (tern-ship's "continue")
 # TO: a block id, a tab name (exact, then case-insensitive) or any BLOCK spec `tern` accepts.
+#     A parked block has no tab, so its tab name does not find it: use the id.
 # HOST: another machine from ~/.config/tern/hosts; tern-msg --raw runs there over ssh.
 # An omp receiver gets it through its inbox socket (ai/omp/extensions/inbox.ts) as a user turn,
 # a steer while it works; anything else gets it pasted into the pane and submitted.
