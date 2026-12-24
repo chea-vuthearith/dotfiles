@@ -1,5 +1,5 @@
 // omp custom tool: spawn_owner
-// Orchestrator setup for one owner: worktree via `wt add`, team dir, the owner's board card, brief.md
+// Orchestrator setup for one owner: worktree via `wt switch --create`, team dir, the owner's board card, brief.md
 // from the orchestrator skill's "Brief template", and the `task` call to spawn the owner.
 // It does not spawn the agent.
 // Guide: ~/dotfiles/modules/base/ai/omp/tools/README.md
@@ -35,7 +35,7 @@ const factory: CustomToolFactory = (pi) => {
     owner: z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/).describe("Owner agent name (CamelCase), also the team dir name"),
     branch: z.string().describe("New branch, e.g. feat/foo"),
     base: z.string().describe("Base ref: top of the linear PR stack"),
-    purpose: z.string().describe("What the PR does (goal line, wt --for)"),
+    purpose: z.string().describe("What the PR does (goal line, also shown by `wt list`)"),
     mode: z.enum(["SPEC-ONLY", "CODE"]),
     decisions: z.string().optional().describe("Decisions already made"),
     start_from: z.string().optional().describe("Files / symbols to start from"),
@@ -46,7 +46,7 @@ const factory: CustomToolFactory = (pi) => {
     name: "spawn_owner",
     label: "Spawn Owner",
     description:
-      "Orchestrator setup for one owner (one PR): creates the worktree with `wt add`, the team dir, the owner's " +
+      "Orchestrator setup for one owner (one PR): creates the worktree with `wt switch --create`, the team dir, the owner's " +
       "board card (Backlog), and team/<owner>/brief.md from the orchestrator skill's Brief template; returns the " +
       "`task` call to spawn the owner. Does not spawn the agent. Refuses if the branch, worktree or brief exists.",
     parameters,
@@ -55,19 +55,22 @@ const factory: CustomToolFactory = (pi) => {
       const common = await must("git", ["-C", p.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], signal);
       const root = dirname(common); // main checkout, also when `repo` is a linked worktree
       const name = basename(root);
-      const slug = p.branch.replaceAll("/", "-");
-      const worktree = join(homedir(), "worktrees", name, slug);
       const state = join(homedir(), ".local/state/omp-orchestrator", name);
       const teamDir = join(state, "team", p.owner);
       const brief = join(teamDir, "brief.md");
 
-      if ((await run("git", ["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${p.branch}`], signal)).code === 0)
-        throw new Error(`branch ${p.branch} already exists in ${root}; nothing created`);
-      if (existsSync(worktree)) throw new Error(`${worktree} already exists; nothing created`);
       if (existsSync(brief)) throw new Error(`${brief} already exists (owner ${p.owner} taken); nothing created`);
       const board = new Board(signal); // reads the board config first: unconfigured fails before anything is created
 
-      await must("wt", ["add", "-C", root, "-b", p.branch, worktree, p.base, "--for", p.purpose, "--agent", p.owner], signal);
+      // Fails without creating anything if the branch or its worktree path exists.
+      const created = await must(
+        "wt",
+        ["-C", root, "switch", "--create", p.branch, "--base", p.base, "--no-cd", "--format", "json"],
+        signal,
+      );
+      const worktree: string = JSON.parse(created).path;
+      for (const v of [`purpose=${p.purpose}`, `owner=${p.owner}`])
+        await must("wt", ["-C", root, "config", "state", "vars", "set", v, "--branch", p.branch], signal);
       const card = await board
         .add(name, p.purpose, { owner: p.owner, branch: p.branch, worktree: `${hostname()}:${worktree}` }, `Mode: ${p.mode}`)
         .catch((e) => {

@@ -32,7 +32,7 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
 1. **Program plan with the user.** Check facts in code first (cite `file:line`); per item: options, tradeoffs,
    one recommendation; batch questions. Record each decision and its reason in `plan.md`. No omp plan mode.
 2. **Worktree, card and brief per PR:** call the `spawn_owner` tool (`repo`, `owner`, `branch`, `base` = top of the
-   linear PR stack, `purpose`, `mode`, plus `decisions`, `start_from`, `out_of_scope`). It runs `wt add`, creates
+   linear PR stack, `purpose`, `mode`, plus `decisions`, `start_from`, `out_of_scope`). It runs `wt switch --create`, creates
    the owner's board card (Backlog) and writes `team/<owner>/brief.md` from the template below. No Tern tab; the
    user opens the path to look. Put the real content in `decisions`/`start_from`/`out_of_scope`: that is the brief's value.
 3. **Spawn** the owner with the `task` call `spawn_owner` returns (isolation off: the worktree is the
@@ -57,7 +57,7 @@ Classification, the spec format and the **Your turn:** prompts follow the `spec-
 8. **Retro.** Lessons go to memory (`retain`) or become a rule or skill PR.
 
 Retire an owner when its PR merges, parks or idles: it writes `handoff-<owner>.md`; once the branch is
-pushed, `wt rm <path>` (`--force` only if the user agreed to drop changes). Merged or dropped: move its card
+pushed, `wt -C <worktree> remove --foreground` (`--force` only if the user agreed to drop changes). Merged or dropped: move its card
 to Done; parked: Blocked with the decision to resume on. Revive from brief + handoff.
 
 ## Brief template
@@ -65,7 +65,7 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 # Goal / Mode: {mode}: {purpose}
 # Board card: #{card} (`board` tool); keep it current as owner-protocol.md says
 # Worktree: {worktree}; team dir: {team_dir}
-# Worktrees: only via `wt add/rm` (never `git worktree add` or `omp worktree`); `wt rm` extras before finishing
+# Worktrees: only via `wt switch --create` / `wt remove` (never `git worktree add` or `omp worktree`); remove extras before finishing
 # Base / branch: {base} / {branch}; draft PR with base {base}, never merge
 # Protocol: skill://orchestrator/owner-protocol.md
 # Repo rules: follow {worktree}/AGENTS.md (read it if it is not in your context), plus the docs it links for the files you touch
@@ -116,12 +116,22 @@ to Done; parked: Blocked with the decision to resume on. Revive from brief + han
 - Answer status questions from `board list` / `board get`, never from the session notebook or recall. Each time
   you wake, run `board stale {hours: 2}` and chase the owner of every stale open card. Done cards are the history.
 - Board unreachable: the tool errors; keep working and say so in your reply. No file fallback.
-- **Worktrees only through `wt`.** `wt add` / `wt rm` / `wt adopt`, never `git worktree add` or `omp worktree`
-  directly, on any host; `wt` keeps the one registry of every worktree. The `worktree-guard` omp extension refuses
-  those raw commands in bash calls (`git worktree list` stays allowed). Every brief repeats this rule. Run
-  `wt ls --all-hosts` before reporting status or cleaning up: `LEAK` (unregistered) and `STALE` (registered but
-  missing) rows need a fix in the same turn; find a leak's purpose from team notes and agent history before
-  asking the user.
+- **Worktrees only through `wt`** ([Worktrunk](https://worktrunk.dev)), never `git worktree add` or `omp worktree`, on any
+  host. Every brief repeats this rule. The `worktree-guard` omp extension refuses the raw commands in bash calls
+  (`git worktree list` stays allowed), and `wt merge`, `wt step push|promote|prune|relocate`.
+  ```sh
+  wt -C <repo> switch --create <branch> --base <base> --no-cd   # always name the base: origin/main, or the PR branch below
+  wt -C <repo> config state vars set purpose="<PR or item>" --branch <branch>   # and owner=<name>
+  wt -C <repo> list                                             # ssh <host> wt -C <repo> list for another host
+  wt -C <worktree> remove --foreground
+  ```
+  The worktree is `~/worktrees/<repo>/<branch, / as ->`. `remove` refuses uncommitted changes, deletes the branch only
+  when it is merged, and never touches the remote; do not pass `-D`. `--force` saves uncommitted work in
+  `refs/wt-backup/<branch>`, not ignored files. If `wt` stops for approval of a repository's own hooks, read
+  them, then repeat with `--yes`.
+- Run `wt list` in the repo, on each host that has worktrees of it, before reporting status or cleaning up. Give
+  a worktree without a purpose one in the same turn, from team notes and agent history before asking the user.
+  `⊟` marks one whose folder is gone.
 
 ## State and artifacts
 Everything agents generate lives in `~/.local/state/omp-orchestrator/<repo>/`, never in a repo checkout

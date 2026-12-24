@@ -7,9 +7,9 @@ them at startup; restart omp (or start a new session) after `nixos-rebuild switc
 
 Moves the calling omp agent into a new git worktree, in one call. Tern only.
 
-1. `wt add -C <repo root> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for "tern_worktree session move: <branch>"`
-   creates the worktree (`base` defaults to `HEAD`; `<repo>` is the main checkout's folder name,
-   also when called from a linked worktree).
+1. `wt -C <repo root> switch --create <branch> --base <base> --no-cd` creates `~/worktrees/<repo>/<branch-slug>`
+   (`base` defaults to `HEAD`; `<repo>` is the main checkout's folder name, also when called from a linked
+   worktree), and `wt config state vars set` records the purpose.
 2. After the turn ends, `/move <worktree>` is typed into the agent's pane (`$TERN_PANE`),
    which moves the omp session (history and session folder) to the worktree.
 3. Once the move is confirmed, `continue` is delivered, so the agent resumes the task in
@@ -39,7 +39,8 @@ Log: `~/.local/state/omp-orchestrator/<repo>/team/tern-worktree/<time>.log`.
 ### Manual fallback
 
 ```bash
-wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> HEAD --for "<purpose>"
+wt -C <repo> switch --create <branch> --base HEAD --no-cd
+wt -C <repo> config state vars set purpose="<purpose>" --branch <branch>
 ```
 
 Then type `/move <worktree>` in omp while it is idle, then `continue`.
@@ -107,9 +108,10 @@ rebase/sync (and the plan says `refused`) while the trunk checkout is behind `or
 
 Orchestrator setup for one owner (one PR), in one call. It does not spawn the agent.
 
-1. Refuses if the branch, `~/worktrees/<repo>/<branch-slug>` or the owner's `brief.md` already exists, or if
-   the board is not configured.
-2. `wt add -C <repo> -b <branch> ~/worktrees/<repo>/<branch-slug> <base> --for <purpose> --agent <owner>`.
+1. Refuses if the owner's `brief.md` already exists, or if the board is not configured.
+2. `wt -C <repo> switch --create <branch> --base <base> --no-cd` creates `~/worktrees/<repo>/<branch-slug>`; it
+   fails, creating nothing, if the branch or that folder exists. `wt config state vars set` then stores
+   `purpose` and `owner`.
 3. Adds the owner's card to the board (Backlog; title = purpose; `owner`, `branch`, `worktree` = `<host>:<path>`).
    The board unreachable here fails the call with the worktree already created.
 4. Writes `~/.local/state/omp-orchestrator/<repo>/team/<owner>/brief.md` from the "Brief template"

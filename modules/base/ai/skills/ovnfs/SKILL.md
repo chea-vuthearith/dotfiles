@@ -12,9 +12,9 @@ there until you apply them.
 
 | Work | Use |
 |---|---|
-| Ends in a PR or a stack | `wt add` |
-| Lasts over a day, or must survive a reboot | `wt add` |
-| Heavy builds, installs, long test suites (file writes in a checkout are 5 to 10 times slower) | `wt add` |
+| Ends in a PR or a stack | `wt switch --create` |
+| Lasts over a day, or must survive a reboot | `wt switch --create` |
+| Heavy builds, installs, long test suites (file writes in a checkout are 5 to 10 times slower) | `wt switch --create` |
 | Try an idea, or compare versions of it (one checkout each) | `ovnfs new` |
 | Review or run someone's branch | `ovnfs new --rev <branch>` |
 | Test next to uncommitted changes, with `node_modules` ready | `ovnfs new` |
@@ -44,7 +44,8 @@ Do not use `ovnfs apply` or `land` for this: both write into the original folder
 instead. It holds the experiment's changes, committed or not, without the folder's own uncommitted ones.
 
 ```sh
-cd <folder> && wt add -b <branch> <path> <base> --for "<purpose>"   # base: what the PR targets
+wt -C <folder> switch --create <branch> --base <base> --no-cd   # base: what the PR targets; prints the path
+wt -C <folder> config state vars set purpose="<purpose>" --branch <branch>
 cd <path> && ovnfs diff <name> --binary | git apply --3way --index
 ```
 
@@ -94,7 +95,7 @@ inside. Use it only on your own checkouts, or when the user names one.
 - Below 10 GiB free, `ovnfs new` refuses. Below 3 GiB, with over 1 GiB in checkouts, the daemon is stopped.
   Nothing written is lost; the next `ovnfs` command starts it again.
 - The largest checkouts usually hold a build or an install. Delete that output inside the checkout first.
-- ovnfs is rarely what fills the disk. Check worktrees too: `wt ls`, then `wt rm <path>` for merged ones.
+- ovnfs is rarely what fills the disk. Check worktrees too: `wt -C <repo> list`, then `wt -C <worktree> remove` for merged ones.
 
 ## Daemon
 `systemctl --user status ovnfs`; the log is `~/.local/state/ovnfs/serve.log` or `journalctl --user -u ovnfs`.
