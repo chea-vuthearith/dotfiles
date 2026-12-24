@@ -1,6 +1,6 @@
 // omp extension: `telegram` tool. Agents ping the user on Telegram (@cheaserverbot) only while they are away
 // from this machine, or with `force` whenever they explicitly told the agent to ping them; a ping can carry a file (sendDocument).
-// Installed by modules/base/ai/telegram.nix, which substitutes the @…@ placeholders.
+// Installed by modules/base/ai/telegram.nix, which writes the bot's config; default.nix fills in @checkLid@.
 //
 // Away = laptop lid closed (only where Nix sets checkLid, i.e. the laptop; the server is a laptop that stays shut),
 // or the away flag, which the user sets with /away and clears with /back in any omp session. The flag is per machine
@@ -23,9 +23,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { hostname } from "node:os";
 import path from "node:path";
 import { Board } from "../lib/board.ts";
+import { readBot, sendTelegram } from "../lib/telegram-bot.ts";
 
-const TOKEN_FILE = "@tokenFile@";
-const CHAT_ID = "@chatId@";
 const CHECK_LID = "@checkLid@" === "true";
 const LID_DIR = "/proc/acpi/button/lid";
 const AWAY_FILE = path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "omp/away");
@@ -81,14 +80,6 @@ function awayReason(): string | undefined {
   }
 }
 
-function readToken(): string {
-  try {
-    return readFileSync(TOKEN_FILE, "utf8").trim();
-  } catch {
-    throw new Error(`token missing at ${TOKEN_FILE}`);
-  }
-}
-
 async function botCall<T>(token: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
@@ -123,12 +114,12 @@ interface TgUpdate {
 
 // Downloads every file first and acknowledges only after all succeeded, so a failure loses nothing.
 async function readTelegram(signal?: AbortSignal): Promise<string> {
-  const token = readToken();
+  const { token, chatId } = readBot();
   const updates = await botCall<TgUpdate[]>(token, "getUpdates", { timeout: 0, allowed_updates: ["message"] }, signal);
   if (updates.length === 0) return "No new Telegram messages.";
   const lines: string[] = [];
   for (const { message: msg } of updates) {
-    if (!msg || String(msg.chat.id) !== CHAT_ID) continue; // other chats: dropped, acknowledged below
+    if (!msg || String(msg.chat.id) !== chatId) continue; // other chats: dropped, acknowledged below
     const when = new Date(msg.date * 1000);
     const dir = path.join(INBOX_DIR, when.toISOString().slice(0, 10));
     const files: { file: TgFile; name: string }[] = [];
@@ -162,35 +153,6 @@ async function readTelegram(signal?: AbortSignal): Promise<string> {
   const offset = updates[updates.length - 1].update_id + 1;
   await botCall(token, "getUpdates", { offset, limit: 1, timeout: 0 }, signal);
   return lines.length ? lines.join("\n") : "No new Telegram messages from the user.";
-}
-
-// With `file`, sends it as a document (caption = text, cut to Telegram's 1024-char caption limit).
-async function sendTelegram(text: string, signal?: AbortSignal, file?: string): Promise<string | undefined> {
-  let token: string;
-  try {
-    token = readToken();
-  } catch (e) {
-    return String((e as Error).message);
-  }
-  let init: RequestInit;
-  if (file) {
-    const form = new FormData();
-    form.append("chat_id", CHAT_ID);
-    form.append("caption", text.slice(0, 1024));
-    form.append("document", new Blob([readFileSync(file)]), path.basename(file));
-    init = { method: "POST", body: form };
-  } else {
-    init = {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: CHAT_ID, text, disable_web_page_preview: true }),
-    };
-  }
-  const res = await fetch(`https://api.telegram.org/bot${token}/${file ? "sendDocument" : "sendMessage"}`, {
-    ...init,
-    signal: signal ?? AbortSignal.timeout(file ? 60_000 : 15_000),
-  });
-  return res.ok ? undefined : `Telegram API ${res.status}: ${await res.text()}`;
 }
 
 const result = (text: string) => ({ content: [{ type: "text" as const, text }] });
