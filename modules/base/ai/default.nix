@@ -139,6 +139,9 @@ in {
           reminders = true;
           remindersMax = 5;
         };
+        # private notes and permissions per repo, beside its AGENTS.md; worktrees read the main checkout's copy.
+        # Git ignores the name everywhere (../git/default.nix)
+        contextFiles.extra = ["AGENTS.local.md"];
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
         secrets.enabled = "on";
         lsp.diagnosticsOnEdit = true;

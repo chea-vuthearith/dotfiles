@@ -52,7 +52,7 @@
         signByDefault = true;
       };
       # Global ignores (~/.config/git/ignore, git's default excludes file).
-      ignores = [".envrc" ".direnv"];
+      ignores = [".envrc" ".direnv" "AGENTS.local.md"];
       settings = {
         user = {
           name = "chea-vuthearith";
