@@ -1,4 +1,4 @@
-let
+{inputs, ...}: let
   hosts = ["laptop" "desktop" "server"];
   # Not harmonia's default 5000: the server's Frigate nginx binds 127.0.0.1:5000.
   cachePort = 5080;
@@ -89,7 +89,12 @@ in {
       signKeyPaths = [config.sops.secrets.harmonia-key.path];
       settings.bind = "[::]:${toString cachePort}";
     };
-    networking.firewall.allowedTCPPorts = [cachePort];
+    # Only the other hosts may connect. They are recognised by network card (MAC), not by address: a home range
+    # like 192.168.0.0/24 is common elsewhere too, and a MAC is only visible inside the network its card is on.
+    # The addresses are in the private flake because this repo is public. A new network card must be added there.
+    networking.firewall.extraCommands = lib.concatMapStrings (mac: ''
+      ip46tables -w -A nixos-fw -p tcp --dport ${toString cachePort} -m mac --mac-source ${mac} -j nixos-fw-accept
+    '') (lib.concatMap (h: inputs.secrets.lanMacs.${h}) peers);
 
     # Lets wheel start the probe (nsw does) without a password. Returning YES
     # authorizes outright, so no polkit agent or TTY is needed (deploy.sh's ssh nsw).

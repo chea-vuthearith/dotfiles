@@ -6,6 +6,11 @@
   description = "Empty stand-in for the private secrets flake";
   outputs = _: {
     sshConfig = "";
+    lanMacs = {
+      laptop = [];
+      desktop = [];
+      server = [];
+    };
     sopsFile = ./secrets.yaml;
     bootstrap = true;
   };
