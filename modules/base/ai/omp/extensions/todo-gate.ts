@@ -9,7 +9,7 @@
 // since they often approve a proposal. An empty todo list does not lift it: a request that
 // arrives after everything was reported done is exactly the one that gets dropped.
 
-import type { ExtensionAPI, ToolCallEvent } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const REASON =
   "Blocked: the user sent a message you have not recorded. Before any other action, call `todo`: " +
@@ -30,16 +30,11 @@ const READ_ONLY: Record<string, boolean> = {
   lsp: true,
   recall: true,
   reflect: true,
+  report_issue: true,
 };
-// xd:// devices reachable through `write` that record work or only read
-const RECORDING_DEVICES: Record<string, boolean> = { board: true };
-const READ_ONLY_DEVICES: Record<string, boolean> = { lsp: true, recall: true, reflect: true, report_issue: true };
-
-// "" when the call is not a device write; no table has that key
-function device(event: ToolCallEvent) {
-  if (event.toolName !== "write" || typeof event.input.path !== "string") return "";
-  return /^xd:\/\/([a-z_]+)/.exec(event.input.path)?.[1] ?? "";
-}
+// omp runs these tools as `bash` commands and reports each one again under its own name, which decides then.
+// `board` lifts the gate, so anything may follow it; the read-only ones must be the whole command line.
+const TOOL_COMMAND = /^\s*(?:board\s|(?:lsp|recall|reflect|report_issue)\s(?:[^;&|<>`$()\n"'\\]|"[^"`$\\]*"|'[^']*')*$)/;
 
 // whole-message acknowledgements that never carry work
 const ACK = /^(thanks?( you)?|thx|ty|cool|nice|great|perfect|got it|👍)[\s.!]*$/i;
@@ -59,12 +54,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event) => {
     if (!armed) return;
     const name = event.toolName;
-    const dev = device(event);
-    if (name === "todo" || name === "board" || RECORDING_DEVICES[dev] === true) {
+    if (name === "todo" || name === "board") {
       armed = false;
       return;
     }
-    if (READ_ONLY[name] === true || READ_ONLY_DEVICES[dev] === true) return;
+    if (READ_ONLY[name] === true) return;
+    if (name === "bash" && typeof event.input.command === "string" && TOOL_COMMAND.test(event.input.command)) return;
     return { block: true, reason: REASON };
   });
 }

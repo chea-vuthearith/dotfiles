@@ -188,6 +188,8 @@ in {
         tools.artifactTailLines = 60;
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
+        # subagents may start their own: PR owners delegate (omp's default is 1)
+        task.maxRecursionDepth = 2;
         # A path that does not exist turns omp's own ovnfs support off. Otherwise it finds `ovnfs` on PATH and tells
         # every agent to use it instead of worktrees, against the `wt` rule. The ovnfs skill says when to use it.
         ovnfs.path = "/var/empty/ovnfs";
