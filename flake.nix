@@ -19,9 +19,12 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     # omp only (modules/base/ai/default.nix), so a new omp does not wait for, or force, a new system
     nixpkgs-omp.url = "github:nixos/nixpkgs/nixos-unstable";
-    herdr.url = "github:herdrdev/herdr";
     superpowers = {
       url = "github:obra/superpowers";
+      flake = false;
+    };
+    mattpocock-skills = {
+      url = "github:mattpocock/skills";
       flake = false;
     };
     apple-fonts.url = "github:Lyndeno/apple-fonts.nix";

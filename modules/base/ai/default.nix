@@ -17,14 +17,14 @@ in {
     ...
   }: let
     # Agent skills for omp.
-    # herdr: upstream skill from the pinned herdr input;
     # orchestrator: plan and run branch owners; gh-stack: stacked PRs via the gh stack extension;
     # ovnfs: throwaway checkouts and their cleanup;
+    # planner: plans in Beads (../beads.nix), built by the agents in ./omp/agents;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
-    # writing: house prose rules (checked with vale below); the rest: obra/superpowers at the pinned input.
+    # writing: house prose rules (checked with vale below); systematic-debugging, receiving-code-review:
+    # obra/superpowers; grill-me (typed as /skill:grill-me) and the grilling it calls: mattpocock/skills.
     skills =
       {
-        herdr = "${inputs.herdr}/skills/herdr";
         orchestrator = ./skills/orchestrator;
         spec-cycle = ./skills/spec-cycle;
         gh-stack = ./skills/gh-stack;
@@ -34,11 +34,16 @@ in {
         pr-description = ./skills/pr-description;
         pr-review = ./skills/pr-review;
         no-workarounds = ./skills/no-workarounds;
+        planner = ./skills/planner;
       }
       // lib.genAttrs [
         "systematic-debugging"
         "receiving-code-review"
-      ] (name: "${inputs.superpowers}/skills/${name}");
+      ] (name: "${inputs.superpowers}/skills/${name}")
+      // lib.genAttrs [
+        "grill-me"
+        "grilling"
+      ] (name: "${inputs.mattpocock-skills}/skills/productivity/${name}");
     # Always-on instructions shared by every agent (omp appends them to APPEND_SYSTEM.md).
     agentRules = builtins.readFile ./agent-rules.md;
     # Opens a fresh Claude usage window on every Anthropic OAuth account with one
@@ -126,7 +131,7 @@ in {
           # notes-backed context windows: rollover keeps a notebook + searchable full history instead of lossy summaries
           experimentalContextManagement = true;
         };
-        # many herdr agents share one repo: refuse stash / reset --hard / checkout that discard others' work
+        # many agents share one repo: refuse stash / reset --hard / checkout that discard others' work
         bash.gitGuard = true;
         # omp's built-in todo reminder resumes a turn that stops with open todos (it skips
         # turns ending on a question to the user); 5 instead of 3 because long sessions hit 3/3
@@ -134,6 +139,9 @@ in {
           reminders = true;
           remindersMax = 5;
         };
+        # private notes and permissions per repo, beside its AGENTS.md; worktrees read the main checkout's copy.
+        # Git ignores the name everywhere (../git/default.nix)
+        contextFiles.extra = ["AGENTS.local.md"];
         # obfuscate secret-looking env values, credential shapes and ~/.omp/agent/secrets.yml entries before sending
         secrets.enabled = "on";
         lsp.diagnosticsOnEdit = true;
@@ -189,7 +197,7 @@ in {
         # task subagents get the lsp tool (definitions, references, renames) instead of grep
         task.enableLsp = true;
         # subagents may start their own: PR owners delegate (omp's default is 1)
-        task.maxRecursionDepth = 2;
+        task.maxRecursionDepth = 3;
         # A path that does not exist turns omp's own ovnfs support off. Otherwise it finds `ovnfs` on PATH and tells
         # every agent to use it instead of worktrees, against the `wt` rule. The ovnfs skill says when to use it.
         ovnfs.path = "/var/empty/ovnfs";
@@ -219,8 +227,8 @@ in {
     # Everything under ~/.omp/agent is mirrored into the `personal` profile
     # (`omp --profile personal`), which otherwise sees none of the default profile's config.
     home.file = let
-      # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing ../lib/board.ts
-      # (board, spawn_owner, the telegram extension's checkin) are linked from here, because Bun resolves
+      # ./omp type-checked (./omp-typecheck.nix) as one store dir, telegram's placeholder filled in: the files importing from ../lib
+      # (board, spawn_owner, telegram, todo-gate) are linked from here, because Bun resolves
       # a module's imports from its real path and a file in its own store path could not reach lib/.
       # checkLid: lid closed = away, laptop only.
       omp = pkgs.runCommand "omp-agent-files" {} ''
@@ -231,6 +239,9 @@ in {
       agentFiles =
         lib.mapAttrs' (name: src: lib.nameValuePair "skills/${name}" {source = src;}) skills
         // {
+          # subagents that build and review what the planner skill planned; `reviewer` is omp's own, for other reviews
+          "agents/worker.md".source = ./omp/agents/worker.md;
+          "agents/feature-reviewer.md".source = ./omp/agents/feature-reviewer.md;
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
@@ -241,25 +252,17 @@ in {
           "APPEND_SYSTEM.md".text = builtins.readFile ./omp/APPEND_SYSTEM.md + "\n" + agentRules;
           # Unlike APPEND_SYSTEM.md, omp also gives RULES.md to task subagents.
           "RULES.md".source = ./omp/RULES.md;
+          # Shown only when an edit, write or bash call matches the rule's pattern; subagents get them too.
+          # `ttsr.disabledRules = ["<name>"]` in the settings above turns one off.
+          "rules/beads-commands.md".source = ./omp/rules/beads-commands.md;
+          "rules/comment-history.md".source = ./omp/rules/comment-history.md;
+          "rules/unneeded-compat.md".source = ./omp/rules/unneeded-compat.md;
           # tern-msg delivers to omp through this socket instead of typing into the prompt
           "extensions/inbox.ts".source = ./omp/extensions/inbox.ts;
-          # herdr's omp integration (state reporting + session resume), generated from the
-          # pinned herdr instead of a manual `herdr integration install omp`.
-          # force: replaces the copy herdr installed by hand.
-          "extensions/herdr-omp-agent-state.ts" = {
-            force = true;
-            source = "${
-              pkgs.runCommand "herdr-omp-integration" {} ''
-                export HOME=$out XDG_CONFIG_HOME=$out/.config
-                mkdir -p $out/.omp/agent/extensions
-                ${pkgs.herdr}/bin/herdr integration install omp
-              ''
-            }/.omp/agent/extensions/herdr-omp-agent-state.ts";
-          };
           # refuse raw `git worktree add/remove/...` and `omp worktree`: worktrees go through `wt`
           "extensions/worktree-guard.ts".source = ./omp/extensions/worktree-guard.ts;
           # each typed user message blocks state-changing tools until it is recorded in todo or a board card
-          "extensions/todo-gate.ts".source = ./omp/extensions/todo-gate.ts;
+          "extensions/todo-gate.ts".source = "${omp}/extensions/todo-gate.ts";
           # `todo` replies with what changed and the next open item instead of the whole list
           "extensions/todo-diff.ts".source = ./omp/extensions/todo-diff.ts;
           # goal continuations: drop the objective's stale todo snapshot and the steer's duplicate copy

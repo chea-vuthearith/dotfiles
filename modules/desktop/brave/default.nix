@@ -12,10 +12,10 @@
     accelerators = {
       "33000" = ["Control+KeyO"]; # back (nvim jump list)
       "33001" = ["Control+KeyI"]; # forward
-      "34016" = ["Control+PageDown" "Alt+KeyL"]; # next tab (herdr alt+l)
-      "34017" = ["Control+PageUp" "Alt+KeyH"]; # previous tab (herdr alt+h)
-      "34032" = ["Alt+Shift+KeyL"]; # move tab right (herdr alt+shift+l)
-      "34033" = ["Alt+Shift+KeyH"]; # move tab left (herdr alt+shift+h)
+      "34016" = ["Control+PageDown" "Alt+KeyL"]; # next tab (Tern alt+l)
+      "34017" = ["Control+PageUp" "Alt+KeyH"]; # previous tab (Tern alt+h)
+      "34032" = ["Alt+Shift+KeyL"]; # move tab right (Tern alt+shift+l)
+      "34033" = ["Alt+Shift+KeyH"]; # move tab left (Tern alt+shift+h)
       # defaults that shadow vim keys: ctrl+n new window, ctrl+d bookmark,
       # ctrl+u view source, ctrl+p print, ctrl+o open file, ctrl+h history,
       # ctrl+shift+o bookmark manager

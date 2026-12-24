@@ -1,6 +1,5 @@
 return {
   "mrjones2014/smart-splits.nvim",
-  cond = vim.env.HERDR_ENV ~= "1",
   lazy = false,
   opts = { at_edge = "stop" },
   keys = {
