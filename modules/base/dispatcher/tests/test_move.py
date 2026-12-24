@@ -1,0 +1,470 @@
+"""`dispatch move`, `undo` and `go` on a card in review: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_move.py'"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if "THROWAWAY" not in os.environ:
+    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
+    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+os.environ["DISPATCHER_PROFILE"] = "default"
+os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
+sys.path.insert(0, str(HERE.parent))
+sys.dont_write_bytecode = True
+import cards  # noqa: E402
+import dispatcher  # noqa: E402
+
+THROWAWAY = Path(os.environ["THROWAWAY"])
+REPO = Path(os.environ["HOME"]) / "repo"
+LIST = Path(os.environ["XDG_DATA_HOME"]) / "beads/lists/repo"
+SOURCE = f"{dispatcher.OWNER}/repo"
+GH = f"""#!{shutil.which("bash")}
+echo "$*" >>"{THROWAWAY}/gh.log"
+case "$1 $2" in
+  "pr list") cat "{THROWAWAY}/prs.json" ;;
+  "pr view") jq '.[0]' "{THROWAWAY}/prs.json" ;;
+esac
+"""
+
+
+class FakeWorkers:
+    def __init__(self):
+        self.jobs = {}
+        self.started = []
+        self.woken = []
+        self.stopped = []
+
+    def start(self, worker, prompt, review, strong, events):
+        self.jobs[worker] = worker
+        self.started.append(worker.rpartition("-")[0])
+
+    def wake(self, worker, message, events):
+        self.jobs[worker] = worker
+        self.woken.append(worker.rpartition("-")[0])
+        return True
+
+    def stop(self, worker):
+        self.stopped.append(self.jobs.pop(worker).rpartition("-")[0])
+
+    def own_job(self, worker):
+        return False
+
+
+def bd(*argv):
+    return dispatcher.bd("repo", *argv).strip()
+
+
+def show(issue):
+    return dispatcher.bd_json("repo", "show", issue)[0]
+
+
+def status(issue):
+    return show(issue)["status"]
+
+
+def card(key):
+    return next(c for c in cards.board()["cards"] if c["id"] == key)
+
+
+def command(*argv, stdin=""):
+    """What `dispatch` prints and whether it worked."""
+    done = subprocess.run([sys.executable, HERE.parent / "dispatcher.py", *argv], input=stdin, text=True, capture_output=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+class Move(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        remote = THROWAWAY / "remote.git"
+        dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
+        dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
+        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        (LIST / "source").write_text(f"{SOURCE}\n")
+        dispatcher.git(REPO, "remote", "add", "origin", str(remote))
+        dispatcher.git(REPO, "push", "-q", "-u", "origin", "main")
+        dispatcher.git(REPO, "remote", "set-head", "origin", "main")
+        (THROWAWAY / "bin/gh").write_text(GH)
+
+    def setUp(self):
+        self.workers = FakeWorkers()
+        self.loop = dispatcher.Dispatcher(self.workers)
+        for profile in dispatcher.PROFILES:
+            (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)
+        self.loop.waiting.take()
+        self.addCleanup(self.loop.waiting.free)
+        self.made = []
+        self.addCleanup(self.close_all)
+        (THROWAWAY / "gh.log").write_text("")
+        (THROWAWAY / "telegram-send.log").write_text("")
+        (LIST / "settings.json").unlink(missing_ok=True)
+        self.pull_requests()
+
+    def close_all(self):
+        for key in self.made:
+            bd("update", key, "-s", "closed", "--force", "--unset-metadata", "close_pr_at")
+
+    def pull_requests(self, state="OPEN", author=dispatcher.OWNER):
+        found = [{"number": 12, "state": state, "isDraft": True, "author": {"login": author}}]
+        (THROWAWAY / "prs.json").write_text(json.dumps(found))
+
+    def gh(self, words):
+        return [line for line in (THROWAWAY / "gh.log").read_text().splitlines() if line.startswith(words)]
+
+    def messages(self):
+        return len((THROWAWAY / "telegram-send.log").read_text().splitlines())
+
+    def new(self, place, *argv):
+        self.made.append(bd("create", self.id().rsplit(".", 1)[-1], "-s", place, "--silent", *argv))
+        return self.made[-1]
+
+    def epic(self, *tasks, place="planned"):
+        epic = self.new(place, "-t", "epic")
+        return epic, *(bd("create", f"task {n}", "--parent", epic, "-s", s, "--silent") for n, s in enumerate(tasks))
+
+    def ok(self, *argv, stdin=""):
+        # 1: moved, but no dispatcher answered the ring; none runs in these tests
+        _, text = command(*argv, stdin=stdin)
+        self.assertNotIn("Traceback", text)
+        self.assertIn("does not answer", text, f"{argv} was refused")
+        return text
+
+    def refused(self, *argv):
+        code, text = command(*argv)
+        self.assertEqual(code, 1, text)
+        self.assertTrue(text.startswith("dispatch: "), text)
+        self.assertNotIn("does not answer", text)
+        return text
+
+    def running(self, *others):
+        """A released feature with a worker on its first task."""
+        epic, *tasks = self.epic("planned", *others)
+        dispatcher.go(epic, "review")
+        self.loop.round()
+        self.assertEqual(show(tasks[0])["metadata"]["state"], "running")
+        return epic, *tasks
+
+    def answer(self, task, word):
+        self.loop.ended[show(task)["metadata"]["worker"]] = f"{word} {task}"
+        self.loop.round()
+
+    def reviewable(self):
+        """A finished feature in review, with a commit on its branch."""
+        epic, task = self.running()
+        folder = Path(show(epic)["metadata"]["worktree"])
+        (folder / f"{epic}.txt").write_text("work")
+        self.loop.save_work(folder, "work")
+        self.answer(task, "done")
+        self.assertEqual(self.workers.started[-1], epic)
+        self.answer(epic, "pass")
+        self.loop.round()
+        self.finish()
+        self.assertEqual((status(epic), show(epic)["metadata"]["pr"]), ("in_review", 12))
+        (THROWAWAY / "gh.log").write_text("")
+        return epic, task, folder
+
+    def finish(self):
+        self.loop.finisher.submit(lambda: None).result()
+
+    def stuck(self, epic):
+        """The second look at a feature that nothing moves, a minute later."""
+        self.loop.round()
+        facts, _ = self.loop.still[epic]
+        self.loop.still[epic] = (facts, 0)
+        self.loop.round()
+
+    # ------------------------------------------------ allowed moves
+
+    def test_planned_to_open(self):
+        epic, task = self.epic("planned")
+        bd("update", epic, "--set-metadata", "finish=merge")
+        self.ok("move", epic, "open")
+        now = show(epic)
+        self.assertEqual((now["status"], status(task), now["metadata"]["go"]), ("open", "open", "merge"))
+        self.assertRegex(now["notes"], r"^Permission, \d+ \w+ \d{4}: moved to Open by kuro on the board$")
+        self.ok("undo", epic)
+        now = show(epic)
+        self.assertEqual((card(epic)["column"], status(task)), ("planned", "planned"))
+        self.assertNotIn("go", now["metadata"])
+        self.assertIn("Permission taken back", now["notes"].splitlines()[-1])
+        self.refused("undo", epic)
+
+    def test_planned_to_open_without_an_epic(self):
+        task = self.new("planned", "-l", "nice,now", "-d", "the plan", "--metadata", '{"profile": "personal"}')
+        self.ok("move", task, "open")
+        epic = show(task)["parent"]
+        self.made.append(epic)
+        made = card(epic)
+        self.assertEqual((made["column"], made["tags"], made["desc"], made["profile"]["name"]), ("open", ["nice"], "the plan", "personal"))
+        self.assertEqual([t["id"] for t in made["tasks"]], [task])
+        self.assertEqual((status(task), show(epic)["metadata"]["go"]), ("open", "review"))
+        self.ok("undo", task)
+        self.assertEqual(card(epic)["column"], "planned")
+
+    def test_mine_to_closed(self):
+        key = self.new("mine")
+        self.ok("move", key, "closed")
+        self.assertEqual(status(key), "closed")
+        self.ok("undo", key)
+        self.assertEqual(status(key), "mine")
+
+    def test_away_and_back(self):
+        for place in ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "in_review"):
+            for away in ("deferred", "dropped"):
+                with self.subTest(place, away=away):
+                    key = self.new(place)
+                    self.ok("move", key, away)
+                    self.assertEqual(status(key), away)
+                    self.ok("undo", key)
+                    self.assertEqual(status(key), place)
+                    self.ok("move", key, away)
+                    back = "open" if place in cards.WORKING else place
+                    self.ok("move", key, back)
+                    self.assertEqual(status(key), back)
+
+    def test_dropped_while_deferred(self):
+        key = self.new("in_review")
+        self.ok("move", key, "deferred")
+        self.ok("move", key, "dropped")
+        self.ok("move", key, "deferred")
+        self.ok("move", key, "in_review")
+        self.assertEqual(status(key), "in_review")
+
+    def test_a_plan_deferred_by_hand_comes_back_with_its_tasks(self):
+        epic, task = self.epic("deferred", place="deferred")
+        self.ok("move", epic, "planned")
+        self.assertEqual((status(epic), status(task)), ("planned", "planned"))
+
+    def test_in_progress_to_blocked_and_back(self):
+        epic, task, _ = self.running("planned")
+        self.assertIn("REASON", self.refused("move", epic, "blocked"))
+        self.answer(task, "blocked")
+        self.ok("move", epic, "blocked", stdin="the sensor\nis not here $(x)\n")
+        made = card(epic)
+        self.assertEqual((made["column"], made["wait"], made["red"]), ("blocked", "the sensor is not here $(x)", None))
+        self.workers.started.clear()
+        self.loop.round()
+        self.assertEqual((self.workers.started, self.workers.woken), ([], []))
+        self.assertEqual(show(task)["metadata"]["state"], "parked")
+        self.ok("move", epic, "in_progress")
+        self.assertEqual((card(epic)["column"], status(task)), ("in_progress", "open"))
+        self.loop.round()
+        self.assertEqual(self.workers.woken, [task.replace(".", "-")])
+
+    def test_a_blocked_question_stays_blocked(self):
+        epic, task = self.running()
+        bd("dep", "add", task, bd("create", "question", "--parent", epic, "-s", "mine", "--silent"))
+        self.answer(task, "blocked")
+        self.ok("move", epic, "blocked", "no", "power")
+        self.ok("move", epic, "in_progress")
+        self.assertEqual(status(task), "blocked")
+
+    # ------------------------------------------------ refused moves
+
+    def test_review_to_open_names_the_two_ways(self):
+        key = self.new("in_review")
+        text = self.refused("move", key, "open")
+        self.assertIn("Space o plans the change with you, Space w works on it with you", text)
+        self.assertEqual(status(key), "in_review")
+
+    def test_one_refused_move_per_column(self):
+        wrong = {
+            "todo": "open", "mine": "open", "planning": "planned", "planned": "in_progress", "open": "blocked", "in_progress": "in_review",
+            "blocked": "closed", "deferred": "closed", "in_review": "closed", "closed": "open", "dropped": "deferred",
+        }  # fmt: skip
+        self.assertEqual(set(wrong), set(cards.COLUMNS))
+        for place, to in wrong.items():
+            with self.subTest(place):
+                key = self.new(place)
+                self.assertIn(cards.NAMES[place], self.refused("move", key, to))
+                self.assertEqual(status(key), place)
+
+    def test_other_refusals(self):
+        epic, task = self.epic("planned")
+        self.assertIn(epic, self.refused("move", task, "dropped"))
+        self.assertIn("no column", self.refused("move", epic, "done"))
+        self.assertIn("already", self.refused("move", epic, "planned"))
+        self.refused("move", "repo-none", "dropped")
+        mine = dispatcher.bd("personal", "create", "milk", "-s", "planned", "--silent").strip()
+        self.refused("move", mine, "open")
+        self.ok("move", mine, "deferred")
+
+    def test_undo_only_of_the_last_move(self):
+        key = self.new("todo")
+        self.refused("undo", key)
+        self.ok("move", key, "deferred")
+        bd("update", key, "-s", "in_review")  # somebody else went on with it
+        self.refused("undo", key)
+
+    def test_another_host_sends_it_to_the_server(self):
+        ssh = THROWAWAY / "bin/ssh"
+        ssh.write_text(f'#!{shutil.which("bash")}\nprintf "%s\\n" "$@"\ncat\n')
+        ssh.chmod(0o755)
+        self.addCleanup(ssh.unlink)
+        done = subprocess.run(
+            [sys.executable, HERE.parent / "dispatcher.py", "move", "repo-1", "blocked", "it's $(x)"],
+            input="more", text=True, capture_output=True, env=os.environ | {"DISPATCHER_HOST": "elsewhere"},
+        )  # fmt: skip
+        self.assertEqual(done.stdout, "-T\nelsewhere\ndispatch move repo-1 blocked 'it'\"'\"'s $(x)'\nmore")
+
+    # ------------------------------------------------ the dispatcher
+
+    def test_a_running_worker_is_saved_and_stopped(self):
+        epic, task = self.running()
+        m = show(epic)["metadata"]
+        (Path(m["worktree"]) / "new.txt").write_text("half done")
+        self.ok("move", epic, "deferred")
+        self.loop.round()
+        name = task.replace(".", "-")
+        self.assertEqual(self.workers.stopped, [name])
+        self.assertEqual(dispatcher.git(REPO, "show", f"{m['branch']}:new.txt"), "half done")
+        self.loop.round()
+        self.assertEqual((self.workers.started, self.workers.woken), ([name], []))
+        self.ok("move", epic, "open")
+        self.loop.round()
+        self.assertEqual((self.workers.started, self.workers.woken), ([name], [name]))
+        self.assertEqual(card(epic)["column"], "in_progress")
+
+    def test_a_restart_does_not_wake_a_deferred_card(self):
+        epic, task = self.running()
+        self.ok("move", epic, "deferred")
+        self.workers.jobs.clear()
+        self.loop.wake_interrupted()
+        self.loop.round()
+        self.assertEqual(self.workers.woken, [])
+        self.assertEqual(show(task)["metadata"]["state"], "parked")
+
+    def test_a_card_that_waits_only_for_something_outside_is_blocked(self):
+        epic, task, after = self.running("planned")
+        bd("dep", "add", after, task)
+        bd("note", task, "tried\nno device")
+        self.answer(task, "blocked")
+        self.stuck(epic)
+        self.loop.round()
+        made = card(epic)
+        self.assertEqual((made["column"], made["from"], made["wait"], made["red"]), ("blocked", "in_progress", "task 0: no device", None))
+        self.assertEqual((len(made["tasks"]), self.messages()), (2, 1))
+        self.ok("move", epic, "in_progress")
+        self.loop.round()
+        self.assertEqual(self.workers.woken, [task.replace(".", "-")])
+
+    def test_dependency_dropped_is_red_and_deferred_waits(self):
+        other = self.new("todo")
+        epic, task = self.epic("planned")
+        bd("dep", "add", task, other)
+        dispatcher.go(epic, "review")
+        self.ok("move", other, "deferred")
+        self.loop.round()
+        self.assertEqual(self.loop.still, {})
+        made = card(epic)
+        self.assertEqual((made["red"], len(made["tasks"])), (None, 1))
+        self.assertTrue(made["wait"])
+        self.ok("undo", other)
+        self.ok("move", other, "dropped")
+        self.assertIn("dropped", card(epic)["red"])
+
+    # ------------------------------------------------ pull requests
+
+    def dropped(self):
+        epic, _, _ = self.reviewable()
+        before = time.time()
+        self.ok("move", epic, "dropped")
+        self.assertAlmostEqual(show(epic)["metadata"]["close_pr_at"], before + 10, delta=5)
+        self.loop.round()
+        self.assertEqual(self.gh("pr close"), [])
+        return epic
+
+    def later(self, epic):
+        bd("update", epic, "--set-metadata", "close_pr_at=1")
+        self.loop.round()
+
+    def test_drop_closes_the_pull_request(self):
+        epic = self.dropped()
+        self.assertLessEqual(self.loop.clock, time.time() + 10)
+        self.later(epic)
+        self.assertEqual(self.gh("pr close"), [f"pr close 12 -R {SOURCE}"])
+        self.assertNotIn("close_pr_at", show(epic)["metadata"])
+        self.assertTrue(dispatcher.git(REPO, "branch", "--list", show(epic)["metadata"]["branch"]))
+
+    def test_drop_and_undo_closes_nothing(self):
+        epic = self.dropped()
+        self.ok("undo", epic)
+        self.assertEqual(status(epic), "in_review")
+        self.assertNotIn("close_pr_at", show(epic)["metadata"])
+        self.loop.round()
+        self.assertEqual(self.gh("pr close"), [])
+
+    def test_drop_never_closes_one_of_somebody_else(self):
+        epic = self.dropped()
+        self.pull_requests(author="coworker")
+        self.later(epic)
+        self.assertEqual(self.gh("pr close"), [])
+
+    def test_go_merges(self):
+        (LIST / "settings.json").write_text('{"ending": "merge"}')
+        epic, _, folder = self.reviewable()
+        self.assertEqual(card(epic)["go"], "Merge #12 into main and close the card?")
+        self.assertIn("Merge #12 into main", self.refused("go", epic))
+        self.assertEqual(status(epic), "in_review")
+        self.ok("go", epic, "--yes")
+        self.refused("undo", epic)
+        started = list(self.workers.started)
+        self.loop.round()
+        self.finish()
+        self.assertEqual(status(epic), "closed")
+        self.assertEqual(len(self.gh("pr merge")), 1)
+        self.assertEqual(self.workers.started, started)
+        self.assertFalse(folder.exists())
+
+    def test_a_drop_during_the_checks_merges_nothing(self):
+        (LIST / "settings.json").write_text('{"ending": "merge"}')
+        epic, task, _ = self.reviewable()
+        bd("update", task, "--set-metadata", f"check=bd @repo update {epic} -s dropped")
+        self.ok("go", epic, "--yes")
+        self.loop.round()
+        self.finish()
+        self.assertEqual((status(epic), self.gh("pr merge")), ("dropped", []))
+
+    def test_go_without_merge_only_takes_it_out_of_draft(self):
+        for settings in (None, "{}", '{"ending": "ready"}'):
+            with self.subTest(settings):
+                (THROWAWAY / "gh.log").write_text("")
+                if settings:
+                    (LIST / "settings.json").write_text(settings)
+                epic, _, _ = self.reviewable()
+                self.assertIn("out of draft", self.refused("go", epic))
+                self.assertEqual(self.gh("pr ready"), [])
+                self.ok("go", epic, "--yes")
+                self.loop.round()
+                self.finish()
+                made = card(epic)
+                self.assertEqual((made["column"], made["review"], made["red"]), ("in_review", "coworker review", None))
+                self.assertEqual((self.gh("pr ready"), self.gh("pr merge")), ([f"pr ready 12 -R {SOURCE}"], []))
+                self.refused("undo", epic)
+
+    def test_go_is_refused_with_an_agent_on_the_card(self):
+        epic, _, _ = self.reviewable()
+        bd("update", epic, "--set-metadata", "worker=x-1")
+        self.assertIn("agent", self.refused("go", epic, "--yes"))
+        bd("update", epic, "--unset-metadata", "worker")
+        self.pull_requests(author="coworker")
+        self.assertIn("no open pull request", self.refused("go", epic, "--yes"))
+        self.assertEqual(self.gh("pr ready"), [])
+
+    def test_go_with_new_tasks_releases_it_again(self):
+        epic, _, _ = self.reviewable()
+        self.ok("go", epic, "--yes")
+        bd("create", "change", "--parent", epic, "-s", "planned", "--silent")
+        self.ok("go", epic)
+        self.assertEqual(status(epic), "open")
+        self.assertNotIn("review", show(epic)["metadata"])
+
+
+if __name__ == "__main__":
+    unittest.main()

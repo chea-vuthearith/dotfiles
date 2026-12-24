@@ -1,5 +1,5 @@
 """The cards of the board, made from the lists in Beads. A card is an epic with the tasks below it, or a task without a
-parent. Metadata read here and written elsewhere:
+parent. moves() has every move kuro may make. Metadata read here and written elsewhere:
   from      the column before the last move
   review    what a card in review waits for, such as `coworker review` or `QA`; without it, for kuro's look
   pr        number of its pull request
@@ -10,9 +10,10 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, labels, lists, meta, sh, wanted_profile
+from dispatcher import PROFILES, STATES, CommandError, Lock, blockers, go_question, labels, lists, meta, sh, wanted_profile
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
+NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
 OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not kuro's tags
 WORKING = ("open", "in_progress", "blocked")
 
@@ -33,23 +34,27 @@ def stopped():
     return [profile for profile in PROFILES if not Lock(f"{profile}/waiting").held()]
 
 
+def read_issues(name):
+    return [json.loads(line) for line in sh("bd", f"@{name}", "export", timeout=30).splitlines()]
+
+
 def read_list(name, row):
     try:
-        lines = sh("bd", f"@{name}", "export", timeout=30).splitlines()
+        return cards(name, row, read_issues(name)), None
     except CommandError as error:
         return [], str(error)
-    return cards(name, row, [json.loads(line) for line in lines]), None
+
+
+def top(issue, known):
+    """The id of the card the issue belongs to."""
+    while issue["issue_type"] != "epic" and (parent := known.get(parent_id(issue))):
+        issue = parent
+    return issue["id"]
 
 
 def cards(name, row, issues):
     known = {issue["id"]: issue for issue in issues}
-
-    def top(issue):
-        while issue["issue_type"] != "epic" and (parent := known.get(parent_id(issue))):
-            issue = parent
-        return issue["id"]
-
-    home = {key: top(issue) for key, issue in known.items()}
+    home = {key: top(issue, known) for key, issue in known.items()}
     children = defaultdict(list)
     for key, issue in known.items():
         if home[key] != key:
@@ -82,6 +87,7 @@ def card(name, row, issue, children, known):
         "red": red,
         "wait": wait,
         "review": m.get("review") if place == "in_review" else None,
+        "go": go_question(name, issue) if place == "in_review" else None,  # to ask before `dispatch go ID --yes`
         "tags": [label for label in labels(issue) if label not in OWN_LABELS],
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
@@ -128,6 +134,11 @@ def needs_kuro(issue, children, place, known):
             return "; ".join(asked)
     if place == "in_review" and "review" not in meta(issue):
         return "Look at the result"
+    if place not in ("deferred", "in_review", "closed", "dropped"):
+        left = [issue, *(c for c in children if c["status"] not in ("closed", "dropped"))]
+        gone = [other["title"] for i in left for other in unfinished(i, known) if other["status"] == "dropped"]
+        if gone:
+            return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
     return None
 
 
@@ -141,12 +152,13 @@ def waits(issue, children, place, known):
         reasons.append(why)
     own = {issue["id"], *(c["id"] for c in children)}
     needed = unfinished(issue, known)
+    told = bool(reasons)  # the reason on a blocked card is also that of its tasks
     for task in children:
         if task["status"] in ("closed", "dropped"):
             continue
         # what it needs inside the card is the normal order of the tasks or a question, which is red
         needed += [other for other in unfinished(task, known) if other["id"] not in own]
-        if task["status"] == "blocked" and not blockers(task):
+        if task["status"] == "blocked" and not told and not unfinished(task, known):
             reasons.append(f"{task['title']}: {reason(task) or 'blocked, no reason noted'}")
     if needed:
         reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))

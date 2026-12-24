@@ -81,11 +81,12 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 
 - Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -s mine`) and answer in a few plain lines. Do not answer from memory.
 - An idea: `bd create "<his words>" -s todo`, no questions.
-- Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review.
+- Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review. Without new tasks, `dispatch go` on a feature in review means he looked and it is good: it merges the pull request or takes it out of draft, as the project is set. Only on his word, with `--yes`.
 - Urgent: priority 0 (`-p 0`). It takes the next free worker. "Urgent, now": also add the label `now`.
 - He wants a feature built on another omp profile than its project: `dispatch profile <epic> <name>`; `default` is a name too. `--clear` goes back to the project's, and without a name it shows the current one. Workers that run finish where they are; the next start follows. For a small job: `dispatch quick <finish> --profile <name> <text>`. For the whole project: `dispatch profile <list> <name>`.
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.
 - He asks to see a finished feature: launch it as its proof task says.
-- Not now, maybe later: `bd update <id> -s deferred`. Never: `-s dropped`; what depends on it then never starts, so remove that dependency or drop it too.
+- Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it never starts and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
+- Something outside holds a card in progress: `dispatch move <card> blocked <reason>`; `dispatch move <card> in_progress` lets it go on.
 - He answered a `mine` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.
 - A small job he is watching: do it yourself, here, with the repo's normal rules for worktrees and checks.
