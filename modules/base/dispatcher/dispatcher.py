@@ -1,12 +1,12 @@
-"""Gives the tasks kuro released in Beads (`bd`) to workers. A script: no model decides anything here.
+"""Gives the tasks the user released in Beads (`bd`) to workers. A script: no model decides anything here.
 
   dispatch go EPIC [FINISH]         release a planned feature; FINISH: review (default), merge or deploy
-  dispatch go CARD [--yes]          for one in review: kuro looked and it is good. Merges its pull request where the project's
-                                    settings.json has `"ending": "merge"`, else only takes it out of draft. Asks first
+  dispatch go CARD [--yes]          for one in review: the user looked and it is good. Merges its pull request where the
+                                    project's settings.json has `"ending": "merge"`, else only takes it out of draft. Asks first
   dispatch ship CARD HOST... [--yes]
                                     the same, then deploys main to exactly these machines, or `all`. Only for this repo
   dispatch move CARD COLUMN [REASON]
-                                    the moves kuro may make, see ./cards.py; blocked needs a reason, here or on stdin
+                                    the moves the user may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
                                     --check: only prints where its repo is, or why not (../beads/plan.sh)
@@ -20,10 +20,10 @@
   dispatch edit ID                  the description in $EDITOR
   dispatch todo LIST [TEXT]         a new card in Todo; the first line is its title
   dispatch auto CARD [approve | merge | deploy HOST... | off]
-                                    how far the card goes without kuro; each step includes the ones before it. approve: to
-                                    Open as soon as its plan is ready, once. Without a step: what is set
+                                    how far the card goes without the user; each step includes the ones before it. approve:
+                                    to Open as soon as its plan is ready, once. Without a step: what is set
   dispatch tag CARD [+NAME | -NAME]...
-                                    kuro's own labels; they change nothing for the dispatcher
+                                    the user's own labels; they change nothing for the dispatcher
   dispatch quick FINISH [--profile NAME] TEXT...
                                     one task without a planner (zsh: t, tm, tmd)
   dispatch profile [LIST | EPIC [NAME | --clear]]
@@ -35,7 +35,7 @@
   dispatch ring                     make the services read the lists now
   dispatch ring-until-answered PROFILE
                                     the same for one service, retried until it answers (started by the bd hooks)
-  dispatch status                   what is running or waiting, also for kuro
+  dispatch status                   what is running or waiting, also for the user
   dispatch cards                    every card of the board as one line of JSON, see ./cards.py
   dispatch watch                    the same line now and after each change, until its reader is gone
   dispatch follow CARD              what its worker does, line by line, see ./follow.py; until its reader is gone
@@ -45,22 +45,23 @@ TEXT may also come on stdin.
 One service (`serve`) runs per omp profile, in the Python kernel of one omp session, ./session.sh, and its workers are
 subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
 time: what it knows is in `bd`, in the metadata of the issues:
-  epic          go = kuro's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
+  epic          go = the user's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
                 merged = 1; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
-                profile = kuro's choice for this epic; runs_on = the profile whose service owns it. Only that service
+                profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
                 changes runs_on, while none of the epic's workers runs, so there is always exactly one owner
   task or epic  worker = name of the subagent; state = running | waiting (blocked, keeps the worktree) |
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
-                question = what it is asked when woken; said = kuro's comments it has not read yet; make_room = 1: another service needs its place
+                question = what it is asked when woken; said = the user's comments it has not read yet;
+                make_room = 1: another service needs its place
                 halted = when its turn began that `dispatch pause` stopped
-                state = together: only on an epic, kuro works on it with `dispatch pair`, and nothing else starts on it;
+                state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
   card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
-                auto = the steps kuro allowed that are not used yet, and the hosts: `approve merge deploy server laptop`
+                auto = the steps the user allowed that are not used yet, and the hosts: `approve merge deploy server laptop`
 """
 
 import asyncio
@@ -164,7 +165,7 @@ def git(cwd, *argv):
 
 
 def lists(personal=False):
-    """Every list with a repo; `personal`: also kuro's own one, which no dispatcher works on."""
+    """Every list with a repo; `personal`: also the user's own one, which no dispatcher works on."""
     rows = [line.split("\t") for line in bd(None, "lists").splitlines()]
     return {row[0]: {"source": row[1], "checkout": row[2], "profile": row[3] or "default"} for row in rows if personal or row[0] != "personal"}
 
@@ -213,7 +214,7 @@ def settings_of(name):
 
 
 def merges(name):
-    """Whether kuro's go on a card in review merges its pull request."""
+    """Whether the user's go on a card in review merges its pull request."""
     return settings_of(name).get("ending") == "merge"
 
 
@@ -228,7 +229,7 @@ def steps(name, row, issue, place):
 
 
 def auto_of(issue):
-    """The steps kuro allowed that are not used yet, and the hosts of `deploy`."""
+    """The steps the user allowed that are not used yet, and the hosts of `deploy`."""
     words = meta(issue).get("auto", "").split()
     return {"steps": [w for w in words if w in STEPS], "hosts": [w for w in words if w not in STEPS]} if words else None
 
@@ -247,8 +248,8 @@ def with_said(issue, text):
     return f"{meta(issue)['said']}\n\n{text}" if "said" in meta(issue) else text
 
 
-def by_kuro(card_id, text):
-    return f"Kuro wrote on the card {card_id}:\n{text}"
+def by_user(card_id, text):
+    return f"The user wrote on the card {card_id}:\n{text}"
 
 
 def on_github(row):
@@ -272,7 +273,7 @@ def pair_lock(card_id):
 
 
 def pair_session(issue):
-    """The omp session kuro has or had on the card, if it was saved."""
+    """The omp session the user has or had on the card, if it was saved."""
     folder = pair_sessions(issue["id"], meta(issue)["since"])
     return max(folder.glob("*.jsonl"), key=lambda path: path.stat().st_mtime, default=None)
 
@@ -291,7 +292,7 @@ def paused():
 
 
 def own_pull_request(issue, row):
-    """The open or merged pull request of the card, if it is kuro's."""
+    """The open or merged pull request of the card, if it is the user's."""
     m = meta(issue)
     fields = ("-R", row["source"], "--json", "number,state,isDraft,author")
     if not on_github(row):
@@ -482,7 +483,7 @@ def profile_of(epic, row):
 
 
 def go(epic_id, finish, note=None, yes=False):
-    """`note`: kuro's permission, when he moved the card to Open."""
+    """`note`: the user's permission, when he moved the card to Open."""
     if finish is None and note is None:
         found = find_card(epic_id, up=True)
         if found.card["id"] == epic_id and found.card["column"] == "in_review" and all(c["status"] not in ("open", "planned", "in_progress") for c in found.children):
@@ -583,7 +584,7 @@ def ship(card_id, words):
 
 
 def approve(found, yes, hosts=()):
-    """Kuro looked at a card in review and it is good. `hosts`: the machines that get it after the merge."""
+    """The user looked at a card in review and it is good. `hosts`: the machines that get it after the merge."""
     name, row, _, epic, children, _ = found
     key = epic["id"]
     if any("worker" in meta(i) for i in (epic, *children)):
@@ -623,7 +624,7 @@ def approve(found, yes, hosts=()):
 
 
 def go_question(name, issue, hosts=()):
-    """What kuro is asked before his go on a card in review."""
+    """What the user is asked before his go on a card in review."""
     m = meta(issue)
     pr = f"#{m['pr']}" if "pr" in m else "its pull request"
     if merges(name):
@@ -676,7 +677,7 @@ def approve_plan(found):
     name, _, card, issue, *_ = found
     if name == "personal":
         sys.exit("dispatch: no agent works on the list personal, so its cards do not go to Open")
-    return go(epic_of(name, card, issue), None, note=f"Permission, {today()}: moved to Open by kuro on the board")
+    return go(epic_of(name, card, issue), None, note=f"Permission, {today()}: moved to Open by the user on the board")
 
 
 def epic_of(name, card, issue):
@@ -831,7 +832,7 @@ def pair_done(card_id):
         sys.exit(f"dispatch: {folder} has changes that are not committed")
     if git(folder, "rev-parse", "HEAD") != m["together"]:
         if left := [f"{c['id']} {c['title']} ({c['status']})" for c in children if c["status"] not in NOT_NEEDED]:
-            sys.exit(f"dispatch: close these first, or ask kuro whether to drop them: {', '.join(left)}")
+            sys.exit(f"dispatch: close these first, or ask the user whether to drop them: {', '.join(left)}")
         if on_github(row):
             git(folder, "push", "origin", m["branch"])
     bd(name, "update", card_id, "--set-metadata", f"done={text}")
@@ -886,7 +887,7 @@ def put(found, to, note=None, undone=False, fields=()):
         if "go" in m:
             moved["go"] = None
             if undone and place not in away:
-                note = f"Permission taken back, {today()}: moved to Planned by kuro on the board"
+                note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
     if place == "blocked" and to == "in_progress":
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
@@ -905,7 +906,7 @@ def find_list(issue_id, personal=False):
 
 
 def text_of(words):
-    """Kuro's text, from the arguments or stdin."""
+    """The user's text, from the arguments or stdin."""
     return " ".join(words) or ("" if sys.stdin.isatty() else sys.stdin.read())
 
 
@@ -922,7 +923,7 @@ def answer(item_id, words):
     name = find_list(item_id, personal=True)
     if bd_json(name, "show", item_id)[0]["status"] != "mine":
         sys.exit(f"dispatch: {item_id} is not an open question")
-    note = f"Skipped by kuro without an answer, {today()}" if skip else f"Answer from kuro, {today()}:\n{text}"
+    note = f"Skipped by the user without an answer, {today()}" if skip else f"Answer from the user, {today()}:\n{text}"
     bd(name, "update", item_id, "--append-notes", note, "--status", "closed")
     print(f"{item_id}: {'skipped' if skip else 'answered'}")
     return ring_command()
@@ -943,7 +944,7 @@ def comment(card_id, words):
     except (FileNotFoundError, ConnectionRefusedError):  # nobody else writes to its workers now
         for i in (issue, *children):
             if "worker" in meta(i):
-                bd(name, "update", i["id"], *metadata(i, {"said": with_said(i, by_kuro(card["id"], text))}))
+                bd(name, "update", i["id"], *metadata(i, {"said": with_said(i, by_user(card["id"], text))}))
         print(f"dispatch: the dispatcher of the profile {profile} is stopped; the agent reads the comment when it is back", file=sys.stderr)
         return 0
     except OSError:
@@ -1035,7 +1036,7 @@ def auto(card_id, words):
         sys.exit("dispatch: only deploy takes machines")
     if step == "off":
         finish, left = "review", None
-        note = f"Permission taken back, {today()}: auto off, by kuro"
+        note = f"Permission taken back, {today()}: auto off, by the user"
     else:
         allowed = steps(name, row, issue, card["column"])
         if step not in allowed:
@@ -1044,7 +1045,7 @@ def auto(card_id, words):
             hosts = machines(hosts)
         finish = "review" if step == "approve" else step
         left = " ".join([*allowed[: allowed.index(step) + 1], *hosts])
-        note = f"Permission, {today()}: auto {' '.join(words)}, by kuro"
+        note = f"Permission, {today()}: auto {' '.join(words)}, by the user"
     fields = {"auto": left, "finish": finish} | ({"go": finish} if "go" in meta(issue) else {})
     bd(name, "update", card_id, "--append-notes", note, *metadata(issue, fields))
     print(f"{card_id}: auto {left or 'off'}")
@@ -1067,7 +1068,7 @@ def why_not(step, name, row, card, names):
 
 
 QUICK_RULES = """
-Kuro's words are above. He has no planner on this and is not asked anything:
+The user's words are above. He has no planner on this and is not asked anything:
 - First look for work that already does this: open and merged PRs, branches, issues, this list. Found: build on it, or note it and stop.
 - Take the simplest choice and write it in the notes.
 - Delete data, accounts or secrets only when his words say so.
@@ -1127,7 +1128,7 @@ def status():
             if "profile" in meta(epic) and epic["status"] != "closed":
                 print(f"{epic['id']}  {profile_of(epic, row)}  {epic['title']}")
         for issue in bd_json(name, "list", "--status", "mine", "--limit", "0"):
-            print(f"{issue['id']}  waits for kuro  {issue['title']}")
+            print(f"{issue['id']}  waits for you  {issue['title']}")
     return 0
 
 
@@ -1392,7 +1393,7 @@ class Dispatcher:
         found = find_card(card_id)
         if owner(found.issue, found.row) != PROFILE:
             raise CommandError(f"{card_id} belongs to the dispatcher of the profile {owner(found.issue, found.row)}")
-        text = by_kuro(card_id, text)
+        text = by_user(card_id, text)
         for issue in (found.issue, *found.children):
             if "worker" not in meta(issue):
                 continue
@@ -1556,7 +1557,7 @@ class Dispatcher:
             self.report_stuck(still, query("list", "--all"), unclosed, ready)
         return waiting
 
-    # ------------------------------------------------ cards kuro took back
+    # ------------------------------------------------ cards the user took back
 
     def put_away(self, known, row):
         """Stops the workers of cards that are not released any more and closes the pull requests of dropped ones."""
@@ -1577,7 +1578,7 @@ class Dispatcher:
                 self.look_again(time.time() + 60)
 
     def approve_plans(self, known):
-        """Releases the plans that are ready and that kuro allowed to start without him."""
+        """Releases the plans that are ready and that the user allowed to start without him."""
         for issue in known.values():
             if issue["status"] not in ("planned", "open") or issue.get("parent") or not may_approve_itself(issue) or owner(issue, issue["repo"]) != PROFILE:
                 continue
@@ -1587,7 +1588,7 @@ class Dispatcher:
             if issue["issue_type"] == "epic" and not to_release(found.name, issue["id"]):
                 continue
             epic = bd_json(found.name, "show", epic_of(found.name, found.card, found.issue))[0]
-            note = f"Permission, {today()}: moved to Open by itself, as kuro allowed with auto approve"
+            note = f"Permission, {today()}: moved to Open by itself, as the user allowed with auto approve"
             release(found.name, found.row, epic, to_release(found.name, epic["id"]), meta(epic).get("finish") or "review", after_approval(epic), note)
             log(f"{epic['id']}: its plan is ready, released by auto approve")
             self.events.put(None)
@@ -1607,7 +1608,7 @@ class Dispatcher:
     # ------------------------------------------------ stuck features
 
     def report_stuck(self, epics, issues, unclosed, ready):
-        """A released feature that nothing moves becomes a question for kuro, which is then what it waits for. One in
+        """A released feature that nothing moves becomes a question for the user, which is then what it waits for. One in
         progress that waits only for something outside goes to Blocked instead."""
         from cards import column  # it imports this module
 
@@ -1677,7 +1678,7 @@ class Dispatcher:
         telegram(f"🟠 {epic['id']} is blocked: {epic['title']}\n\n{why}")
 
     def moves(self, epic, known, children, unclosed, ready):
-        """Whether anything the feature needs, directly or through dependencies, runs, can start or waits for kuro."""
+        """Whether anything the feature needs, directly or through dependencies, runs, can start or waits for the user."""
         todo = [epic["id"]]
         seen = set()
         while todo:
@@ -1704,7 +1705,7 @@ class Dispatcher:
             return True
         if self.keeps_failing(issue):
             return False
-        if issue["issue_type"] == "epic":  # in review: kuro has it
+        if issue["issue_type"] == "epic":  # in review: the user has it
             return state is not None or issue["status"] == "in_review" or (released(issue) and finished(children))
         if parent is None or not released(parent):
             return False
@@ -1759,7 +1760,7 @@ class Dispatcher:
         return [s for s in starts if s["alone"] or s["issue"] is holder or s["instead_of"]]
 
     def take_over(self, epic):
-        """Kuro is done with the changes he made with `pair`: from here on it is a feature like any other."""
+        """The user is done with the changes he made with `pair`: from here on it is a feature like any other."""
         lock = pair_lock(epic["id"])
         if not lock.take():  # its session is still open
             return self.look_again(time.time() + 10)
@@ -1776,7 +1777,7 @@ class Dispatcher:
             commits = git(folder, "log", "--reverse", "--format=- %h %s", f"{m['together']}..HEAD")
             text = f"{text.strip()}\n\nCommits:\n{commits}".strip()
             task = bd(epic["list"], "create", f"--title={title.strip()[:120]}", "--parent", epic["id"], "--body-file", "-", "--silent", stdin=text).strip()
-            bd(epic["list"], "close", task, "--reason", "Changed together with kuro")
+            bd(epic["list"], "close", task, "--reason", "Changed together with the user")
             log(f"{epic['id']}: changed together, {task}")
             self.update(epic, "--status", "open", **left)
             self.events.put(None)
@@ -1839,7 +1840,7 @@ class Dispatcher:
 
     def next_level(self, issue, level):
         if int(meta(issue).get("level", 0)) >= 2:
-            self.ask_kuro(issue)
+            self.ask_user(issue)
         else:
             self.replace(issue, level)
 
@@ -1849,7 +1850,7 @@ class Dispatcher:
         self.update(issue, *back, **self.forget() | {"level": level, "before": 1})
         self.events.put(None)
 
-    def ask_kuro(self, issue):
+    def ask_user(self, issue):
         epic = issue if issue["issue_type"] == "epic" else self.parent(issue)
         if "quick" in labels(epic):
             return self.stop_quick(epic, issue)
@@ -2092,7 +2093,7 @@ class Dispatcher:
             self.merging.take(wait=True)
             if paused():
                 return
-            self.finish_steps(self.fresh(epic), folder, children)  # kuro may have changed `go` meanwhile
+            self.finish_steps(self.fresh(epic), folder, children)  # the user may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] == "closed":  # one in review is red
                 telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
@@ -2166,7 +2167,8 @@ class Dispatcher:
                 self.add_fix(epic, "Checks on GitHub fail", f"{error}")
                 return False
         now = self.fresh(epic)
-        if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"]:  # kuro changed his mind during the checks
+        # the user may change his mind during the checks
+        if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"]:
             return False
         sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True

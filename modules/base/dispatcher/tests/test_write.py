@@ -79,7 +79,7 @@ def card(key):
 class Write(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for key, value in {"user.name": "kuro", "user.email": "kuro@localhost"}.items():
+        for key, value in {"user.name": "user", "user.email": "user@localhost"}.items():
             dispatcher.sh("git", "config", "--global", key, value)
         dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
         dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
@@ -196,7 +196,7 @@ class Write(unittest.TestCase):
                 self.loop.round()
                 self.assertEqual(len(self.workers.woken), 1)
                 message = self.workers.woken[0]
-                self.assertTrue(message.startswith(f"Kuro wrote on the card {epic}:\n{NASTY}\n\n"), message)
+                self.assertTrue(message.startswith(f"The user wrote on the card {epic}:\n{NASTY}\n\n"), message)
                 self.assertLess(message.index("and more"), message.index("the question" if state == "paused" else "You can go on"))
                 self.assertIsNone(field(task, "said"))
                 self.close_all()
@@ -208,7 +208,7 @@ class Write(unittest.TestCase):
         self.workers = FakeWorkers()
         self.loop = dispatcher.Dispatcher(self.workers)
         self.loop.wake_interrupted()
-        self.assertTrue(self.workers.woken[0].startswith(f"Kuro wrote on the card {epic}:\n{NASTY}\n\n"))
+        self.assertTrue(self.workers.woken[0].startswith(f"The user wrote on the card {epic}:\n{NASTY}\n\n"))
         self.assertIsNone(field(task, "said"))
 
     def test_comment_without_a_worker_is_in_the_first_message(self):
@@ -291,7 +291,7 @@ class Write(unittest.TestCase):
         self.refused("answer", question)
         self.ok("answer", question, "--skip")
         self.assertEqual(show(question)["status"], "closed")
-        self.assertIn("Skipped by kuro", show(question)["notes"])
+        self.assertIn("Skipped by the user", show(question)["notes"])
 
     # ------------------------------------------------ edit
 
@@ -409,7 +409,7 @@ class Write(unittest.TestCase):
         self.assertIn("Permission taken back", show(epic)["notes"].splitlines()[-1])
         self.assertEqual(self.ok("auto", epic), "off\n")
 
-    def test_auto_kept_when_kuro_approves_himself(self):
+    def test_auto_kept_when_the_user_approves_himself(self):
         epic, _ = self.epic("planned")
         self.ok("auto", epic, "deploy", "all")
         self.ok("move", epic, "open")

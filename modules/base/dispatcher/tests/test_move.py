@@ -187,7 +187,7 @@ class Move(unittest.TestCase):
         self.ok("move", epic, "open")
         now = show(epic)
         self.assertEqual((now["status"], status(task), now["metadata"]["go"]), ("open", "open", "merge"))
-        self.assertRegex(now["notes"], r"^Permission, \d+ \w+ \d{4}: moved to Open by kuro on the board$")
+        self.assertRegex(now["notes"], r"^Permission, \d+ \w+ \d{4}: moved to Open by the user on the board$")
         self.ok("undo", epic)
         now = show(epic)
         self.assertEqual((card(epic)["column"], status(task)), ("planned", "planned"))

@@ -1,4 +1,4 @@
-# Gives the tasks kuro released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `plan`,
+# Gives the tasks the user released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `plan`,
 # `pair`, `t`, `tm` and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
 {config, ...}: let
   inherit (config) username ompProfiles;

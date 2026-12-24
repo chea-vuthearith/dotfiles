@@ -186,7 +186,7 @@ class Follow(unittest.TestCase):
         texts = ["Use blue", "Use blue\n\nand not green", 'It says "no"?']
         for text in texts:
             bd("comments", "add", self.epic, text)
-        said = "\n\n".join(dispatcher.by_kuro(self.epic, text) for text in texts)
+        said = "\n\n".join(dispatcher.by_user(self.epic, text) for text in texts)
         self.work(path, state="parked", said=said)
         until = time.monotonic() + 10
         while (head := self.line(child, 5))["waiting"] != texts and time.monotonic() < until:

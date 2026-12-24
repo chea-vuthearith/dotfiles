@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import cards
-from dispatcher import RUNTIME, STATES, CommandError, by_kuro, find_card, meta
+from dispatcher import RUNTIME, STATES, CommandError, by_user, find_card, meta
 
 LAST = 200  # entries of a transcript that is opened
 TOGETHER = "you + worker"
@@ -152,7 +152,7 @@ def written(message, card):
     found = {}
     for comment in card["comments"]:
         text = comment["text"].rstrip()
-        place = f"{message}\n".find(by_kuro(card["id"], text) + "\n")
+        place = f"{message}\n".find(by_user(card["id"], text) + "\n")
         if place >= 0 and len(text) > len(found.get(place, "")):
             found[place] = text
     return [found[place] for place in sorted(found)]

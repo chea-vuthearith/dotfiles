@@ -1,7 +1,7 @@
 """The cards of the board, made from the lists in Beads. A card is an epic with the tasks below it, or a task without a
-parent. moves() has every move kuro may make. Metadata read here and written elsewhere:
+parent. moves() has every move the user may make. Metadata read here and written elsewhere:
   from      the column before the last move
-  review    what a card in review waits for, such as `coworker review` or `QA`; without it, for kuro's look
+  review    what a card in review waits for, such as `coworker review` or `QA`; without it, for the user's look
   pr        number of its pull request
 """
 
@@ -35,7 +35,7 @@ from dispatcher import (
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
-OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not kuro's tags
+OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not the user's tags
 FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this round of comments
 WORKING = ("open", "in_progress", "blocked")
 
@@ -93,7 +93,7 @@ def cards(name, row, issues):
 
 
 def is_tag(label):
-    """Whether a label is one of kuro's own."""
+    """Whether a label is one of the user's own."""
     return label not in OWN_LABELS and not FEEDBACK.fullmatch(label)
 
 
@@ -105,7 +105,7 @@ def card(name, row, issue, children, known):
     """The card, with its place inside its column."""
     m = meta(issue)
     place = column(issue, children)
-    red = needs_kuro(issue, children, place, known)
+    red = needs_user(issue, children, place, known)
     wait = waits(issue, children, place, known)
     profile = wanted_profile(issue, row)
     pr = m.get("pr")
@@ -167,7 +167,7 @@ def unfinished(issue, known):
     return [known[key] for key in blockers(issue) if key in known and known[key]["status"] != "closed"]
 
 
-def needs_kuro(issue, children, place, known):
+def needs_user(issue, children, place, known):
     if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
         return "Approve the plan for the feedback"
     if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
@@ -250,7 +250,7 @@ def agent(issues):
 
 
 def moves(card):
-    """Where kuro may put the card, and what that does."""
+    """Where the user may put the card, and what that does."""
     place = card["column"]
     if place == "closed":
         return []

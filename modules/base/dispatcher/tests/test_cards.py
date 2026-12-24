@@ -141,7 +141,7 @@ class Table(unittest.TestCase):
 
     def test_what_a_card_holds(self):
         found = made(
-            epic("open", GO | {"pr": 7}, labels=["quick", "nice"], comments=[{"author": "kuro", "created_at": "now", "text": "a\nb"}]),
+            epic("open", GO | {"pr": 7}, labels=["quick", "nice"], comments=[{"author": "user", "created_at": "now", "text": "a\nb"}]),
             issue("a", "in_progress", "e", metadata={"worker": "a-1", "state": "running", "since": 1}),
             issue("deep", "open", "a"),
             issue("q", "mine", "e", description="1 or 2?"),
@@ -154,7 +154,7 @@ class Table(unittest.TestCase):
         self.assertEqual({t["id"]: t["state"] for t in card["tasks"]}, {"a": "in_progress", "deep": "open", "q": "mine"})
         self.assertEqual([(i["id"], i["from"], i["says"], i["verdict"]) for i in card["items"]], [("q", None, "Q\n\n1 or 2?", None), ("f", "tester", "F", "fix")])
         self.assertEqual(card["agent"], {"name": "a-1", "state": "running", "transcript": None})
-        self.assertEqual(card["comments"], [{"who": "kuro", "when": "now", "text": "a\nb"}])
+        self.assertEqual(card["comments"], [{"who": "user", "when": "now", "text": "a\nb"}])
 
     def test_which_questions_take_an_answer(self):
         card = made(epic("planned"), issue("q", "mine", "e"), issue("f", "planned", "e", labels=["feedback"]))["e"]

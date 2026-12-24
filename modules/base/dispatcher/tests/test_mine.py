@@ -1,4 +1,4 @@
-"""What only kuro can do has the status `mine`: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_mine.py'"""
+"""What only the user can do has the status `mine`: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_mine.py'"""
 
 import json
 import os
@@ -111,7 +111,7 @@ class Mine(unittest.TestCase):
         bd("update", task, "-s", "mine")
         self.loop.round()
         self.assertEqual((self.workers.started, self.workers.woken), ([task.replace(".", "-")], []))
-        self.assertEqual(self.loop.still, {})  # waiting for kuro is not stuck
+        self.assertEqual(self.loop.still, {})  # waiting for the user is not stuck
 
     def test_a_review_does_not_pass_over_a_question(self):
         bd("close", self.task("task", "planned"))
@@ -121,7 +121,7 @@ class Mine(unittest.TestCase):
         self.loop.reviewed(epic, "pass", lambda *argv: dispatcher.bd_json("repo", *argv, "--limit", "0"))
         self.assertIn("needs all tasks closed", json.loads(bd("show", self.epic, "--json"))[0]["metadata"]["question"])
 
-    def test_a_stuck_feature_asks_kuro_once(self):
+    def test_a_stuck_feature_asks_the_user_once(self):
         self.task("after", "planned", "--deps", self.task("blocker", "dropped"))
         self.go()
         self.loop.round()
