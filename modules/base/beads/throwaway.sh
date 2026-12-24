@@ -32,6 +32,8 @@ export HOME=$THROWAWAY/home BEADS_DOLT_SERVER_PORT=$port
 export XDG_DATA_HOME=$HOME/.local/share XDG_CONFIG_HOME=$HOME/.config XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
 export DISPATCHER_STATE=$THROWAWAY/state DISPATCHER_RUNTIME=$THROWAWAY/run DISPATCHER_UNIT=beads-throwaway.service
 export DISPATCHER_HOST DISPATCHER_PROFILES="default personal"
+# the dispatcher restarts its unit above this, and it measures the session the test runs in
+export DISPATCHER_MAX_SESSION_MB=1000000
 DISPATCHER_HOST=$(uname -n)
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
 mkdir -p "$HOME" "$THROWAWAY/bin" "$DISPATCHER_STATE" "$DISPATCHER_RUNTIME"

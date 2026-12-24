@@ -16,7 +16,6 @@ if "THROWAWAY" not in os.environ:
     os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
 os.environ.setdefault("DISPATCHER_PROFILE", "default")
 os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
-os.environ["DISPATCHER_MAX_SESSION_MB"] = "1000000"  # a worker runs this inside a session that may be near the limit
 sys.path.insert(0, str(HERE.parent))
 sys.dont_write_bytecode = True
 import cards  # noqa: E402
