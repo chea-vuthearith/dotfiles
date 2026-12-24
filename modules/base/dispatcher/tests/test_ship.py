@@ -1,0 +1,310 @@
+"""`dispatch ship` and the deploy after a merge: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_ship.py'"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+if "THROWAWAY" not in os.environ:
+    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
+    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+os.environ["DISPATCHER_PROFILE"] = "default"
+os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
+os.environ["DISPATCHER_MAX_SESSION_MB"] = "1000000"  # a worker runs this inside a session that may be near the limit
+sys.path.insert(0, str(HERE.parent))
+sys.dont_write_bytecode = True
+import dispatcher  # noqa: E402
+
+THROWAWAY = Path(os.environ["THROWAWAY"])
+CALLS = THROWAWAY / "calls.log"
+REPO = Path(os.environ["HOME"]) / "repo"
+LIST = Path(os.environ["XDG_DATA_HOME"]) / "beads/lists/repo"
+DEPLOY = HERE.parents[3] / "scripts/deploy.sh"
+# The desktop is up when the file `up` exists, a machine is off when `off-NAME` exists, and `deploy-NAME` holds the exit
+# status and the last line of its deploy-main.
+STUBS = {
+    "gh": """
+echo "gh $*" >>"$CALLS"
+if [[ "$1 $2" == "pr list" ]]; then
+  echo '[{"number": 12, "state": "OPEN", "isDraft": true, "author": {"login": "chea-vuthearith"}}]'
+fi""",
+    "hostname": "echo server",
+    "deploy-main": """
+host=${1:-server}
+echo "deploy-main $host" >>"$CALLS"
+[[ -e $THROWAWAY/deploy-$host ]] || exit 0
+read -r code line <"$THROWAWAY/deploy-$host"
+echo "$line" >&2
+exit "$code" """,
+    "ssh": """
+while [[ $1 == -* ]]; do
+  if [[ $1 == -o ]]; then shift; fi
+  shift
+done
+[[ ! -e $THROWAWAY/off-$1 ]] || exit 255
+case $2 in
+  true) ;;
+  deploy-main) exec deploy-main "$1" ;;
+  *) exit 99 ;;
+esac""",
+    "tailscale": """
+echo "desktop: $4" >>"$CALLS"
+[[ -e $THROWAWAY/up ]] || exit 1
+case $4 in
+  "read -r up"*) date +%s ;;
+  *is-active*) echo inactive ;;
+esac""",
+    "wake-desktop": """
+echo wake-desktop >>"$CALLS"
+touch "$THROWAWAY/up" """,
+    # runs what the unit dispatch-deploy@ runs
+    "systemctl": f"""
+case "$*" in
+  "--user start dispatch-deploy@"*)
+    echo start >>"$CALLS"
+    id=${{3#dispatch-deploy@}}
+    files=$DISPATCHER_STATE/deploy/${{id%.service}}
+    . "$files.env"
+    bash {DEPLOY} --report "$files.report" $HOSTS ;;
+  "--user show "*) echo inactive ;;
+  *) exit 99 ;;
+esac""",
+}
+
+
+class FakeWorkers:
+    jobs = {}
+
+    def own_job(self, worker):
+        return False
+
+
+def bd(*argv):
+    return dispatcher.bd("repo", *argv).strip()
+
+
+def show(issue):
+    return dispatcher.bd_json("repo", "show", issue)[0]
+
+
+class Ship(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ["CALLS"] = str(CALLS)
+        for name, text in STUBS.items():
+            path = THROWAWAY / "bin" / name
+            path.write_text(f"#!{shutil.which('bash')}\n{text.strip()}\n")
+            path.chmod(0o755)
+            assert shutil.which(name) == str(path), f"the real {name} would run"
+        remote = THROWAWAY / "remote.git"
+        dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
+        dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
+        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.git(REPO, "remote", "add", "origin", str(remote))
+        dispatcher.git(REPO, "push", "-q", "-u", "origin", "main")
+        dispatcher.git(REPO, "remote", "set-head", "origin", "main")
+
+    def setUp(self):
+        for profile in dispatcher.PROFILES:
+            (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)
+        self.loop = dispatcher.Dispatcher(FakeWorkers())
+        self.loop.waiting.take()
+        self.addCleanup(self.loop.waiting.free)
+        for path in (THROWAWAY / "up", *THROWAWAY.glob("off-*"), *THROWAWAY.glob("deploy-*")):
+            path.unlink(missing_ok=True)
+        CALLS.write_text("")
+        (THROWAWAY / "telegram-send.log").write_text("")
+        self.project()
+        self.epic = self.reviewable()
+
+    def project(self, source=dispatcher.DEPLOY_REPO, ending="merge"):
+        (LIST / "source").write_text(f"{source}\n")
+        (LIST / "settings.json").write_text(json.dumps({"ending": ending}))
+
+    def reviewable(self):
+        """A finished feature in review, with a commit on its branch."""
+        epic = bd("create", self.id().rsplit(".", 1)[-1], "-t", "epic", "-s", "planned", "--silent")
+        self.addCleanup(bd, "update", epic, "-s", "closed", "--force")
+        bd("create", "task", "--parent", epic, "-s", "closed", "--silent")
+        issue = show(epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        folder = Path(self.loop.folder(issue))
+        (folder / f"{epic}.txt").write_text("work")
+        dispatcher.git(folder, "add", ".")
+        dispatcher.git(folder, "commit", "-q", "-m", "work")
+        bd("update", epic, "-s", "in_review", "--set-metadata", "go=review", "--set-metadata", "pr=12")
+        return epic
+
+    def dispatch(self, *argv):
+        done = subprocess.run([sys.executable, HERE.parent / "dispatcher.py", *argv], stdin=subprocess.DEVNULL, text=True, capture_output=True)
+        return done.stdout + done.stderr
+
+    def ship(self, *hosts):
+        text = self.dispatch("ship", self.epic, *hosts, "--yes")
+        self.assertIn("is being merged, then main is deployed to", text)
+        self.look()
+
+    def look(self):
+        self.loop.round()
+        self.loop.finisher.submit(lambda: None).result()
+
+    def calls(self, *words):
+        return [line for line in CALLS.read_text().splitlines() if line.startswith(words or "")]
+
+    def comments(self):
+        return [c["text"].strip() for c in dispatcher.bd_json("repo", "comments", self.epic)]
+
+    def cards_for_the_user(self):
+        found = [i for i in dispatcher.bd_json("repo", "list", "--all", "--limit", "0") if i["status"] == "mine"]
+        for issue in found:
+            self.addCleanup(bd, "update", issue["id"], "-s", "closed", "--force")
+        return found
+
+    def assert_untouched(self):
+        self.assertEqual(show(self.epic)["status"], "in_review")
+        self.look()
+        self.assertEqual(self.calls("gh pr merge", "deploy-main", "start", "wake-desktop"), [])
+
+    # ------------------------------------------------ the machines
+
+    def test_one_host(self):
+        self.ship("server")
+        self.assertEqual(show(self.epic)["status"], "closed")
+        order = [line.split(" --")[0].split(" feat")[0] for line in self.calls("gh pr merge", "start", "deploy-main")]
+        self.assertTrue(order[0].startswith("gh pr merge"), order)
+        self.assertEqual(order[1:], ["start", "deploy-main server"])
+        self.assertEqual(self.calls("wake-desktop", "desktop"), [])
+        self.assertEqual(self.comments(), ["Deploy of main:\n- server: done"])
+        self.assertEqual(self.cards_for_the_user(), [])
+
+    def test_two_hosts(self):
+        self.ship("server", "laptop")
+        self.assertEqual(self.calls("deploy-main"), ["deploy-main server", "deploy-main laptop"])
+        self.assertEqual(self.calls("wake-desktop", "desktop"), [])
+        self.assertEqual(self.comments(), ["Deploy of main:\n- server: done\n- laptop: done"])
+
+    def test_all_wakes_the_desktop_first_and_powers_it_off(self):
+        self.ship("all")
+        self.assertEqual(self.calls("deploy-main", "wake-desktop"), ["wake-desktop", "deploy-main desktop", "deploy-main server", "deploy-main laptop"])
+        self.assertEqual(self.calls()[-1], "desktop: systemctl poweroff")
+        self.assertEqual(show(self.epic)["status"], "closed")
+
+    def test_a_desktop_that_was_on_stays_on(self):
+        (THROWAWAY / "up").touch()
+        self.ship("desktop")
+        self.assertEqual(self.calls("deploy-main", "wake-desktop"), ["deploy-main desktop"])
+        self.assertNotIn("desktop: systemctl poweroff", self.calls())
+
+    def test_a_deploy_without_names_leaves_the_desktop_alone(self):
+        bd("update", self.epic, "-s", "open", "--set-metadata", "go=deploy", "--set-metadata", "reviewed=" + self.head())
+        self.look()
+        self.assertEqual(self.calls("deploy-main"), ["deploy-main server", "deploy-main laptop"])
+        self.assertEqual(self.calls("wake-desktop", "desktop"), [])
+
+    def head(self):
+        return dispatcher.git(show(self.epic)["metadata"]["worktree"], "rev-parse", "HEAD")
+
+    # ------------------------------------------------ refused
+
+    def test_an_unknown_host_merges_nothing(self):
+        for hosts in (["toaster"], ["server", "toaster"], ["all", "server"], []):
+            with self.subTest(hosts):
+                self.assertIn("names of machines", self.dispatch("ship", self.epic, *hosts, "--yes"))
+        self.assert_untouched()
+
+    def test_other_projects_are_refused(self):
+        self.project(source=f"{dispatcher.OWNER}/repo")
+        self.assertIn("only chea-vuthearith/dotfiles can be deployed", self.dispatch("ship", self.epic, "server", "--yes"))
+        self.project(ending="ready")
+        self.assertIn("without a merge", self.dispatch("ship", self.epic, "server", "--yes"))
+        self.assert_untouched()
+
+    def test_it_asks_first_and_only_in_review(self):
+        text = self.dispatch("ship", self.epic, "server", "desktop")
+        self.assertIn("deploy it to server, desktop and close the card? The desktop is woken", text)
+        self.assertNotIn("woken", self.dispatch("ship", self.epic, "server"))
+        self.assert_untouched()
+        bd("update", self.epic, "-s", "deferred")
+        self.assertIn("is in Deferred", self.dispatch("ship", self.epic, "server", "--yes"))
+
+    # ------------------------------------------------ results
+
+    def test_a_laptop_that_is_off_does_not_stop_the_server(self):
+        (THROWAWAY / "off-laptop").touch()
+        self.ship("laptop", "server")
+        self.assertEqual(self.calls("deploy-main"), ["deploy-main server"])
+        self.assertEqual(show(self.epic)["status"], "closed")
+        self.assertIn("- laptop: unreachable", self.comments()[0])
+        self.assertIn("- server: done", self.comments()[0])
+        [made] = self.cards_for_the_user()
+        self.assertEqual((made["title"], made.get("parent")), ("Deploy main to laptop: unreachable", None))
+        self.look()
+        self.assertEqual(self.calls("start"), ["start"])
+
+    def test_failed_and_half_done_name_the_reason(self):
+        (THROWAWAY / "deploy-server").write_text("1 deploy-main: failed; the running system is unchanged\n")
+        (THROWAWAY / "deploy-laptop").write_text("3 deploy-main: half done; /home/x was left as it is\n")
+        self.ship("server", "laptop")
+        self.assertEqual(show(self.epic)["status"], "closed")
+        made = {i["title"]: i["description"] for i in self.cards_for_the_user()}
+        self.assertEqual(sorted(made), ["Deploy main to laptop: half done", "Deploy main to server: failed"])
+        self.assertIn("failed; the running system is unchanged", made["Deploy main to server: failed"])
+        self.assertIn("half done; the system is deployed, but /home/x was left", made["Deploy main to laptop: half done"])
+
+    def test_a_restarted_dispatcher_waits_and_does_not_deploy_again(self):
+        """The deploy of the server restarts the dispatcher."""
+        bd("update", self.epic, "-s", "open", "--set-metadata", "go=deploy", "--set-metadata", "merged=1", "--set-metadata", "deploy=9999999999", "--set-metadata", "auto=merge deploy server laptop")
+        dispatcher.DEPLOYS.mkdir(parents=True, exist_ok=True)
+        report = dispatcher.DEPLOYS / f"{self.epic}.report"
+        states = iter(["activating\n", "inactive\n"])
+        real = dispatcher.sh
+
+        def sh(*argv, **options):
+            return next(states) if argv[:3] == ("systemctl", "--user", "show") else real(*argv, **options)
+
+        with patch.object(dispatcher, "sh", sh), patch.object(dispatcher.time, "sleep", lambda _: report.write_text("server: done\n")):
+            self.look()
+        self.assertEqual(self.calls("start", "deploy-main", "gh pr merge"), [])
+        self.assertEqual(show(self.epic)["status"], "closed")
+        self.assertIn("- server: done\n- laptop: failed; the deploy stopped before", self.comments()[0])
+        self.assertEqual([i["title"] for i in self.cards_for_the_user()], ["Deploy main to laptop: failed"])
+
+    def test_a_failed_cleanup_does_not_report_twice(self):
+        folder = Path(show(self.epic)["metadata"]["worktree"])
+        self.assertIn("is being merged", self.dispatch("ship", self.epic, "server", "--yes"))
+        real = dispatcher.sh
+
+        def sh(*argv, **options):
+            if argv[0] == "wt" and "remove" in argv:
+                raise dispatcher.CommandError("no")
+            return real(*argv, **options)
+
+        with patch.object(dispatcher, "sh", sh):
+            self.look()
+        self.assertEqual(show(self.epic)["status"], "open")
+        self.loop.failed.clear()
+        self.look()
+        self.assertEqual((show(self.epic)["status"], folder.exists()), ("closed", False))
+        self.assertEqual((len(self.comments()), self.calls("start")), (1, ["start"]))
+
+    # ------------------------------------------------ merge conflicts
+
+    def test_both_conflicts_say_when_to_ask_the_user(self):
+        rule = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
+        issue = show(self.epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        task = {"id": "x", "labels": ["parallel"], "metadata": {"worktree": "/x", "branch": "other"}}
+        with patch.object(self.loop, "merge_into", return_value=False), patch.object(self.loop, "add_fix") as add_fix, patch.object(self.loop, "update"):
+            self.loop.merge(issue, issue["metadata"]["worktree"], [], "branch", "main")
+            self.loop.complete(issue, [task])
+        self.assertEqual(add_fix.call_count, 2)
+        for call in add_fix.call_args_list:
+            self.assertIn(rule, call.args[2])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,8 @@
   dispatch go EPIC [FINISH]         release a planned feature; FINISH: review (default), merge or deploy
   dispatch go CARD [--yes]          for one in review: kuro looked and it is good. Merges its pull request where the project's
                                     settings.json has `"ending": "merge"`, else only takes it out of draft. Asks first
+  dispatch ship CARD HOST... [--yes]
+                                    the same, then deploys main to exactly these machines, or `all`. Only for this repo
   dispatch move CARD COLUMN [REASON]
                                     the moves kuro may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
@@ -41,6 +43,7 @@ subagents of that session. Each reads all lists and touches only the epics it ow
 time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = kuro's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
                 merged = 1; fixes = tasks added by failed merges; pr = its pull request;
+                deploy = when its deploy began, then `reported`: it is started once and never again by itself;
                 profile = kuro's choice for this epic; runs_on = the profile whose service owns it. Only that service
                 changes runs_on, while none of the epic's workers runs, so there is always exactly one owner
   task or epic  worker = name of the subagent; state = running | waiting (blocked, keeps the worktree) |
@@ -88,12 +91,15 @@ HOSTS = ("server", "laptop", "desktop")
 PROFILES = os.environ["DISPATCHER_PROFILES"].split()  # every omp profile, from ../ai/profiles.nix
 PROFILE = os.environ.get("DISPATCHER_PROFILE")  # the service's own
 STATES = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/dispatcher")  # a folder per profile
+DEPLOYS = STATES / "deploy"  # ID.env and ID.report of the unit dispatch-deploy@ID, see ../dispatcher.nix
+DEPLOY_TIME = 4 * 3600
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
 HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
+KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
@@ -451,7 +457,7 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "merged", "fixes", "review", "from", "to", "back"))
+    fields = dict.fromkeys(("reviewed", "merged", "deploy", "fixes", "review", "from", "to", "back"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if note:
         fields |= {"from": "planned", "to": "open"}
@@ -494,8 +500,30 @@ def find_card(card_id, up=False):
     return Found(name, row, cards.card(name, row, known[home], children, known)[1], known[home], children, known)
 
 
-def approve(found, yes):
-    """Kuro looked at a card in review and it is good."""
+def machines(words):
+    hosts = list(HOSTS) if words == ["all"] else list(dict.fromkeys(words))
+    if not hosts or set(hosts) - set(HOSTS):
+        sys.exit(f"dispatch: deploy needs the names of machines: {', '.join(HOSTS)}, or all")
+    return hosts
+
+
+def ship(card_id, words):
+    from cards import NAMES  # it imports this module
+
+    hosts = machines([word for word in words if word != "--yes"])
+    found = find_card(card_id)
+    source = found.row["source"]
+    if source != DEPLOY_REPO:
+        sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
+    if not merges(found.name):
+        sys.exit(f"dispatch: {source} is set to end without a merge, so its cards are not deployed")
+    if found.card["column"] != "in_review":
+        sys.exit(f"dispatch: {card_id} is in {NAMES[found.card['column']]}; only a card in In review can be merged and deployed")
+    return approve(found, "--yes" in words, hosts)
+
+
+def approve(found, yes, hosts=()):
+    """Kuro looked at a card in review and it is good. `hosts`: the machines that get it after the merge."""
     name, row, _, epic, children, _ = found
     key = epic["id"]
     if any("worker" in meta(i) for i in (epic, *children)):
@@ -516,7 +544,7 @@ def approve(found, yes):
         if there and git(folder, "status", "--porcelain"):
             sys.exit(f"dispatch: {folder} has changes that are not committed, so they would not be merged")
         head = git(folder, "rev-parse", "HEAD") if there else git(row["checkout"], "rev-parse", m["branch"])
-    confirm(go_question(name, epic), yes)
+    confirm(go_question(name, epic, hosts), yes)
     fields = dict.fromkeys(("from", "to", "back")) | {"pr": pr["number"]}
     if not merge:
         if pr["isDraft"]:
@@ -525,18 +553,24 @@ def approve(found, yes):
         print(f"{key}: #{pr['number']} is out of draft and waits for coworker review")
         return ring_command()
     # The loop merges it like a released feature; `reviewed` tells it that this commit needs no agent review.
-    fields |= dict.fromkeys(("merged", "fixes", "review")) | {"go": "merge", "reviewed": head, "runs_on": owner(epic, row)}
+    fields |= dict.fromkeys(("merged", "deploy", "fixes", "review")) | {"go": "merge", "reviewed": head, "runs_on": owner(epic, row)}
+    if hosts:
+        fields |= {"go": "deploy", "auto": " ".join(["merge", "deploy", *hosts])}
     bd(name, "update", key, "--status", "open", *metadata(epic, fields))
-    print(f"{key}: #{pr['number']} is being merged")
+    print(f"{key}: #{pr['number']} is being merged" + (f", then main is deployed to {', '.join(hosts)}" if hosts else ""))
     return ring_command()
 
 
-def go_question(name, issue):
+def go_question(name, issue, hosts=()):
     """What kuro is asked before his go on a card in review."""
     m = meta(issue)
     pr = f"#{m['pr']}" if "pr" in m else "its pull request"
     if merges(name):
-        return f"Merge {pr} into {m.get('base', 'the main branch')} and close the card?"
+        base = m.get("base", "the main branch")
+        if hosts:
+            wake = " The desktop is woken if it is off." if "desktop" in hosts else ""
+            return f"Merge {pr} into {base}, deploy it to {', '.join(hosts)} and close the card?{wake}"
+        return f"Merge {pr} into {base} and close the card?"
     return f"Take {pr} out of draft for coworker review? It is not merged."
 
 
@@ -946,9 +980,7 @@ def auto(card_id, words):
         if step not in allowed:
             sys.exit(f"dispatch: {why_not(step, name, row, card, NAMES)}")
         if step == "deploy":
-            hosts = list(HOSTS) if hosts == ["all"] else list(dict.fromkeys(hosts))
-            if not hosts or set(hosts) - set(HOSTS):
-                sys.exit(f"dispatch: deploy needs the names of machines: {', '.join(HOSTS)}, or all")
+            hosts = machines(hosts)
         finish = "review" if step == "approve" else step
         left = " ".join([*allowed[: allowed.index(step) + 1], *hosts])
         note = f"Permission, {today()}: auto {' '.join(words)}, by kuro"
@@ -1826,7 +1858,7 @@ class Dispatcher:
             if "parallel" in labels(task) and "worktree" in meta(task) and "merged" not in meta(task):
                 task = task | {"list": epic["list"], "repo": epic["repo"]}
                 if not self.merge_into(folder, meta(task)["branch"]):
-                    self.add_fix(epic, f"Merge {meta(task)['branch']} into {meta(epic)['branch']}", "The two branches conflict. Merge them so that both changes keep working.")
+                    self.add_fix(epic, f"Merge {meta(task)['branch']} into {meta(epic)['branch']}", f"The two branches conflict. Merge them so that both changes keep working. {KEEP_BOTH}")
                     self.update(task, merged=1)
                     return []
                 self.update(task, merged=1)
@@ -1910,10 +1942,10 @@ class Dispatcher:
                     return None
             self.update(epic, merged=1)
 
-        if goal == "deploy" and not self.deploy(epic, folder):
-            return self.to_review(epic)
+        if goal == "deploy":
+            self.deploy(epic)
         sh("wt", "-C", folder, "remove", "--foreground")
-        return self.update(epic, "--status", "closed", worktree=None, auto=None)
+        return self.update(epic, "--status", "closed", worktree=None, auto=None, deploy=None)
 
     def to_review(self, epic):
         """False when kuro took the card back or changed how it ends meanwhile."""
@@ -1926,7 +1958,7 @@ class Dispatcher:
     def merge(self, epic, folder, children, branch, base):
         git(folder, "fetch", "--quiet", "origin")
         if not self.merge_into(folder, f"origin/{base}"):
-            self.add_fix(epic, f"Update the branch to {base}", f"origin/{base} conflicts with the branch. Merge it so that both changes keep working.")
+            self.add_fix(epic, f"Update the branch to {base}", f"origin/{base} conflicts with the branch. Merge it so that both changes keep working. {KEEP_BOTH}")
             return False
         head = git(folder, "rev-parse", "HEAD")
         self.update(epic, reviewed=head)
@@ -1950,23 +1982,46 @@ class Dispatcher:
         sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True
 
-    def deploy(self, epic, folder):
-        """The deploy restarts this service, so it is a unit of its own (dispatch-deploy@); starting it again joins it."""
-        if hosts := (auto_of(epic) or {}).get("hosts"):
-            # the unit below deploys to every machine and wakes the desktop, which kuro did not allow here
-            telegram(f"🟠 {epic['id']} is merged but not deployed: a deploy to chosen machines ({', '.join(hosts)}) does not exist yet: {epic['title']}")
-            return False
-        if not shutil.which("deploy-main"):
-            telegram(f"🟠 {epic['id']} is merged but not deployed, the deploy job is not installed yet: {epic['title']}")
-            return False
-        unit = f"dispatch-deploy@{sh('systemd-escape', '--path', folder).strip()}.service"
-        try:
-            sh("systemctl", "--user", "start", unit, timeout=4 * 3600)
-            return True
-        except CommandError:
-            result = sh("journalctl", "--user", "--unit", unit, "--identifier", "bash", "--output", "cat", "--lines", "8")
-            telegram(f"🔴 {epic['id']} is merged, but the deploy failed or is half done: {epic['title']}\n\n{result}")
-            return False
+    def deploy(self, epic):
+        """Deploys main once and writes the result of each machine on the card. The deploy may restart this service, so it
+        is a unit of its own, and the next service only waits for its end."""
+        if meta(epic).get("deploy") == "reported":
+            return
+        key = epic["id"]
+        # The desktop is off on purpose, so only naming it allows waking it.
+        hosts = (auto_of(epic) or {}).get("hosts") or [host for host in HOSTS if host != "desktop"]
+        unit = f"dispatch-deploy@{key}.service"
+        report = DEPLOYS / f"{key}.report"
+        if "deploy" not in meta(epic):
+            DEPLOYS.mkdir(parents=True, exist_ok=True)
+            report.unlink(missing_ok=True)
+            (DEPLOYS / f"{key}.env").write_text(f'HOSTS="{" ".join(hosts)}"\n')
+            began = int(time.time())
+            self.update(epic, deploy=began)
+            try:
+                sh("systemctl", "--user", "start", unit, timeout=DEPLOY_TIME)
+            except CommandError as error:  # also when only one machine failed; the report says which
+                log(f"{key}: {error}")
+        else:
+            began = int(meta(epic)["deploy"])
+        missing = "failed; the deploy stopped before this machine had a result"
+        while sh("systemctl", "--user", "show", "--property", "ActiveState", "--value", unit).strip() in ("activating", "deactivating"):
+            if time.time() > began + DEPLOY_TIME:
+                missing = f"failed; no end after {DEPLOY_TIME // 3600} hours, the deploy may still be running"
+                break
+            time.sleep(5)
+        lines = report.read_text().splitlines() if report.exists() else []
+        found = dict(line.split(": ", 1) for line in lines)
+        results = {host: found.get(host, missing) for host in hosts}
+        text = "\n".join(f"- {host}: {result}" for host, result in results.items())
+        bd(epic["list"], "comments", "add", key, "--file", "-", stdin=f"Deploy of main:\n{text}")
+        failed = {host: result for host, result in results.items() if result != "done"}
+        for host, result in failed.items():
+            about = f"{key} ({epic['title']}) is merged, but the deploy to {host} is not done: {result}\n\nIt is not tried again by itself. All output, on the server: journalctl --user -u {unit}"
+            bd(epic["list"], "create", f"Deploy main to {host}: {result.partition(';')[0]}", "--status", "mine", "--description", about)
+        self.update(epic, deploy="reported")
+        if failed:
+            telegram(f"🔴 {key} is merged, but not deployed everywhere: {epic['title']}\n\n{text}")
 
 
 class Workers:
@@ -2102,7 +2157,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag")
 
 
 def main():
@@ -2121,6 +2176,8 @@ def command():
             return go(card, None, yes=True)
         case ["go", epic, *finish] if len(finish) < 2:
             return go(epic, finish[0] if finish else None)
+        case ["ship", card, *words]:
+            return ship(card, words)
         case ["move", card, column, *reason]:
             return move(card, column, reason)
         case ["undo", card]:

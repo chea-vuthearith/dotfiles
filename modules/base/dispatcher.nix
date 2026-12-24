@@ -115,18 +115,17 @@ in {
             };
           })
         // {
-          # Started by the dispatcher for `finish = deploy`; %I is the feature's worktree. A unit of its own, because
-          # the deploy restarts the dispatcher.
+          # Started by the dispatcher after a merge; %i is the card, and its .env names the machines. A unit of its own,
+          # because the deploy restarts the dispatcher.
           "dispatch-deploy@" = {
             Unit = {
-              Description = "Deploy main from %I";
+              Description = "Deploy main for %i";
               X-SwitchMethod = "keep-old";
             };
             Service = {
               Type = "oneshot";
-              RemainAfterExit = true;
-              WorkingDirectory = "/%I";
-              ExecStart = "${pkgs.bash}/bin/bash scripts/deploy.sh";
+              EnvironmentFile = "%S/dispatcher/deploy/%i.env";
+              ExecStart = "${pkgs.bash}/bin/bash ${../../scripts/deploy.sh} --report %S/dispatcher/deploy/%i.report $HOSTS";
               Environment = [path];
             };
           };

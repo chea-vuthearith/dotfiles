@@ -441,14 +441,6 @@ class Write(unittest.TestCase):
         dispatcher.bd("personal", "update", personal, "-s", "planned")
         self.assertIn("personal", self.refused("auto", personal, "approve"))
 
-    def test_a_deploy_to_chosen_machines_never_starts_the_deploy_of_all(self):
-        epic, _ = self.epic("planned")
-        self.ok("auto", epic, "deploy", "server")
-        issue = show(epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
-        with patch.object(dispatcher, "sh") as sh:
-            self.assertFalse(self.loop.deploy(issue, "/nowhere"))
-        self.assertEqual([call.args for call in sh.call_args_list], [("telegram-send",)])
-
     def test_off_during_the_finish_does_not_merge(self):
         epic, _ = self.epic("planned")
         dispatcher.go(epic, "merge")
