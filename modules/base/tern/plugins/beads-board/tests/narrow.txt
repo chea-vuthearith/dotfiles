@@ -1,0 +1,20 @@
+size 1300 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+palette "New Board"
+key Enter
+plugins expect "4 need you"
+wait 300
+shot list
+key ]
+key r
+key ]
+key r
+key l
+plugins expect "j k question"
+wait 300
+shot card
+key h
+key ?
+plugins expect "half a page down, up"
+wait 300
+shot help

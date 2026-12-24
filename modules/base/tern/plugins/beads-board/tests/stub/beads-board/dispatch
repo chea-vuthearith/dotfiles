@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Stands in for `dispatch watch`: made-up cards, and a change for each word written to $TERN_PLUGIN_DATA/do."""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+DATA = Path(os.environ["TERN_PLUGIN_DATA"])
+
+
+def card(id, column, repo, title, desc="", **more):
+    empty = {"red": None, "wait": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "moves": []}
+    return {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, **empty, **more}
+
+
+def tasks(*states):
+    names = ("Index", "Search box", "Proof video")
+    return [{"id": f"t.{i}", "title": names[i], "state": state} for i, state in enumerate(states)]
+
+
+def item(who, says, verdict, answer):
+    return {"id": says, "from": who, "says": says, "verdict": verdict, "answer": answer, "skip": False}
+
+
+def pr(number):
+    return {"number": number, "url": f"https://github.com/example/shop/pull/{number}"}
+
+
+def agent(name):
+    return {"name": name, "state": "running", "transcript": None}
+
+
+LONG = "## Goal\n\n" + "\n".join(f"- Point {i} of a long plan, with `code` in it" for i in range(1, 60)) + "\n\nThe last line of the plan"
+
+CARDS = [
+    card("dot-1", "todo", "dotfiles", "Show battery of my headphones in the bar", "Saw this on someone's setup.", tags=["preworked"]),
+    card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
+    card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
+    card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
+    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer")),
+    card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
+         red="3 comments wait for your answer", tags=["feedback 1"], items=[
+             item("tester", "Form is lost when the phone restarts", "Right, I could repeat it", "Fix: save the form before sending"),
+             item("tester", "Button should be blue", "Disagree, all buttons are grey", "Reply: this follows our style, keep it"),
+             item("reviewer", "Should old forms be deleted?", "Question for you", "Delete them after 30 days")]),
+    card("dot-2", "planned", "dotfiles", "Clean up old build results every week", "Frees about 40 GB.", tasks=tasks("planned", "planned", "planned")),
+    card("log-2", "open", "logger", "Warn when the disk is nearly full", "Warning at 90 percent.", tasks=tasks("open", "open")),
+    card("shop-5", "open", "shop", "Sort pinned tickets", wait="waits for: Sort tickets by last reply"),
+    card("log-3", "in_progress", "logger", "Read the new sensor", "First values from the new sensor.", red="A question", agent=agent("worker-1"),
+         items=[item("worker-1", "Which port is the sensor on?", None, None)]),
+    card("shop.6", "in_progress", "shop", "Faster search in the ticket list", "Search answers in under a second.", agent=agent("worker-2"),
+         tasks=tasks("closed", "in_progress", "open"), comments=[{"who": "user", "when": "2026-12-24T10:00:00Z", "text": "Keep the box where it is."}]),
+    card("dot-3", "blocked", "dotfiles", "Update the desktop", wait="the desktop to be switched on"),
+    card("shop-7", "deferred", "shop", "Import from Excel", "On ice since Monday."),
+    card("dot-4", "in_review", "dotfiles", "Quiet start after a reboot", red="Look at it", tags=["your look"], pr=pr(279)),
+    card("shop-8", "in_review", "shop", "Sort tickets by last reply", "Checks are green.", tags=["QA"], pr=pr(412), wait="coworker review"),
+    card("dot-5", "closed", "dotfiles", "Move worktrees to wt"),
+    card("shop-9", "closed", "shop", "Fix double notifications"),
+    card("shop-10", "dropped", "shop", "Animated logo"),
+]
+
+
+def main():
+    if sys.argv[1:] != ["watch"]:
+        sys.exit(f"the stub does not know {sys.argv[1:]}")
+    board = {"cards": CARDS, "errors": [], "stopped": []}
+    mine, orders = DATA / "pid", DATA / "do"
+    if mine.exists():
+        old, until = Path("/proc", mine.read_text()), time.monotonic() + 2
+        while (alive := old.exists()) and time.monotonic() < until:
+            time.sleep(0.05)
+        CARDS[0]["title"] = "The old watch still runs" if alive else "The old watch ended"
+    mine.write_text(str(os.getpid()))
+    if orders.exists() and "many" in orders.read_text().split():
+        board["cards"] = [{**CARDS[i % 11], "id": f"many-{i}", "title": f"Card number {i}", "column": "todo" if i < 120 else "in_review"} for i in range(200)]
+    seen = len(orders.read_text().split()) if orders.exists() else 0
+    print(json.dumps(board), flush=True)
+    while True:
+        time.sleep(0.05)
+        words = orders.read_text().split() if orders.exists() else []
+        for word in words[seen:]:
+            if word == "gone":
+                sys.exit("ssh: connect to host server port 22: No route to host")
+            if word == "change":
+                board["cards"] = [card(f"new-{i}", "todo", "shop", f"New idea {i}") for i in range(12)] + board["cards"]
+            if word == "error":
+                board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
+            print(json.dumps(board), flush=True)
+        seen = len(words)
+
+
+main()

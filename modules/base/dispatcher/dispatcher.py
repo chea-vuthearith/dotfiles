@@ -1037,7 +1037,9 @@ def status():
 
 def board_command(name):
     if os.uname().nodename != SERVER:
-        os.execvp("ssh", ["ssh", "-T", SERVER, "dispatch", name])  # replaces this process: who stops it stops ssh
+        # The options end a `watch` whose network is gone. ssh replaces this process: who stops it stops ssh.
+        alive = ["-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2"]
+        os.execvp("ssh", ["ssh", "-T", *alive, SERVER, "dispatch", name])
     import cards  # it imports this module
 
     if name == "cards":

@@ -284,6 +284,8 @@ in {
           h = "switch_host";
           # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
           a = "plugin.agent-list.open";
+          # the board of all Beads cards, or a jump to it (base/tern/plugins/beads-board)
+          b = "plugin.beads-board.open";
           "shift+a" = "inbox";
           # second key after tab (tabs), w (panes); new/close/rename session via the palette
           "tab>tab" = "new_tab";
@@ -296,6 +298,7 @@ in {
   in {
     xdg.configFile."tern/plugins/last".source = ./tern/plugins/last;
     xdg.configFile."tern/plugins/agent-list".source = ./tern/plugins/agent-list;
+    xdg.configFile."tern/plugins/beads-board".source = ./tern/plugins/beads-board;
     xdg.configFile."tern/plugins/half-page".source = ./tern/plugins/half-page;
     # Tern saves its Settings page to this file, so it is a writable copy, reset on every switch
     home.activation.ternSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''

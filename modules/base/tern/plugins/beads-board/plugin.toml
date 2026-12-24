@@ -1,0 +1,14 @@
+schema = 1
+id = "beads-board"
+name = "Board"
+version = "0.1.0"
+description = "Every card of all Beads lists on one board."
+icon = "box"
+host = "host.luau"
+window = "window.luau"
+styles = ["board.css"]
+
+[[blocks]]
+id = "board"
+title = "Board"
+icon = "box"

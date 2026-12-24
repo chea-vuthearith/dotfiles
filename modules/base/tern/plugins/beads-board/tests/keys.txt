@@ -1,0 +1,32 @@
+# Search, one project, hidden columns.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "sort"
+plugins expect "Enter first match"
+key Enter
+plugins expect "waits for: Sort tickets by last reply"
+key n
+plugins expect "Checks are green."
+wait 300
+shot search
+key r
+plugins expect "1 needs you"
+key r
+plugins expect "4 need you"
+key G
+key .
+key G
+plugins expect "Dropped  ·  shop"
+wait 300
+shot hidden
+key g
+key g
+key ]
+key r
+plugins expect "Runs out in January."
+key [
+key r
+plugins expect "Look at it"

@@ -1,0 +1,12 @@
+# 200 cards.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.orders.many
+plugins run plugin.beads-board.open
+plugins expect "Card number 199"
+key G
+key k
+key ?
+plugins expect "half a page down, up"
+wait 300
+shot end
