@@ -396,7 +396,7 @@ fi
         epic, loop = self.merging("merge")
         dispatcher.PAUSED.touch()
         self.look(loop)
-        loop.finish(show(epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}, None, [])  # it waited for another merge
+        loop.finish(show(epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}, None)  # it waited for another merge
         self.assertEqual(GH.read_text(), "")
         dispatcher.PAUSED.unlink()
         self.look(loop)

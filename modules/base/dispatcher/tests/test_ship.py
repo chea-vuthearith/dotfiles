@@ -375,6 +375,7 @@ class Ship(unittest.TestCase):
 
     def test_a_restarted_dispatcher_waits_and_does_not_deploy_again(self):
         """The deploy of the server restarts the dispatcher."""
+        bd("update", self.epic, "--set-metadata", "reviewed=" + self.head())
         bd("update", self.epic, "-s", "open", "--set-metadata", "go=deploy", "--set-metadata", "merged=1", "--set-metadata", "deploy=9999999999", "--set-metadata", "auto=merge deploy server laptop")
         dispatcher.DEPLOYS.mkdir(parents=True, exist_ok=True)
         report = dispatcher.DEPLOYS / f"{self.epic}.report"
@@ -572,12 +573,139 @@ class Ship(unittest.TestCase):
                 self.assertEqual(len(dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")), 2)
                 self.assertEqual(show(self.epic)["status"], "closed")
 
-    def test_a_task_added_during_the_merge_keeps_the_card_open(self):
-        self.set_check(f"bd @repo create late --parent {self.epic} --silent")
-        self.dispatch("go", self.epic, "--yes")
-        self.look()
-        self.assertEqual(len(self.calls("gh pr merge")), 1)
+    # ------------------------------------------------ a task added while the feature is finished
+
+    def during(self, argv, action):
+        """Looks once, and does the action right after the first command that starts with argv."""
+        real, left = dispatcher.sh, [action]
+
+        def sh(*given, **options):
+            found = real(*given, **options)
+            if left and given[: len(argv)] == argv:
+                left.pop()()
+            return found
+
+        with patch.object(dispatcher, "sh", sh):
+            self.look()
+        self.assertEqual(left, [], f"{argv} did not run")
+
+    def add_late(self, release=None):
+        self.late = bd("create", "late", "--parent", self.epic, "--silent")
+        if release:
+            self.assertIn("released", self.dispatch("go", self.epic, release))
+
+    def merged_by_the_dispatcher(self):
+        """The stub of `gh pr merge` merges nothing."""
+        clone = THROWAWAY / f"clone-{self.epic}"
+        dispatcher.sh("git", "clone", "-q", str(THROWAWAY / "remote.git"), str(clone))
+        self.addCleanup(shutil.rmtree, clone)
+        self.merge_there(clone, self.head())
+
+    def work_on_late(self):
+        """What its worker does."""
+        issue = show(self.epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        self.assertEqual(issue["status"], "open")
+        self.loop.folder(issue)
+        self.commit("late")
+        bd("update", self.late, "-s", "closed")
+        self.loop.failed.clear()
+
+    def look_until_review(self):
+        """Rounds until the feature is given to an agent review, which passes."""
+        with patch.object(self.loop, "fill") as fill:
+            for _ in range(3):
+                self.look()
+                if any(start["issue"]["id"] == self.epic for call in fill.call_args_list for start in call.args[0]):
+                    bd("update", self.epic, "--set-metadata", "reviewed=" + self.head())
+                    return
+        self.fail("no agent review")
+
+    def late_gets_its_own_pull_request(self, finish):
+        """From the finished work of the late task to the end of the card."""
+        old = json.loads((THROWAWAY / "prs.json").read_text())[0]["headRefOid"]
+        self.look_until_review()
         self.assertEqual(show(self.epic)["status"], "open")
+        self.look()
+        task = self.assert_open_with_a_new_pull_request_task()
+        folder = show(self.epic)["metadata"]["worktree"]
+        dispatcher.git(folder, "fetch", "-q", "origin")
+        dispatcher.git(folder, "merge", "-q", "--no-edit", "origin/main")
+        self.pull_requests((13, "OPEN", self.head()), (12, "MERGED", old))
+        bd("update", task, "-s", "closed")
+        self.look_until_review()
+        self.look()
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"]["pr"]), ("in_review" if finish == "review" else "closed", 13))
+
+    def assert_open_with_a_new_pull_request_task(self):
+        self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"].get("merged")), ("open", None))
+        [task] = self.new_pull_request_task()
+        self.assertEqual(task["status"], "open")
+        return task["id"]
+
+    def test_a_task_added_during_the_checks_is_in_the_same_merge(self):
+        for finish in ("merge", "deploy"):
+            with self.subTest(finish):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.release(finish)
+                self.during(("gh", "pr", "checks"), self.add_late)
+                self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"].get("merged")), ("open", None))
+                self.assertEqual(self.calls("gh pr merge", "start"), [])
+                self.work_on_late()
+                self.look_until_review()
+                self.look()
+                self.assertEqual(show(self.epic)["status"], "closed")
+                self.assertEqual((len(self.calls("gh pr merge")), len(self.calls("start"))), (1, finish == "deploy"))
+
+    def test_a_task_added_during_the_merge_gets_its_own_pull_request(self):
+        for finish in ("merge", "deploy"):
+            with self.subTest(finish):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.pull_requests((12, "OPEN", self.head()))
+                self.release(finish)
+                self.during(("gh", "pr", "merge"), lambda: (self.merged_by_the_dispatcher(), self.add_late()))
+                self.work_on_late()
+                self.late_gets_its_own_pull_request(finish)
+                self.assertEqual((len(self.calls("gh pr merge")), len(self.calls("start"))), (2, 2 * (finish == "deploy")))
+
+    def test_a_task_added_during_the_deploy_is_deployed_too(self):
+        for release in (None, "deploy", "review"):
+            with self.subTest(release=release):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.pull_requests((12, "OPEN", self.head()))
+                self.release("deploy")
+                self.during(("systemctl", "--user", "start"), lambda: (self.merged_by_the_dispatcher(), self.add_late(release)))
+                self.assertEqual(len(self.comments()), 1)
+                self.work_on_late()
+                self.late_gets_its_own_pull_request(release)
+                deploys = 1 if release == "review" else 2
+                self.assertEqual((len(self.calls("start")), len(self.comments())), (deploys, deploys))
+
+    def test_a_late_task_without_commits_does_not_deploy_again(self):
+        for release in (None, "deploy"):
+            with self.subTest(release=release):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.release("deploy")
+                self.during(("systemctl", "--user", "start"), lambda: self.add_late(release))
+                self.assertEqual(show(self.epic)["status"], "open")
+                bd("update", self.late, "-s", "dropped")
+                self.look()
+                self.assertEqual(show(self.epic)["status"], "closed")
+                self.assertEqual((len(self.calls("gh pr merge")), len(self.calls("start"))), (1, 1))
+
+    def test_a_restart_between_the_merge_and_the_close_repeats_nothing(self):
+        self.release("deploy")
+        with patch.object(self.loop, "deploy", side_effect=dispatcher.CommandError("killed")):
+            self.look()
+        self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"]["merged"]), ("open", 1))
+        self.loop.failed.clear()
+        self.look()
+        self.assertEqual(show(self.epic)["status"], "closed")
+        self.assertEqual((len(self.calls("gh pr merge")), len(self.calls("start"))), (1, 1))
 
     def test_a_failing_check_of_a_closed_task_gives_a_fix_task(self):
         self.set_check("exit 1")

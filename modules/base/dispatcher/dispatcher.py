@@ -52,7 +52,7 @@ One service (`serve`) runs per omp profile, in the Python kernel of one omp sess
 subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
 time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = the user's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
-                merged = 1; fixes = tasks added by failed merges; pr = its pull request;
+                merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
                 profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
                 changes runs_on, while none of the epic's workers runs, so there is always exactly one owner
@@ -2219,7 +2219,7 @@ class Dispatcher:
             self.look_again(retry_at)
             return []
         self.busy.add(epic["id"])
-        self.finisher.submit(self.finish, epic, folder, children)
+        self.finisher.submit(self.finish, epic, folder)
         return []
 
     def reviewed(self, epic, word, query):
@@ -2248,13 +2248,13 @@ class Dispatcher:
         who = ["--status", "mine"] if fixes > 3 else []
         bd(epic["list"], "create", title, "--parent", epic["id"], "--description", text, *who)
 
-    def finish(self, epic, folder, children):
+    def finish(self, epic, folder):
         """Runs in the finisher thread. Every step looks at what is already done, so it can be repeated."""
         try:
             self.merging.take(wait=True)
             if paused():
                 return
-            self.finish_steps(self.fresh(epic), folder, children)  # the user may have changed `go` meanwhile
+            self.finish_steps(self.fresh(epic), folder)  # the user may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] == "closed":  # one in review is red
                 telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
@@ -2270,8 +2270,14 @@ class Dispatcher:
             self.busy.discard(epic["id"])
             self.events.put(None)
 
-    def finish_steps(self, epic, folder, children):
-        if not released(epic):
+    def tasks(self, epic):
+        return bd_json(epic["list"], "list", "--parent", epic["id"], "--all", "--limit", "0")
+
+    def finish_steps(self, epic, folder):
+        """A task can be added at any time, also during the checks, the merge and the deploy. Then this stops, and the next
+        round starts the task."""
+        children = self.tasks(epic)
+        if not released(epic) or not finished(children):
             return None
         goal = meta(epic)["go"]
         branch = meta(epic)["branch"]
@@ -2297,15 +2303,19 @@ class Dispatcher:
                 pr = own_pull_request(epic, epic["repo"]) or pr  # somebody may have merged an older commit during the checks
             if pr["state"] == "MERGED" and not holds(pr, folder, base):
                 return self.add_fix(epic, "Open a draft PR for the new commits", f"#{pr['number']} of the branch {branch} is merged already, without the last commits of the branch. Fetch, merge origin/{branch} if it still exists and then origin/{base} into the branch, push it, and open a new draft PR from it into {base} that describes only what #{pr['number']} did not have. {KEEP_BOTH}")
-            self.update(epic, merged=1)
+            self.update(epic, merged=1, reviewed=git(folder, "rev-parse", "HEAD"), deploy=None)
 
         if goal == "deploy":
             if paused() and "deploy" not in meta(epic):
                 return None
             self.deploy(epic)
+        if not finished(self.tasks(epic)):
+            return None
+        if git(folder, "log", "--oneline", f"{meta(epic)['reviewed']}..HEAD", f"^origin/{base}"):
+            return self.update(epic, merged=None)  # work of a task added since the merge: it gets its own review and pull request
         sh("wt", "-C", folder, "remove", "--foreground")
-        # `bd` counts dropped and todo tasks as open; a task added during the merge must still stop this
-        force = ["--force"] if finished(bd_json(epic["list"], "list", "--parent", epic["id"], "--all", "--limit", "0")) else []
+        # `bd` counts dropped and todo tasks as open; a task added during the removal must still stop this
+        force = ["--force"] if finished(self.tasks(epic)) else []
         return self.update(epic, "--status", "closed", *force, worktree=None, auto=None, deploy=None)
 
     def to_review(self, epic):
@@ -2336,8 +2346,8 @@ class Dispatcher:
                 self.add_fix(epic, "Checks on GitHub fail", f"{error}")
                 return False
         now = self.fresh(epic)
-        # the user may change his mind during the checks
-        if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"]:
+        # the user may change his mind or add a task during the checks
+        if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"] or not finished(self.tasks(epic)):
             return False
         sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True
@@ -2378,7 +2388,8 @@ class Dispatcher:
         for host, result in failed.items():
             about = f"{key} ({epic['title']}) is merged, but the deploy to {host} is not done: {result}\n\nIt is not tried again by itself. All output, on the server: journalctl --user -u {unit}"
             bd(epic["list"], "create", f"Deploy main to {host}: {result.partition(';')[0]}", "--status", "mine", "--description", about)
-        self.update(epic, deploy="reported")
+        # `dispatch go` for a task added meanwhile removed these
+        self.update(epic, deploy="reported", merged=1, reviewed=meta(epic)["reviewed"])
         if failed:
             telegram(f"🔴 {key} is merged, but not deployed everywhere: {epic['title']}\n\n{text}")
 
