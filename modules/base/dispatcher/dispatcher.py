@@ -331,11 +331,30 @@ def own_pull_request(issue, row):
     return next((pr for pr in found if pr["author"]["login"] == OWNER and pr["state"] != "CLOSED"), None)
 
 
-def holds(pr, folder):
-    """Whether the pull request has the last commit of the branch."""
+def holds(pr, folder, base):
+    """Whether the merged pull request or the base branch has everything of the branch. No when it cannot be told."""
     # GitHub may have updated the branch before the merge and deleted it after; this ref stays
     git(folder, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
-    return not git(folder, "rev-list", "--max-count=1", f"{pr['headRefOid']}..HEAD")
+    head = pr["headRefOid"]
+    if not git(folder, "rev-list", "--max-count=1", f"{head}..HEAD"):
+        return True
+    git(folder, "fetch", "--quiet", "origin", base)
+    without = f"origin/{base}"
+    if git(folder, "rev-parse", "HEAD^{tree}") == git(folder, "rev-parse", f"{without}^{{tree}}"):
+        return True
+    # A merge of the branch into the base would hide a commit that undoes a part of the pull request. So the two are
+    # compared directly, each brought up to the base of the other, and to a base without the pull request's own commits.
+    for line in git(folder, "rev-list", "--first-parent", "--merges", "--parents", f"{head}..{without}").splitlines():
+        _, before, *others = line.split()
+        if head in others:
+            without = before
+    head_base, branch_base = git(folder, "merge-base", head, without), git(folder, "merge-base", "HEAD", without)
+    if head_base == head:  # its commits came into the base another way
+        return False
+    try:
+        return git(folder, "merge-tree", "--write-tree", head, branch_base) == git(folder, "merge-tree", "--write-tree", "HEAD", head_base)
+    except CommandError:  # a conflict
+        return False
 
 
 def released(epic):
@@ -2210,7 +2229,7 @@ class Dispatcher:
         if "merged" not in meta(epic):
             pr = own_pull_request(epic, epic["repo"])
             merged = pr is not None and pr["state"] == "MERGED"
-            if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder)):
+            if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder, base)):
                 return self.to_review(epic)
             if pr is None:
                 git(folder, "push", "--set-upstream", "origin", branch)
@@ -2223,7 +2242,7 @@ class Dispatcher:
                 if not self.merge(epic, folder, children, branch, base):
                     return None
                 pr = own_pull_request(epic, epic["repo"]) or pr  # somebody may have merged an older commit during the checks
-            if pr["state"] == "MERGED" and not holds(pr, folder):
+            if pr["state"] == "MERGED" and not holds(pr, folder, base):
                 return self.add_fix(epic, "Open a draft PR for the new commits", f"#{pr['number']} of the branch {branch} is merged already, without the last commits of the branch. Fetch, merge origin/{branch} if it still exists and then origin/{base} into the branch, push it, and open a new draft PR from it into {base} that describes only what #{pr['number']} did not have. {KEEP_BOTH}")
             self.update(epic, merged=1)
 

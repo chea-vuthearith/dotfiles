@@ -144,7 +144,12 @@ class Ship(unittest.TestCase):
         if updated:
             dispatcher.git(clone, "commit", "-q", "--allow-empty", "-m", "updated on GitHub")
         head = dispatcher.git(clone, "rev-parse", "HEAD")
-        dispatcher.git(clone, "push", "-q", "--force", "origin", "HEAD:refs/pull/12/head", f":{branch}")
+        dispatcher.git(clone, "push", "-q", "origin", f":{branch}")
+        self.merge_there(clone, head, how)
+        dispatcher.git(REPO, "fetch", "-q", "origin", "main")
+        return head
+
+    def merge_there(self, clone, head, how="squash"):
         dispatcher.git(clone, "switch", "-q", "main")
         if how == "squash":
             dispatcher.git(clone, "merge", "-q", "--squash", head)
@@ -154,10 +159,60 @@ class Ship(unittest.TestCase):
             dispatcher.git(clone, "cherry-pick", "--allow-empty", f"main..{head}")
         else:
             dispatcher.git(clone, "merge", "-q", "--no-ff", "--no-edit", head)
-        dispatcher.git(clone, "push", "-q", "origin", "main")
-        dispatcher.git(REPO, "fetch", "-q", "origin", "main")
+        dispatcher.git(clone, "push", "-q", "--force", "origin", "main", f"{head}:refs/pull/12/head")
         self.pull_requests((12, "MERGED", head))
-        return head
+
+    def clone_with_other_work(self):
+        """The repo of somebody else, with the branch pushed and a commit on main that this machine does not have."""
+        folder, branch = (show(self.epic)["metadata"][key] for key in ("worktree", "branch"))
+        dispatcher.git(folder, "push", "-q", "origin", branch)
+        clone = THROWAWAY / f"clone-{self.epic}"
+        dispatcher.sh("git", "clone", "-q", str(THROWAWAY / "remote.git"), str(clone))
+        self.addCleanup(shutil.rmtree, clone)
+        self.write_and_commit(clone, f"{self.epic}-other.txt", "other work")
+        dispatcher.git(clone, "push", "-q", "origin", "main")
+        return clone, branch
+
+    def rebased_and_merged(self, how):
+        """`Update with rebase` on GitHub, then the merge."""
+        clone, branch = self.clone_with_other_work()
+        dispatcher.git(clone, "switch", "-q", branch)
+        dispatcher.git(clone, "rebase", "-q", "main")
+        dispatcher.git(clone, "push", "-q", "--force", "origin", branch)
+        self.merge_there(clone, dispatcher.git(clone, "rev-parse", "HEAD"), how)
+
+    def merged_during_the_checks(self, finish, how):
+        [task] = dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")
+        bd("update", task["id"], "--set-metadata", "check=true")
+        clone, _ = self.clone_with_other_work()
+        old = self.head()
+        self.pull_requests((12, "OPEN", old))
+        self.release(finish)
+        real = dispatcher.sh
+
+        def sh(*argv, **options):
+            if argv[:2] == ("bash", "-c"):
+                self.merge_there(clone, old, how)
+            if argv[:3] == ("gh", "pr", "ready"):
+                raise dispatcher.CommandError("the pull request is merged")
+            return real(*argv, **options)
+
+        with patch.object(dispatcher, "sh", sh):
+            self.look()
+            self.assertEqual(show(self.epic)["status"], "open")
+            self.assertNotEqual(self.head(), old)
+            tries, _ = self.loop.failed[self.epic]
+            self.loop.failed[self.epic] = (tries, 0)
+            self.look()
+
+    def release(self, finish):
+        bd("update", self.epic, "-s", "open", "--set-metadata", f"go={finish}", "--set-metadata", "reviewed=" + self.head())
+
+    def assert_closed_without_new_work(self):
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"].get("merged"), issue["metadata"].get("fixes")), ("closed", 1, None))
+        self.assertEqual(self.new_pull_request_task(), [])
+        self.assertEqual(self.calls("gh pr merge"), [])
 
     def change(self, finish):
         """The user plans a change on the card, and it is built and reviewed."""
@@ -170,10 +225,12 @@ class Ship(unittest.TestCase):
         bd("update", self.epic, "--set-metadata", "reviewed=" + self.head())
 
     def commit(self, name):
-        folder = Path(show(self.epic)["metadata"]["worktree"])
-        (folder / f"{self.epic}-{name}.txt").write_text(name)
+        self.write_and_commit(show(self.epic)["metadata"]["worktree"], f"{self.epic}-{name}.txt", name)
+
+    def write_and_commit(self, folder, name, text):
+        (Path(folder) / name).write_text(text)
         dispatcher.git(folder, "add", ".")
-        dispatcher.git(folder, "commit", "-q", "-m", name)
+        dispatcher.git(folder, "commit", "-q", "-m", text)
 
     def new_pull_request_task(self):
         return [i for i in dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all", "--limit", "0") if i["title"] == "Open a draft PR for the new commits"]
@@ -435,6 +492,64 @@ class Ship(unittest.TestCase):
 
         with patch.object(dispatcher, "sh", sh):
             self.look()
+        self.assert_waits_for_a_new_pull_request()
+
+    def test_merged_during_the_checks_closes(self):
+        for finish in ("merge", "deploy"):
+            for how in ("squash", "merge"):
+                with self.subTest(finish=finish, how=how):
+                    CALLS.write_text("")
+                    self.epic = self.reviewable()
+                    self.merged_during_the_checks(finish, how)
+                    self.assert_closed_without_new_work()
+                    self.assertEqual(len(self.calls("start")), finish == "deploy")
+
+    def test_merged_after_an_update_with_rebase_closes(self):
+        for way in ("go", "ship", "review"):
+            for how in ("squash", "merge"):
+                with self.subTest(way=way, how=how):
+                    CALLS.write_text("")
+                    self.epic = self.reviewable()
+                    self.commit("more")
+                    self.rebased_and_merged(how)
+                    if way == "ship":
+                        self.ship("server")
+                    elif way == "go":
+                        self.assertIn("#12 is being merged", self.dispatch("go", self.epic, "--yes"))
+                        self.look()
+                    else:
+                        self.release("review")
+                        self.look()
+                    self.assert_closed_without_new_work()
+                    self.assertEqual(len(self.calls("start")), way == "ship")
+
+    def test_new_work_after_an_update_with_rebase_does_not_close(self):
+        def undo():
+            folder = show(self.epic)["metadata"]["worktree"]
+            dispatcher.git(folder, "rm", "-q", f"{self.epic}.txt")
+            dispatcher.git(folder, "commit", "-q", "-m", "undo a part")
+
+        for name, work in (("late", lambda: self.commit("late")), ("undo", undo)):
+            for how in ("squash", "merge"):
+                with self.subTest(name, how=how):
+                    CALLS.write_text("")
+                    self.epic = self.reviewable()
+                    self.commit("more")
+                    self.rebased_and_merged(how)
+                    work()
+                    self.release("merge")
+                    self.look()
+                    task = self.assert_waits_for_a_new_pull_request()
+                    bd("update", task, self.epic, "-s", "closed", "--force")  # the next round would start a worker
+
+    def test_a_conflict_with_the_base_does_not_close(self):
+        clone, branch = self.clone_with_other_work()
+        self.write_and_commit(clone, f"{self.epic}.txt", "work of somebody else")
+        dispatcher.git(clone, "switch", "-q", branch)
+        dispatcher.git(clone, "rebase", "-q", "-X", "theirs", "main")
+        self.merge_there(clone, dispatcher.git(clone, "rev-parse", "HEAD"))
+        self.release("merge")
+        self.look()
         self.assert_waits_for_a_new_pull_request()
 
     # ------------------------------------------------ merge conflicts
