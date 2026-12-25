@@ -6,7 +6,7 @@ from typing import NamedTuple
 from dispatcher import OWNER, CommandError, bd, bd_json, closed_by_drop, merges, meta, metadata, settings_of, sh, stack_of
 
 PULL_REQUEST = """
-  number state isDraft reviewDecision headRefOid
+  number state isDraft reviewDecision headRefOid baseRefName
   labels(first: 50) { nodes { name } }
   latestOpinionatedReviews(first: 50) { nodes { state author { login __typename } } }
   reviewRequests(first: 50) { nodes { requestedReviewer { ... on User { login } } } }
@@ -19,7 +19,7 @@ OPEN_ONES = f"""
     search(type: ISSUE, first: 50, query: $search, after: $after) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{ ... on PullRequest {{
-        title url baseRefName headRefName isCrossRepository author {{ login }}
+        title url headRefName isCrossRepository author {{ login }}
         repository {{ nameWithOwner defaultBranchRef {{ name }} }} {PULL_REQUEST}
       }} }}
     }}
@@ -175,7 +175,7 @@ def missing(name, prs):
         if "branch" in m:
             if issue["status"] != "closed":
                 branches.add(m["branch"])
-        elif issue["status"] not in ("closed", "dropped"):
+        if ("branch" not in m or "adopted" in m) and issue["status"] not in ("closed", "dropped"):
             joinable |= dict.fromkeys(own, issue)
     new = {str(pr["number"]) for pr in prs if str(pr["number"]) not in numbers and (pr["isCrossRepository"] or pr["headRefName"] not in branches)}
     # one that the dispatcher built is a card of its own and splits the stack
@@ -189,7 +189,8 @@ def missing(name, prs):
         for pr, below in stack:
             if (key := str(pr["number"])) in new:
                 there = [order.index(str(other["number"])) for other, _ in stack if str(other["number"]) in order]
-                order.insert(order.index(below) + 1 if below in order else min(there, default=0), key)
+                lowest = 1 if card and "branch" in meta(card) else 0  # the one that is worked on stays the card's own
+                order.insert(order.index(below) + 1 if below in order else max(min(there, default=0), lowest), key)
         found.append(Adopted(name, card, fresh, {"pr": int(order[0]), "stack": " ".join(order[1:]) or None}))
     return found
 

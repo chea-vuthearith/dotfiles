@@ -56,6 +56,7 @@ subagents of that session. Each reads all lists and touches only the epics it ow
 time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = the user's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
                 unreviewed = 1: in review although no agent finished the review;
+                adopted = 1: `branch` is that of a pull request that was there before the card, and `base` follows that on GitHub;
                 merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
                 below = the card it is built on while that is not merged, `base` is then the branch of that card;
@@ -932,7 +933,7 @@ def approve(found, yes, hosts=()):
     closed = closed_pull_request(epic, found_prs)
     pr = closed or own(found_prs)
     merge = merges(name)
-    other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request."
+    other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request." if "branch" in meta(epic) else ""
     # only what a drop closed; somebody who closed it by hand meant it
     if closed and (closed["author"]["login"] != OWNER or str(closed["number"]) not in closed_by_drop(epic)):
         sys.exit(f"dispatch: the pull request of {key}, #{closed['number']}, is closed, so nothing is done. Open it again on GitHub and approve the card again. {other_way}")
@@ -1930,13 +1931,15 @@ class Dispatcher:
         now = self.fresh(card)
         if now["status"] != "in_review" or meta(now) != meta(card):  # the user did something meanwhile
             return
+        if "adopted" in meta(card) and found.pr["baseRefName"] != meta(card)["base"]:
+            self.update(card, base=found.pr["baseRefName"])
         label = found.label
-        if found.state != "open" and (rest := stack_of(card)):
-            log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
-            self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, look=None)
-            self.poll_at = time.time()
-            return
-        if found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+        if found.state != "open" and stack_of(card):
+            if found.state == "closed" or self.remove_merged(card, found.pr):
+                self.next_of_stack(card, found)
+                return
+            label = "unmerged"
+        elif found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
             if self.close_merged(card, found.pr):
                 return
             label = "unmerged"
@@ -1947,13 +1950,32 @@ class Dispatcher:
             log(f"{card['id']}: #{found.pr['number']} on GitHub: {changed}")
             self.update(card, **changed)
 
-    def close_merged(self, card, pr):
-        """Closes the card, unless its worktree has work that was not merged."""
+    def next_of_stack(self, card, found):
+        """The pull request of the card is done and the next one takes its place, without anything of the branch before."""
+        branch, base, rest = meta(card).get("branch"), meta(card).get("base"), stack_of(card)
+        if branch and found.state == "merged":  # GitHub does this only when the merged branch is deleted
+            for number in rest:
+                pr = own_pull_request({"metadata": {"pr": number}}, card["repo"])
+                if pr and pr["state"] == "OPEN" and pr["baseRefName"] == branch:
+                    self.set_base(card, pr, base)
+        log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
+        old = ("look", "worktree", "branch", "base", "adopted", "reviewed", "unreviewed", "merged", "fixes")
+        self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, **dict.fromkeys(old))
+        self.poll_at = time.time()
+
+    def remove_merged(self, card, pr):
+        """Removes the worktree of a merged card. False when it has work that was not merged."""
         folder = meta(card).get("worktree")
         if folder and Path(folder).is_dir():
             if git(folder, "status", "--porcelain") or not holds(pr, folder, meta(card)["base"]):
                 return False
             sh("wt", "-C", folder, "remove", "--foreground")
+        return True
+
+    def close_merged(self, card, pr):
+        """Closes the card, unless its worktree has work that was not merged."""
+        if not self.remove_merged(card, pr):
+            return False
         log(f"{card['id']}: #{pr['number']} is merged")
         # `bd` counts dropped and todo tasks as open
         self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look")))
@@ -2646,6 +2668,11 @@ class Dispatcher:
             return
         level = int(m.get("level", 0))
         text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}"
+        if "adopted" in meta(epic):
+            text += (
+                f"\nThis feature changes the pull request #{meta(epic)['pr']}, from the branch {meta(epic)['branch']} into {meta(epic)['base']}. "
+                "Its commits go to that branch, and its worker updates the body of that pull request. Open another one only when the task says so."
+            )
         if "below" in meta(epic):
             base = meta(epic)["base"]
             text += (
@@ -2682,6 +2709,8 @@ class Dispatcher:
         remote = "origin" in git(checkout, "remote").split()
         if remote:
             git(checkout, "fetch", "--quiet", "origin")
+        if not alone and "pr" in meta(epic) and "branch" not in meta(epic):
+            return self.folder_of_pull_request(epic, checkout)
         stacked = {}
         if alone:
             self.folder(epic)
@@ -2703,6 +2732,35 @@ class Dispatcher:
         sh("wt", "-C", checkout, "switch", "--create", branch, "--base", start, "--no-cd", "--yes")
         folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}")
         self.update(owner, worktree=folder, branch=branch, base=base, **stacked)
+        return folder
+
+    def folder_of_pull_request(self, epic, checkout):
+        """The worktree of the branch of a pull request that was there before the card, up to date with GitHub. What the
+        user has there and GitHub does not is never touched."""
+        number = meta(epic)["pr"]
+        pr = json.loads(sh("gh", "pr", "view", str(number), "-R", epic["repo"]["source"], "--json", "state,headRefName,baseRefName,isCrossRepository"))
+        branch = pr["headRefName"]
+        if pr["state"] != "OPEN":
+            raise CommandError(f"#{number} is {pr['state'].lower()}, so no changes can go into it")
+        if pr["isCrossRepository"]:
+            raise CommandError(f"#{number} comes from a fork, and the dispatcher only works on branches of {epic['repo']['source']}")
+        if branch == self.main_branch(checkout):
+            raise CommandError(f"#{number} comes from {branch}, the main branch, which no worker may change")
+        theirs, ours = f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"
+        if not git(checkout, "for-each-ref", ours):
+            git(checkout, "branch", "--quiet", "--track", branch, theirs)
+        folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", ours)
+        if folder and Path(folder).resolve() == Path(checkout).resolve():
+            raise CommandError(f"the branch {branch} of #{number} is checked out in {folder}, which no worker may use; switch that to another branch")
+        if folder and Path(folder).is_dir() and git(folder, "status", "--porcelain"):
+            raise CommandError(f"{folder} has changes that are not committed; commit and push them, or remove them, before a worker changes #{number}")
+        if not has_commit(checkout, theirs, ours):
+            raise CommandError(f"the branch {branch} in {folder or checkout} has commits that are not on GitHub; push them, or remove them, before a worker changes #{number}")
+        if not folder or not Path(folder).is_dir():
+            sh("wt", "-C", checkout, "switch", branch, "--no-cd", "--yes")
+            folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", ours)
+        git(folder, "merge", "--quiet", "--ff-only", theirs)
+        self.update(epic, worktree=folder, branch=branch, base=pr["baseRefName"], adopted=1)
         return folder
 
     def main_branch(self, checkout):
@@ -2728,6 +2786,8 @@ class Dispatcher:
             and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
         }
         below = max(fit, key=lambda key: len(fit.keys() & underneath(fit[key], known)), default=None)
+        if "pr" in meta(epic):  # its branch is there already, and built on something else
+            below = None
         if below != meta(epic).get("below"):
             self.update(epic, below=below)
 
@@ -2750,7 +2810,9 @@ class Dispatcher:
             self.look_again(retry_at)
             return False
         try:
-            if below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
+            if below["status"] != "gone" and meta(below).get("branch") != meta(epic)["base"]:  # that card went on to the next of its stack
+                good = self.leave_merged(epic, children, self.before_next(epic, below))
+            elif below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
                 good = self.leave_merged(epic, children, below)
             elif not needed:
                 good = self.leave_unmerged(epic, children, below)
@@ -2769,6 +2831,12 @@ class Dispatcher:
                 question = bd(epic["list"], "create", f"Could not follow {below['title']}", "--parent", epic["id"], "--status", "mine", "--description", about, "--silent")
                 self.update(epic, below_ask=question.strip())
             return False
+
+    def before_next(self, epic, below):
+        """The card below as it was while its pull request was the one that this card is built on."""
+        was = {"branch": meta(epic)["base"]}
+        pr = own_pull_request({"metadata": was}, below["repo"])
+        return below | {"metadata": was | {"base": pr["baseRefName"] if pr else self.main_branch(epic["repo"]["checkout"])}}
 
     def new_version(self, epic, children, below):
         """A task for what the card below got since."""
@@ -2876,6 +2944,8 @@ class Dispatcher:
     # ------------------------------------------------ review and finish
 
     def complete(self, epic, children):
+        if "branch" not in meta(epic):  # start() makes the worktree, and an error there becomes a question on the card
+            return [self.job(epic, epic)]
         folder = self.folder(epic)
         for task in children:
             if task["status"] == "closed" and "parallel" in labels(task) and "worktree" in meta(task) and "merged" not in meta(task):
@@ -2963,6 +3033,10 @@ class Dispatcher:
 
         if "merged" not in meta(epic):
             pr = own_pull_request(epic, epic["repo"])
+            if pr and "adopted" in meta(epic) and pr["baseRefName"] != base:
+                base = pr["baseRefName"]
+                self.update(epic, base=base)
+                git(folder, "fetch", "--quiet", "origin", base)
             merged = pr is not None and pr["state"] == "MERGED"
             if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder, base)):
                 return self.to_review(epic)
@@ -2992,6 +3066,9 @@ class Dispatcher:
             return self.update(epic, merged=None)  # work of a task added since the merge: it gets its own review and pull request
         if settings_of(epic["list"]).get("qa"):  # follow_pull_request() closes it when QA passed
             return self.to_review(epic, review="QA")
+        if stack_of(epic):  # follow_pull_request() goes on to the next one
+            self.poll_at = 0
+            return self.to_review(epic, auto=None, deploy=None)
         sh("wt", "-C", folder, "remove", "--foreground")
         # `bd` counts dropped and todo tasks as open; a task added during the removal must still stop this
         force = ["--force"] if finished(self.tasks(epic)) else []

@@ -23,6 +23,8 @@ import dispatcher  # noqa: E402
 THROWAWAY = Path(os.environ["THROWAWAY"])
 REPO = Path(os.environ["HOME"]) / "repo"
 LIST = Path(os.environ["XDG_DATA_HOME"]) / "beads/lists/repo"
+REMOTE = THROWAWAY / "remote.git"
+LAPTOP = THROWAWAY / "laptop"  # where the user makes his branches
 PRS = THROWAWAY / "prs.json"  # every pull request on GitHub, whoever made it
 CALLS = THROWAWAY / "calls.log"
 # Two results per page; like GitHub's search it shows only open ones, but here also those of other people and repos.
@@ -45,6 +47,11 @@ if sys.argv[1:3] == ["api", "graphql"]:
         print(json.dumps({{"data": {{at: {{"pullRequest": next(pr for pr in prs if pr["number"] == int(number))}} for at, number in asked}}}}))
 elif sys.argv[1:3] == ["pr", "view"]:
     print(json.dumps(next(pr for pr in prs if pr["number"] == int(sys.argv[3]))))
+elif sys.argv[1:3] == ["pr", "list"]:
+    print(json.dumps([pr for pr in prs if pr["headRefName"] == sys.argv[sys.argv.index("--head") + 1]]))
+elif sys.argv[1:3] == ["pr", "edit"]:
+    next(pr for pr in prs if pr["number"] == int(sys.argv[3]))["baseRefName"] = sys.argv[sys.argv.index("--base") + 1]
+    path.write_text(json.dumps(prs))
 elif sys.argv[1:3] in (["pr", "close"], ["pr", "reopen"], ["pr", "ready"]):
     pr = next(pr for pr in prs if pr["number"] == int(sys.argv[3]))
     pr.update({{"close": {{"state": "CLOSED"}}, "reopen": {{"state": "OPEN"}}, "ready": {{"isDraft": False}}}}[sys.argv[2]])
@@ -55,7 +62,19 @@ else:
 
 
 class FakeWorkers:
-    jobs = {}
+    def __init__(self):
+        self.jobs = {}
+        self.prompts = {}  # id of the issue -> what its last worker was told
+
+    def start(self, worker, prompt, review, strong, events):
+        self.jobs[worker] = 1
+        self.prompts[prompt.split("\n")[1].split(": ")[1]] = prompt
+
+    def own_job(self, worker):
+        return False
+
+    def stop(self, worker):
+        self.jobs.pop(worker, None)
 
 
 def bd(*argv):
@@ -71,17 +90,23 @@ def pull_request(number, base="main", draft=False, author=dispatcher.OWNER, repo
     }
 
 
-class Adopt(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        stub = THROWAWAY / "bin/gh"
-        stub.write_text(GH)
-        stub.chmod(0o755)
-        assert shutil.which("gh") == str(stub), "the real gh would run"
-        dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
-        (LIST / "source").write_text("made-up/repo\n")
+def setUpModule():
+    stub = THROWAWAY / "bin/gh"
+    stub.write_text(GH)
+    stub.chmod(0o755)
+    assert shutil.which("gh") == str(stub), "the real gh would run"
+    dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
+    dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "first")
+    dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+    (LIST / "source").write_text("made-up/repo\n")
+    dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(REMOTE))
+    dispatcher.git(REPO, "remote", "add", "origin", str(REMOTE))
+    dispatcher.git(REPO, "push", "-q", "-u", "origin", "main")
+    dispatcher.git(REPO, "remote", "set-head", "origin", "main")
+    dispatcher.sh("git", "clone", "-q", str(REMOTE), str(LAPTOP))
 
+
+class Case(unittest.TestCase):
     def setUp(self):
         for profile in dispatcher.PROFILES:
             (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)
@@ -124,6 +149,8 @@ class Adopt(unittest.TestCase):
         [issue] = self.issues()
         return issue["id"]
 
+
+class Adopt(Case):
     # ------------------------------------------------ the first fill
 
     def test_only_prints_without_yes(self):
@@ -257,6 +284,298 @@ class Adopt(unittest.TestCase):
         self.round()
         self.assertGreater(self.loop.clock, 0)
         self.assertEqual(self.found(), {(1,): ("in_review", "coworker review")})
+
+
+class Changes(Case):
+    """Changes that the user plans on an adopted card and releases."""
+
+    first = 100  # each test has pull requests and branches of its own
+
+    def setUp(self):
+        super().setUp()
+        Changes.first += 10
+        self.one, self.two, self.three = (Changes.first + n for n in range(3))
+
+    def push(self, number, base="main"):
+        """A commit on the branch of the pull request, made on another machine."""
+        branch = f"b{number}"
+        dispatcher.git(LAPTOP, "fetch", "-q", "origin")
+        there = dispatcher.git(LAPTOP, "for-each-ref", f"refs/remotes/origin/{branch}")
+        dispatcher.git(LAPTOP, "checkout", "-q", "-B", branch, f"origin/{branch if there else base}")
+        with (LAPTOP / f"{number}.txt").open("a") as file:
+            file.write("more\n")
+        dispatcher.git(LAPTOP, "add", ".")
+        dispatcher.git(LAPTOP, "commit", "-q", "-m", f"change {number}")
+        dispatcher.git(LAPTOP, "push", "-q", "origin", branch)
+        return dispatcher.git(LAPTOP, "rev-parse", "HEAD")
+
+    def merge(self, number):
+        """Squashes the pull request into its base on GitHub, which keeps the branch."""
+        prs = json.loads(PRS.read_text())
+        pr = next(pr for pr in prs if pr["number"] == number)
+        head, base = (dispatcher.git(REMOTE, "rev-parse", ref) for ref in (pr["headRefName"], pr["baseRefName"]))
+        tree = dispatcher.git(REMOTE, "merge-tree", "--write-tree", base, head)
+        dispatcher.git(REMOTE, "update-ref", f"refs/heads/{pr['baseRefName']}", dispatcher.git(REMOTE, "commit-tree", tree, "-p", base, "-m", "squashed"))
+        dispatcher.git(REMOTE, "update-ref", f"refs/pull/{number}/head", head)
+        pr |= {"state": "MERGED", "headRefOid": head}
+        PRS.write_text(json.dumps(prs))
+
+    def release(self, card):
+        task = bd("create", "A change", "--parent", card, "-s", "planned", "--silent")
+        dispatcher.go(card, None, yes=True)
+        self.round()
+        return task
+
+    def show(self, issue):
+        return dispatcher.bd_json("repo", "show", issue)[0]
+
+    def meta(self, issue):
+        return dispatcher.meta(self.show(issue))
+
+    def branches(self):
+        return set(dispatcher.git(REPO, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").split())
+
+    def worktree(self, branch):
+        dispatcher.git(REPO, "fetch", "-q", "origin")
+        dispatcher.sh("wt", "-C", str(REPO), "switch", branch, "--no-cd", "--yes")
+        return dispatcher.git(REPO, "for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}")
+
+    def end(self, card, task):
+        """The worker commits, pushes and closes its task, the reviewer has nothing to say, and the card is in review again."""
+        folder = self.meta(card)["worktree"]
+        (Path(folder) / f"{task}.txt").write_text("done")
+        dispatcher.git(folder, "add", ".")
+        dispatcher.git(folder, "commit", "-q", "-m", "the change")
+        dispatcher.git(folder, "push", "-q")
+        self.loop.workers.jobs.clear()
+        bd("close", task, "--reason", "done")
+        bd("update", task, *dispatcher.metadata(self.show(task), dict.fromkeys(("worker", "state", "since"))))
+        bd("update", card, "--set-metadata", f"reviewed={dispatcher.git(folder, 'rev-parse', 'HEAD')}")
+        self.round()
+        self.loop.finisher.submit(int).result()
+        self.assertEqual(self.show(card)["status"], "in_review")
+        return folder
+
+    def refused(self, card, reason):
+        """No worker starts, and the card says why."""
+        before = self.branches()
+        task = self.release(card)
+        self.assertEqual(self.loop.workers.jobs, {})
+        self.assertIn(reason, self.loop.refused[task][1])
+        self.assertEqual(self.branches(), before)
+        self.assertNotIn("branch", self.meta(card))
+        for _ in range(3):  # after three failed starts it counts as stuck
+            self.round()
+        self.loop.still = {key: (facts, 0) for key, (facts, _) in self.loop.still.items()}
+        self.round()
+        [question] = [i for i in self.issues() if i["status"] == "mine"]
+        self.assertIn(reason, question["description"])
+
+    # ------------------------------------------------ where the work goes
+
+    def test_the_branch_of_the_pull_request(self):
+        head = self.push(self.one)
+        self.github(pull_request(self.one))
+        self.adopt()
+        before = self.branches()
+        card = self.card()
+        task = self.release(card)
+        m = self.meta(card)
+        self.assertEqual((m["branch"], m["base"], m["pr"]), (f"b{self.one}", "main", self.one))
+        self.assertEqual(dispatcher.git(m["worktree"], "rev-parse", "HEAD"), head)
+        self.assertEqual(dispatcher.git(m["worktree"], "branch", "--show-current"), f"b{self.one}")
+        self.assertEqual(self.branches() - before, {f"b{self.one}"})
+        self.assertIn(f"pull request #{self.one}, from the branch b{self.one} into main", self.loop.workers.prompts[task])
+        folder = self.end(card, task)
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", f"b{self.one}"), dispatcher.git(folder, "rev-parse", "HEAD"))
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", f"b{self.one}~1"), head)
+        self.assertEqual(self.found(), {(self.one,): ("in_review", None)})
+        self.assertEqual(self.meta(card)["pr"], self.one)
+
+    def test_the_base_follows_the_pull_request(self):
+        dispatcher.git(REMOTE, "branch", f"production{self.one}", "main")
+        self.push(self.one)
+        self.github(pull_request(self.one, f"production{self.one}"))
+        self.adopt()
+        card = self.card()
+        task = self.release(card)
+        self.assertEqual(self.meta(card)["base"], f"production{self.one}")
+        self.github(pull_request(self.one))  # GitHub does this when the base is merged and deleted
+        self.end(card, task)
+        self.assertEqual(self.meta(card)["base"], "main")
+        self.assertEqual(json.loads(PRS.read_text())[0]["baseRefName"], "main")
+
+    def test_without_a_pull_request(self):
+        card = bd("create", f"New thing {self.one}", "-t", "epic", "-s", "planned", "--silent")
+        self.release(card)
+        m = self.meta(card)
+        self.assertEqual((m["branch"], m["base"], "adopted" in m), (f"feat/new-thing-{self.one}", "main", False))
+        self.assertEqual(dispatcher.git(m["worktree"], "rev-parse", "HEAD"), dispatcher.git(REPO, "rev-parse", "origin/main"))
+
+    # ------------------------------------------------ stacks
+
+    def stack(self):
+        self.push(self.one)
+        self.push(self.two, f"b{self.one}")
+        self.github(pull_request(self.one), pull_request(self.two, f"b{self.one}"))
+        self.adopt()
+        return self.card()
+
+    def test_the_lowest_of_a_stack(self):
+        card = self.stack()
+        task = self.release(card)
+        self.end(card, task)
+        self.round()
+        self.assertEqual(self.found(), {(self.one, self.two): ("in_review", None)})
+        self.assertEqual(self.meta(card)["branch"], f"b{self.one}")
+        self.github(*json.loads(PRS.read_text()), pull_request(self.three, f"b{self.two}"))
+        self.round()
+        self.assertEqual(self.found(), {(self.one, self.two, self.three): ("in_review", None)})
+
+    def test_one_below_the_branch_that_is_worked_on(self):
+        self.push(self.two)
+        self.github(pull_request(self.two, f"b{self.one}"))
+        dispatcher.git(REMOTE, "branch", f"b{self.one}", "main")
+        self.adopt()
+        card = self.card()
+        self.end(card, self.release(card))
+        self.github(*json.loads(PRS.read_text()), pull_request(self.one))
+        self.round()
+        self.assertEqual(self.found(), {(self.two, self.one): ("in_review", None)})
+
+    def test_the_next_one_after_the_merge(self):
+        card = self.stack()
+        folder = self.end(card, self.release(card))
+        self.merge(self.one)
+        self.round()
+        m = self.meta(card)
+        self.assertEqual((m["pr"], "stack" in m, "branch" in m, "worktree" in m), (self.two, False, False, False))
+        self.assertFalse(Path(folder).exists())
+        self.assertEqual(json.loads(PRS.read_text())[1]["baseRefName"], "main")
+        self.release(card)
+        self.assertEqual((self.meta(card)["branch"], self.meta(card)["base"]), (f"b{self.two}", "main"))
+
+    def test_the_merge_without_the_last_work(self):
+        card = self.stack()
+        folder = self.end(card, self.release(card))
+        (Path(folder) / "left").write_text("left")
+        self.merge(self.one)
+        self.round()
+        self.assertEqual((self.meta(card)["pr"], self.meta(card)["review"]), (self.one, "unmerged"))
+        self.assertTrue((Path(folder) / "left").exists())
+
+    def test_a_card_on_top_when_the_next_one_comes(self):
+        card = self.stack()
+        self.end(card, self.release(card))
+        top = bd("create", f"On top {self.one}", "-t", "epic", "-s", "planned", "--deps", card, "--silent")
+        self.release(top)
+        self.assertEqual((self.meta(top)["below"], self.meta(top)["base"]), (card, f"b{self.one}"))
+        [task] = [i["id"] for i in self.issues() if i.get("parent") == top]
+        self.loop.workers.jobs.clear()
+        bd("update", task, *dispatcher.metadata(self.show(task), dict.fromkeys(("worker", "state", "since"))), "--status", "open", "--assignee", "")
+        self.merge(self.one)
+        self.loop.poll_at = 0
+        self.loop.follow_pull_requests()
+        self.assertEqual(self.meta(card)["pr"], self.two)
+        self.round()
+        m = self.meta(top)
+        self.assertEqual((m["base"], "below" in m), ("main", False))
+        self.assertTrue((Path(m["worktree"]) / f"{self.one}.txt").exists())
+
+    def test_the_go_that_merges_goes_on_to_the_next(self):
+        card = self.stack()
+        self.end(card, self.release(card))
+        self.merge(self.one)
+        head = dispatcher.git(self.meta(card)["worktree"], "rev-parse", "HEAD")
+        bd("update", card, "--status", "open", "--set-metadata", "go=merge", "--set-metadata", f"reviewed={head}")
+        self.round()
+        self.loop.finisher.submit(int).result()
+        self.round()
+        self.assertEqual((self.show(card)["status"], self.meta(card)["pr"]), ("in_review", self.two))
+
+    def test_a_drop_closes_the_stack(self):
+        card = self.stack()
+        self.end(card, self.release(card))
+        dispatcher.move(card, "dropped", [])
+        bd("update", card, "--set-metadata", "close_pr_at=1")
+        self.round()
+        self.assertEqual([pr["state"] for pr in json.loads(PRS.read_text())], ["CLOSED", "CLOSED"])
+
+    # ------------------------------------------------ the worktree of the user
+
+    def test_a_worktree_that_is_there(self):
+        self.push(self.one)
+        folder = self.worktree(f"b{self.one}")
+        head = self.push(self.one)
+        self.github(pull_request(self.one))
+        self.adopt()
+        card = self.card()
+        self.release(card)
+        self.assertEqual(self.meta(card)["worktree"], folder)
+        self.assertEqual(dispatcher.git(folder, "rev-parse", "HEAD"), head)
+
+    def test_changes_that_are_not_committed(self):
+        self.push(self.one)
+        folder = Path(self.worktree(f"b{self.one}"))
+        (folder / f"{self.one}.txt").write_text("the user's")
+        self.github(pull_request(self.one))
+        self.adopt()
+        self.refused(self.card(), f"{folder} has changes that are not committed")
+        self.assertEqual((folder / f"{self.one}.txt").read_text(), "the user's")
+
+    def test_commits_that_are_not_pushed(self):
+        self.push(self.one)
+        folder = self.worktree(f"b{self.one}")
+        dispatcher.git(folder, "commit", "-q", "--allow-empty", "-m", "the user's")
+        head = dispatcher.git(folder, "rev-parse", "HEAD")
+        self.push(self.one)
+        self.github(pull_request(self.one))
+        self.adopt()
+        self.refused(self.card(), f"{folder} has commits that are not on GitHub")
+        self.assertEqual(dispatcher.git(folder, "rev-parse", "HEAD"), head)
+
+    def test_the_main_checkout(self):
+        self.push(self.one)
+        dispatcher.git(REPO, "fetch", "-q", "origin")
+        dispatcher.git(REPO, "checkout", "-q", f"b{self.one}")
+        self.addCleanup(dispatcher.git, REPO, "checkout", "-q", "main")
+        self.github(pull_request(self.one))
+        self.adopt()
+        self.refused(self.card(), f"is checked out in {REPO}")
+
+    # ------------------------------------------------ pull requests that take no changes
+
+    def test_a_fork(self):
+        self.github(pull_request(self.one, fork=True))
+        self.adopt()
+        self.refused(self.card(), f"#{self.one} comes from a fork")
+
+    def ended_meanwhile(self, state):
+        self.github(pull_request(self.one))
+        self.adopt()
+        self.github(pull_request(self.one, state=state))
+        self.refused(self.card(), f"#{self.one} is {state.lower()}")
+
+    def test_closed_meanwhile(self):
+        self.ended_meanwhile("CLOSED")
+
+    def test_merged_meanwhile(self):
+        self.ended_meanwhile("MERGED")
+
+    def test_from_the_main_branch(self):
+        self.github(pull_request(self.one, "production", head="main"))
+        self.adopt()
+        self.refused(self.card(), "the main branch, which no worker may change")
+
+    def test_all_tasks_taken_back(self):
+        self.github(pull_request(self.one, fork=True))
+        self.adopt()
+        card = self.card()
+        task = bd("create", "A change", "--parent", card, "-s", "planned", "--silent")
+        dispatcher.go(card, None, yes=True)
+        bd("update", task, "--status", "dropped")
+        self.round()
+        self.assertIn("comes from a fork", self.loop.refused[card][1])
 
 
 if __name__ == "__main__":
