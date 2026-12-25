@@ -8,10 +8,10 @@ import sys
 import unittest
 from pathlib import Path
 
+from isolate import isolate
+
 HERE = Path(__file__).resolve().parent
-if "THROWAWAY" not in os.environ:
-    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
-    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+isolate()
 os.environ["DISPATCHER_PROFILE"] = "default"
 os.environ["DISPATCHER_HOST"] = os.uname().nodename
 os.environ["DISPATCHER_MIN_FREE_MB"] = "0"

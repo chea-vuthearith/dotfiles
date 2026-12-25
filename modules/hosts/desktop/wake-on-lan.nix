@@ -6,15 +6,14 @@ in {
     # NetworkManager owns enp5s0 and its profile defers to this default; 64 = magic packet.
     networking.networkmanager.settings.connection."ethernet.wake-on-lan" = 64;
 
-    # Blank the ly greeter's console (DPMS off via fbcon); any key brings it back.
+    # Switches the screens off at the login screen; any key or mouse button brings them back.
     systemd.services.screen-off = {
-      description = "Blank the console after a remote wake";
+      description = "Keep the screens off after a remote wake";
       after = ["display-manager.service"];
-      serviceConfig.Type = "oneshot";
-      script = ''
-        tty=/dev/tty$(${pkgs.kbd}/bin/fgconsole)
-        ${pkgs.util-linux}/bin/setterm --term linux --blank force <"$tty" >"$tty"
-      '';
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./screen-off.py}";
+      };
     };
     # Lets wake-desktop on the server start it over Tailscale SSH without a password.
     security.polkit.extraConfig = ''
