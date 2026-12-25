@@ -1782,7 +1782,7 @@ class Dispatcher:
         """A released feature that nothing moves becomes a question for the user, which is then what it waits for. One in
         progress of which a task is blocked by something outside goes to Blocked instead. One that only another card
         holds stays where it is: nothing would take it out of Blocked when that card goes on or its drop is undone."""
-        from cards import unfinished  # it imports this module
+        from cards import top, unfinished  # it imports this module
 
         known = {i["id"]: i for i in issues}
         children = defaultdict(list)
@@ -1812,10 +1812,17 @@ class Dispatcher:
                 continue
             errors = "".join(f"\n{i['id']} does not start: {self.refused[i['id']][1]}" for i in [epic, *children[key]] if self.keeps_failing(i))
             log(f"{key}: stuck\n{facts}{errors}")
+            needs = {n["id"]: n for i in [epic, *children[key]] if i["status"] not in NOT_NEEDED for n in unfinished(i, known)}
+            left = "".join(
+                f"It waits for {need['id']} ({need['title']}), which is in {need['status']}, but {card['id']} ({card['title']}) ends without it. "
+                "Remove the dependency or drop this.\n\n"
+                for need, card in ((n, known[top(n, known)]) for n in needs.values())
+                if self.left_behind(need, card, known, children)
+            )
             question = bd_json(
                 epic["list"], "create", f"Nothing moves: {epic['title']}", "--parent", key, "--status", "mine", "--description",
                 "No task of this feature runs, can start or waits for you. Change what holds it, for example set a task to open "
-                f"or remove a dependency, then close this.\n\n{facts}{errors}",
+                f"or remove a dependency, then close this.\n\n{left}{facts}{errors}",
             )
             question |= {"parent": key}
             known[question["id"]] = question  # what waits for this feature waits for the same answer
@@ -1835,10 +1842,22 @@ class Dispatcher:
             return True
         for need in needs:
             card = known[top(need, known)]
-            if need["status"] in by or card["status"] in by or any(self.held(i, known, children, by, seen) for i in (need, card)):
+            look = [] if self.left_behind(need, card, known, children) else [need]
+            if card is not need and card["status"] not in ("in_review", "closed"):
+                look.append(card)
+            if any(i["status"] in by or self.held(i, known, children, by, seen) for i in look):
                 return True
         left = [c for c in children[issue["id"]] if c["status"] not in NOT_NEEDED] if issue["issue_type"] == "epic" else []
         return bool(left) and all(self.held(c, known, children, by, seen) for c in left)
+
+    def left_behind(self, task, card, known, children):
+        """Whether the card ends, or has ended, without this task of it: then nothing does the task, and the card does not
+        turn red for what holds it. What waits for a dropped task is red itself."""
+        from cards import still_needed  # it imports this module
+
+        if task is card or task["status"] == "dropped":
+            return False
+        return card["status"] == "closed" or (task["status"] == "todo" and task not in still_needed(children[card["id"]], card["status"], known))
 
     def block(self, epic, tasks):
         from cards import reason  # it imports this module
@@ -1864,7 +1883,8 @@ class Dispatcher:
             if self.is_moving(issue, parent, children[key], unclosed, ready):
                 return True
             todo += blockers(issue)
-            if parent:  # a dependency in another feature waits for what holds that feature
+            # a dependency in another feature waits for what holds that feature, but the end of a review does not start it
+            if parent and not (parent["status"] == "in_review" and self.left_behind(issue, parent, known, children)):
                 todo.append(parent["id"])
             if issue["issue_type"] == "epic":
                 todo += [c["id"] for c in children[key] if c["status"] not in NOT_NEEDED]

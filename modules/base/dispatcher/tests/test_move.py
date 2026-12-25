@@ -542,6 +542,58 @@ class Move(unittest.TestCase):
         self.minute_later()
         self.assertEqual(card(epic)["red"], f"Nothing moves: {show(epic)['title']}")
 
+    def waits_for_a_task_in_todo(self, *others):
+        """A feature with a task in todo that needs something dropped, and a released one that waits for that task."""
+        gone = self.new("dropped")
+        first, left, *more = self.epic("todo", *others)
+        bd("dep", "add", left, gone)
+        epic, task = self.epic("planned")
+        bd("dep", "add", task, left)
+        dispatcher.go(epic, "review")
+        return first, left, more, epic
+
+    def assert_asks_once(self, epic, left):
+        reds = dispatcher.RedCards()
+        reds.path.unlink(missing_ok=True)
+        self.addCleanup(reds.path.unlink, missing_ok=True)
+        reds.look()  # what is red before is known
+        for _ in range(2):
+            self.minute_later()
+        title = f"Nothing moves: {show(epic)['title']}"
+        (question,) = self.questions(epic)
+        self.assertEqual(card(epic)["red"], title)
+        self.assertIn(f"It waits for {left} (task 0)", question)
+        for _ in range(2):
+            reds.look()
+            reds.due = reds.due and 0
+            reds.look()
+        self.assertEqual(self.messages(), 1)
+        self.assertIn(epic, json.loads(reds.path.read_text())["repo"])
+
+    def test_a_card_that_waits_for_a_task_a_closed_card_left_gets_one_question(self):
+        for state in ("todo", "deferred"):
+            with self.subTest(state=state):
+                (THROWAWAY / "telegram-send.log").write_text("")
+                first, left, _, epic = self.waits_for_a_task_in_todo()
+                bd("update", left, "-s", state)
+                bd("update", first, "-s", "closed", "--force")
+                self.assert_asks_once(epic, left)
+
+    def test_a_card_that_waits_for_a_task_a_card_in_review_left_gets_one_question(self):
+        first, left, _, epic = self.waits_for_a_task_in_todo()
+        bd("update", first, "-s", "in_review", "--set-metadata", "review=QA")
+        self.assertIsNone(card(first)["red"])
+        self.assert_asks_once(epic, left)
+
+    def test_a_card_that_waits_for_a_task_in_todo_of_a_red_card_gets_no_question(self):
+        first, left, (more,), epic = self.waits_for_a_task_in_todo("planned")
+        bd("dep", "add", more, left)
+        dispatcher.go(first, "review")
+        for _ in range(2):
+            self.minute_later()
+        self.assertIn("Waits for what was dropped", card(first)["red"])
+        self.assertEqual((self.questions(first), self.questions(epic), card(epic)["red"]), ([], [], None))
+
     # ------------------------------------------------ pull requests
 
     def dropped(self):
