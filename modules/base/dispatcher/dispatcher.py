@@ -350,19 +350,36 @@ def running():
             yield issue | {"list": name, "repo": row}
 
 
-def own_pull_request(issue, row):
-    """The open or merged pull request of the card, if it is the user's."""
+def pull_requests(issue, row):
+    """All that GitHub has for the card, the newest first, also those of other people."""
     m = meta(issue)
     fields = ("-R", row["source"], "--json", "number,state,isDraft,author,headRefOid")
     if not on_github(row):
-        return None
+        return []
     if "branch" in m:
-        found = json.loads(sh("gh", "pr", "list", "--head", m["branch"], "--state", "all", *fields))
-    elif "pr" in m:
-        found = [json.loads(sh("gh", "pr", "view", str(m["pr"]), *fields))]
-    else:
-        return None
+        return json.loads(sh("gh", "pr", "list", "--head", m["branch"], "--state", "all", *fields))
+    if "pr" in m:
+        return [json.loads(sh("gh", "pr", "view", str(m["pr"]), *fields))]
+    return []
+
+
+def own(found):
+    """The open or merged one of these pull requests, if it is the user's."""
     return next((pr for pr in found if pr["author"]["login"] == OWNER and pr["state"] != "CLOSED"), None)
+
+
+def own_pull_request(issue, row):
+    return own(pull_requests(issue, row))
+
+
+def closed_pull_request(issue, found):
+    """The pull request of the card when it is closed without a merge. An older one of the branch may be merged."""
+    pr = own(found)
+    if pr and pr["state"] == "OPEN":
+        return None
+    closed = [other for other in found if other["state"] == "CLOSED"]
+    named = [other for other in closed if str(other["number"]) == str(meta(issue).get("pr"))]
+    return next(iter(named or ([] if pr else closed)), None)
 
 
 def holds(pr, folder, base):
@@ -639,7 +656,7 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "from", "to", "back"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "from", "to", "back", "closed_pr"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if note:
         fields |= {"from": "planned", "to": "open"}
@@ -712,8 +729,14 @@ def approve(found, yes, hosts=()):
         sys.exit(f"dispatch: an agent is still working on {key}; wait until it is done")
     if unfinished := [f"{c['title']} ({c['status']})" for c in children if c["status"] not in NOT_NEEDED]:
         sys.exit(f"dispatch: {key} is not finished: {', '.join(unfinished)}")
-    pr = own_pull_request(epic, row)
+    found_prs = pull_requests(epic, row)
+    closed = closed_pull_request(epic, found_prs)
+    pr = closed or own(found_prs)
     merge = merges(name)
+    other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request."
+    # only what a drop closed; somebody who closed it by hand meant it
+    if closed and (closed["author"]["login"] != OWNER or str(closed["number"]) != str(meta(epic).get("closed_pr"))):
+        sys.exit(f"dispatch: the pull request of {key}, #{closed['number']}, is closed, so nothing is done. Open it again on GitHub and approve the card again. {other_way}")
     if pr is None or (pr["state"] == "MERGED" and not merge):
         sys.exit(f"dispatch: {key} has no open pull request of yours; when nothing is left to do, close it with: bd @{name} close {key}")
     epic["metadata"] = meta(epic) | {"pr": pr["number"]}
@@ -730,7 +753,12 @@ def approve(found, yes, hosts=()):
         again = "with --yes" if hosts else f"as: dispatch go {key} --yes {shlex.quote(found.card['go'])}"
         confirm(go_question(name, epic, hosts), again)
         still_asks(find_card(key), found.card["go"])
-    fields = dict.fromkeys(("from", "to", "back", "unreviewed")) | {"pr": pr["number"]}
+    if closed:
+        try:
+            sh("gh", "pr", "reopen", str(pr["number"]), "-R", row["source"])
+        except CommandError as error:
+            sys.exit(f"dispatch: the pull request of {key}, #{pr['number']}, is closed and could not be opened again, so nothing is done. Open it again on GitHub and approve the card again. {other_way}\n{error}")
+    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "closed_pr")) | {"pr": pr["number"]}
     if not merge:
         if pr["isDraft"]:
             sh("gh", "pr", "ready", str(pr["number"]), "-R", row["source"])
@@ -1744,6 +1772,7 @@ class Dispatcher:
             return None
         if pr and pr["state"] == "OPEN":
             log(f"{issue['id']}: closes #{pr['number']}")
+            self.update(issue, closed_pr=pr["number"])  # approve() opens only this one again
             sh("gh", "pr", "close", str(pr["number"]), "-R", row["source"])
         self.update(issue, close_pr_at=None)
 

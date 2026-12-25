@@ -31,6 +31,12 @@ STUBS = {
 echo "gh $*" >>"$CALLS"
 if [[ "$1 $2" == "pr list" ]]; then
   cat "$THROWAWAY/prs.json"
+elif [[ "$1 $2" == "pr close" || "$1 $2" == "pr reopen" ]]; then
+  if [[ -e $THROWAWAY/no-$2 ]]; then echo "Could not open the pull request" >&2; exit 1; fi
+  state=OPEN
+  if [[ $2 == close ]]; then state=CLOSED; fi
+  prs=$(jq --argjson n "$3" --arg state "$state" 'map(if .number == $n then .state = $state else . end)' "$THROWAWAY/prs.json")
+  echo "$prs" >"$THROWAWAY/prs.json"
 fi""",
     "hostname": "echo server",
     "deploy-main": """
@@ -115,7 +121,7 @@ class Ship(unittest.TestCase):
         self.loop = dispatcher.Dispatcher(FakeWorkers())
         self.loop.waiting.take()
         self.addCleanup(self.loop.waiting.free)
-        for path in (THROWAWAY / "up", *THROWAWAY.glob("off-*"), *THROWAWAY.glob("deploy-*")):
+        for path in (THROWAWAY / "up", THROWAWAY / "no-reopen", *THROWAWAY.glob("off-*"), *THROWAWAY.glob("deploy-*")):
             path.unlink(missing_ok=True)
         CALLS.write_text("")
         (THROWAWAY / "telegram-send.log").write_text("")
@@ -325,6 +331,110 @@ class Ship(unittest.TestCase):
 
     def head(self):
         return dispatcher.git(show(self.epic)["metadata"]["worktree"], "rev-parse", "HEAD")
+
+    # ------------------------------------------------ brought back from Dropped
+
+    def drop_and_bring_back(self):
+        """What `dispatch cards` asks then."""
+        self.dispatch("move", self.epic, "dropped")
+        bd("update", self.epic, "--set-metadata", "close_pr_at=1")
+        self.look()
+        self.dispatch("move", self.epic, "in_review")
+        self.look()
+        self.assertEqual(show(self.epic)["status"], "in_review")
+        self.assertEqual(self.calls("gh pr reopen"), [])
+        return dispatcher.find_card(self.epic).card["go"]
+
+    def closed_by_the_drop(self):
+        question = self.drop_and_bring_back()
+        self.assertEqual(self.calls("gh pr close"), [f"gh pr close 12 -R {(LIST / 'source').read_text().strip()}"])
+        return question
+
+    def assert_says_closed(self, text, number=12):
+        self.assertIn(f"#{number}, is closed", text)
+        self.assertIn(f"dispatch plan {self.epic}", text)
+        self.assertNotIn(f"close {self.epic}", text)
+        self.assertNotIn("Traceback", text)
+        self.assertEqual(show(self.epic)["status"], "in_review")
+        self.assertEqual(self.calls("gh pr merge", "gh pr ready", "start"), [])
+
+    def test_go_opens_what_the_drop_closed_and_merges_it(self):
+        question = self.closed_by_the_drop()
+        self.assertEqual(question, "Merge #12 into main and close the card?")
+        self.dispatch("go", self.epic)
+        self.assertEqual(self.calls("gh pr reopen"), [])
+        self.assertIn("is being merged", self.dispatch("go", self.epic, "--yes", question))
+        self.look()
+        self.assertEqual(self.calls("gh pr reopen"), [f"gh pr reopen 12 -R {dispatcher.DEPLOY_REPO}"])
+        self.assertEqual(len(self.calls("gh pr merge")), 1)
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"].get("closed_pr")), ("closed", None))
+
+    def test_ship_opens_what_the_drop_closed_and_deploys_it(self):
+        self.closed_by_the_drop()
+        self.ship("server")
+        self.assertEqual((len(self.calls("gh pr reopen")), len(self.calls("gh pr merge"))), (1, 1))
+        self.assertEqual(self.calls("deploy-main"), ["deploy-main server"])
+        self.assertEqual(show(self.epic)["status"], "closed")
+
+    def test_go_without_merge_opens_it_and_takes_it_out_of_draft(self):
+        self.project(ending="ready")
+        self.dispatch("go", self.epic, "--yes", self.closed_by_the_drop())
+        self.look()
+        self.assertEqual([line.split()[2] for line in self.calls("gh pr reopen", "gh pr ready", "gh pr merge")], ["reopen", "ready"])
+        self.assertEqual(json.loads((THROWAWAY / "prs.json").read_text())[0]["state"], "OPEN")
+        self.assertEqual(show(self.epic)["status"], "in_review")
+
+    def test_nothing_is_merged_when_github_does_not_open_it(self):
+        question = self.closed_by_the_drop()
+        (THROWAWAY / "no-reopen").touch()
+        for argv in (("go", self.epic, "--yes", question), ("ship", self.epic, "server", "--yes")):
+            with self.subTest(argv[0]):
+                text = self.dispatch(*argv)
+                self.assertIn("Could not open the pull request", text)
+                self.assert_says_closed(text)
+        (THROWAWAY / "no-reopen").unlink()
+        self.assertIn("is being merged", self.dispatch("go", self.epic, "--yes", question))
+
+    def test_a_pull_request_closed_by_hand_stays_closed(self):
+        self.pull_requests((12, "CLOSED", ""))
+        self.assert_says_closed(self.dispatch("go", self.epic, "--yes"))
+        self.drop_and_bring_back()
+        self.assertEqual(self.calls("gh pr close"), [])
+        self.assert_says_closed(self.dispatch("go", self.epic, "--yes"))
+        self.assertEqual(self.calls("gh pr reopen"), [])
+
+    def test_one_of_somebody_else_is_never_opened(self):
+        self.closed_by_the_drop()
+        found = json.loads((THROWAWAY / "prs.json").read_text())
+        found[0]["author"]["login"] = "coworker"
+        (THROWAWAY / "prs.json").write_text(json.dumps(found))
+        self.assert_says_closed(self.dispatch("go", self.epic, "--yes"))
+        self.assertEqual(self.calls("gh pr reopen"), [])
+
+    def test_the_closed_one_counts_and_not_an_older_merged_one(self):
+        bd("update", self.epic, "--set-metadata", "pr=13")
+        self.pull_requests((13, "CLOSED", ""), (12, "MERGED", ""))
+        for ending in ("merge", "ready"):
+            with self.subTest(ending):
+                self.project(ending=ending)
+                self.assert_says_closed(self.dispatch("go", self.epic, "--yes"), 13)
+        self.project()
+        self.pull_requests((13, "OPEN", ""), (12, "MERGED", ""))
+        self.assertEqual(self.drop_and_bring_back(), "Merge #13 into main and close the card?")
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        self.assertEqual((len(self.calls("gh pr reopen 13")), len(self.calls("gh pr merge"))), (1, 1))
+
+    def test_a_drop_undone_in_time_closes_and_opens_nothing(self):
+        self.dispatch("move", self.epic, "dropped")
+        self.look()
+        self.dispatch("undo", self.epic)
+        self.look()
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        self.assertEqual(self.calls("gh pr close", "gh pr reopen"), [])
+        self.assertEqual(len(self.calls("gh pr merge")), 1)
 
     # ------------------------------------------------ refused
 
