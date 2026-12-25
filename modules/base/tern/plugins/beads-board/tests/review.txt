@@ -11,3 +11,16 @@ plugins expect "Checks are green."
 plugins expect "coworker review"
 wait 300
 shot open
+key h
+plugins run plugin.orders.github
+plugins expect "Wake the desktop from the bar"
+plugins expect "changes asked"
+plugins expect "QA"
+plugins expect "ready to merge"
+key /
+type "wake the desktop"
+key Enter
+plugins expect "Look at the result"
+key G
+wait 300
+shot labels
