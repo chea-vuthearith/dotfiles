@@ -1,0 +1,18 @@
+# Space y copies the link of the pull request, Space b opens it.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+key y
+expect-node ".foot [role=status][aria-label*='Copied https://github.com/example/shop/pull/279']"
+key Space
+key b
+expect-node ".foot [role=status][aria-label*='Opened pull request 279']"

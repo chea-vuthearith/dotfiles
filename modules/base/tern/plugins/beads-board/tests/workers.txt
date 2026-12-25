@@ -1,0 +1,36 @@
+# + and -: how many workers may run.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+expect-node ".workers[aria-label='2 of 3 workers']"
+key -
+key -
+expect-node ".workers[aria-label='2 of 1 worker']"
+key -
+expect-node ".foot [role=status][aria-label*='At least 1 worker, ! stops all']"
+key +
+key +
+key +
+expect-node ".workers[aria-label='2 of 4 workers']"
+click .workers .tab:nth-child(2)
+expect-node ".workers[aria-label='2 of 3 workers']"
+click .workers .tab:nth-child(3)
+expect-node ".workers[aria-label='2 of 4 workers']"
+wait 300
+shot workers
+key +
+key +
+key +
+key +
+key +
+key +
+key +
+expect-node ".foot [role=status][aria-label*='At most 10 workers']"
+expect-node ".workers[aria-label='2 of 10 workers']"
+plugins run plugin.orders.memory
+expect-node ".workers[aria-label='2 of 10 workers, waiting for memory']"
+wait 300
+shot memory

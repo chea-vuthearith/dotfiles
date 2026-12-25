@@ -1,0 +1,40 @@
+# Space o: a new planner in a tab on the server while another host is shown, then the way back to its pane; one in a pane that is elsewhere.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+remote loopback kuro@other
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Plan it with a planner']"
+key o
+expect "This is the plan of shop-2"
+wait 300
+shot pane
+plugins run previous_tab
+plugins run plugin.beads-board.open
+expect-node ".sub[aria-label*='Planning  ·  shop']"
+wait 300
+key Space
+expect-node ".menu-row[aria-label='Go to its planner']"
+key o
+expect "This is the plan of shop-2"
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "Dark mode"
+key Enter
+expect-node ".card.sel[aria-label='Dark mode for reports']"
+wait 100
+key Space
+key o
+expect-node ".foot [role=status][aria-label*='which this window does not have']"
+wait 300
+shot elsewhere

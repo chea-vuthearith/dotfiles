@@ -1,0 +1,21 @@
+# Space d drops, u takes the last move back; a second u finds nothing.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "by last reply"
+key Enter
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
+key Space
+key d
+expect-node ".foot [role=status][aria-label*='is now in Dropped, its pull request closes in 10 seconds.  u undoes it']"
+key u
+expect-node ".foot [role=status][aria-label*='Undone']"
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+expect-node ".sub[aria-label*='In review  ·  shop']"
+key u
+expect-node ".foot [role=status][aria-label*='Nothing to undo']"

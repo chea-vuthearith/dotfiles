@@ -1,0 +1,45 @@
+# Space g: a planned card is approved at once, one in review after a question.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Go: a worker may start']"
+key g
+expect-node ".foot [role=status][aria-label*='is now in Open']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"
+key /
+type "by last reply"
+key Enter
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
+key Space
+key g
+expect-node ".menu[aria-label='Take #412 out of draft for coworker review? It is not merged.']"
+key h
+expect-node ".app:not(:has(.menu))"
+key Space
+key g
+wait 300
+shot question
+key Enter
+expect-node ".foot [role=status][aria-label*='shop-8: #412 is out of draft']"
+expect-node ".sub[aria-label*='In review  ·  shop']"
+key /
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+key g
+expect-node ".menu[aria-label='Merge #279 into main and close the card?']"
+key Enter
+expect-node ".foot [role=status][aria-label*='dot-4: is being merged']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"

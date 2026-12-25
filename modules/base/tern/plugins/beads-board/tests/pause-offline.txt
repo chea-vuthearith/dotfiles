@@ -1,0 +1,15 @@
+# The server is not reached, so nothing is paused.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+plugins run plugin.orders.offline
+wait 500
+key !
+expect-node ".problem[aria-label*='No route to host']"
+expect-node ".app:not(:has(.paused))"
+key !
+expect-node ".problem[aria-label*='No route to host']"
+expect-node ".app:not(:has(.paused))"

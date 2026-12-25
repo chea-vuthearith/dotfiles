@@ -248,7 +248,8 @@ def command(*words, text=""):
 
 def pane(what, id):
     """What `plan`, `pair` and `edit` show in their pane."""
-    here = f"{os.uname().nodename}:{os.environ.get('TERN_PANE', 0)}"
+    # without a daemon, as in the tests, Tern names the pane only in the second one
+    here = f"{os.uname().nodename}:{os.environ.get('TERN_PANE') or os.environ['TERN_WINDOW_PANE']}"
     if what == "edit":
         input(f"The editor of {id}, Enter saves ")
         command("note", id, "desc", "Written in the editor")

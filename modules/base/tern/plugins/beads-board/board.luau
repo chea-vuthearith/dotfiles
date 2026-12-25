@@ -1,6 +1,5 @@
 --!strict
--- What the board shows and what its keys do, without Tern: ./window.luau gives it the cards and the events, ./ui.luau
--- draws `board.model`.
+-- What the board shows and how to move around in it, without Tern. ./actions.luau adds all that changes a card.
 local COLUMNS = {
 	{ "todo", "Todo" },
 	{ "mine", "Mine" },
@@ -14,7 +13,10 @@ local COLUMNS = {
 	{ "closed", "Closed" },
 	{ "dropped", "Dropped" },
 }
-local NAME: { [string]: string } = {}
+local board = {}
+
+board.NAME = {} :: { [string]: string }
+local NAME = board.NAME
 for _, column in COLUMNS do
 	NAME[column[1]] = column[2]
 end
@@ -23,7 +25,7 @@ local HIDDEN = { closed = true, dropped = true }
 local LINES = 200 -- of a worker that are shown
 local HALF_PAGE = 6 -- cards
 
-type Card = { [string]: any }
+export type Card = { [string]: any }
 -- What ./ui.luau scrolls after it has drawn: `reveal` a card, or `scroll` the open card or its worker.
 type Frame = { op: string, [string]: any }
 type Row = { version: number, same: string, row: any }
@@ -34,12 +36,33 @@ type Live = {
 	lines: { any },
 	lost: string?, -- why the lines are old
 }
+-- What takes the keys instead of the cards: a menu, a question or a text. `id`: the card it is about.
+export type Mode = { kind: string, id: string?, [string]: any }
+-- A move that is shown before `dispatch` did it.
+export type Move = { from: string, to: string, done: boolean, undo: boolean }
+-- What ./window.luau does for the board. `open` shows a program of the card, or the pane it is in; else it says why not.
+export type Does = {
+	run: (args: { string }, stdin: string?, done: (status: number, out: string, err: string) -> ()) -> (),
+	after: (ms: number, act: () -> ()) -> () -> (), -- returns what stops it
+	draw: () -> (),
+	failed: (why: string) -> (),
+	open: (what: string, card: string, pane: string?) -> string?,
+	url: (url: string) -> (),
+	copy: (text: string) -> (),
+}
+type Sent = { version: number, rows: { [string]: number }, cols: any?, card: Card?, live: Live? }
 export type State = {
+	does: Does,
 	cards: { Card },
 	errors: { any },
 	stopped: { string },
 	paused: string?,
+	pausing: boolean, -- asked for, and `dispatch watch` does not say it yet
 	workers: { running: number, limit: number, most: number, waits: string? }?,
+	limit: number?, -- the number of workers asked for, until `dispatch workers` answered
+	setting: boolean, -- `dispatch workers` runs
+	lists: { { name: string, repo: string } },
+	here: string, -- the folder of the pane under the popup
 	loaded: boolean,
 	old: boolean, -- the cards are from before the popup was opened
 	lost: string?, -- why the cards are old
@@ -63,24 +86,37 @@ export type State = {
 	pending: string?,
 	note: string?,
 	live: Live?,
+	mode: Mode?,
+	problem: string?, -- why the last command failed
 
-	versions: number, -- the last one given to a row or a line
-	-- what the bundle has, so that `model` leaves it out
-	sent: { rows: { [string]: number }, cols: any?, card: Card?, live: Live? },
+	presses: number,
+	moving: { [string]: Move },
+	moved: { string }, -- for undo, the last one at the end
+	drafts: { [string]: { text: string, skip: boolean } }, -- changed answers, by question
+	texts: { [string]: string }, -- texts that were not sent, by the key of their mode
+	sending: { [string]: boolean }, -- cards whose answers are on their way
+	follow: string?, -- select this card as soon as it is in the list
+
+	versions: number, -- the last one given to a row, a line, a frame or a model
+	sent: Sent, -- what the bundle has drawn, so that `model` leaves it out
+	tried: Sent, -- the last model; Tern skips a model when the next one comes quickly
 	frames: { Frame },
 }
 
-local board = {}
-
-local function nothing_sent()
-	return { rows = {} }
+local function nothing_sent(): Sent
+	return { version = 0, rows = {} }
 end
 
-function board.new(): State
+function board.new(does: Does): State
 	return {
+		does = does,
 		cards = {},
 		errors = {},
 		stopped = {},
+		pausing = false,
+		setting = false,
+		lists = {},
+		here = "",
 		loaded = false,
 		old = false,
 		show_hidden = false,
@@ -95,20 +131,47 @@ function board.new(): State
 		item = 1,
 		typing = false,
 		help = false,
+		presses = 0,
+		moving = {},
+		moved = {},
+		drafts = {},
+		texts = {},
+		sending = {},
 		versions = 0,
 		sent = nothing_sent(),
+		tried = nothing_sent(),
 		frames = {},
 	}
 end
 
-local function plural(n: number, word: string): string
+function board.plural(n: number, word: string): string
 	return n .. " " .. word .. (if n == 1 then "" else "s")
 end
+
+local plural = board.plural
 
 function board.selected(s: State): Card?
 	return s.list[s.at]
 end
 local selected = board.selected
+
+function board.card_of(s: State, id: string?): Card?
+	for _, card in s.cards do
+		if card.id == id then
+			return card
+		end
+	end
+	return nil
+end
+
+-- The answer as it would be sent: the suggested one until the user changes it.
+function board.reply(s: State, item: any): (string, boolean)
+	local draft = s.drafts[item.id]
+	if draft then
+		return draft.text, draft.skip
+	end
+	return item.answer or "", item.skip == true
+end
 
 local function hit(s: State, card: Card): boolean
 	return s.query ~= "" and string.find(string.lower(card.title), string.lower(s.query), 1, true) ~= nil
@@ -186,6 +249,12 @@ function board.arrange(s: State)
 	local repos: { [string]: boolean } = {}
 	local rows = s.rows
 	s.list, s.cols, s.rows, s.repos, s.need = {}, {}, {}, {}, 0
+	s.sent.card = nil -- it may have changed in place
+	local wanted = board.card_of(s, s.follow)
+	if wanted and (s.show_hidden or not HIDDEN[wanted.column]) then
+		s.sel, s.follow, s.inside, s.item = wanted.id, nil, false, 1
+		s.repo = if s.repo then wanted.repo else nil
+	end
 	for _, card in s.cards do
 		if not repos[card.repo] then
 			repos[card.repo] = true
@@ -236,11 +305,18 @@ function board.arrange(s: State)
 end
 local arrange = board.arrange
 
-local function reveal(s: State)
+-- Something for ./ui.luau to do once after it has drawn.
+function board.frame(s: State, frame: Frame)
+	s.versions += 1
+	frame.version = s.versions
+	table.insert(s.frames, frame)
+end
+
+function board.reveal(s: State)
 	local card = selected(s)
 	if card then
 		local before = s.list[s.at - 1]
-		table.insert(s.frames, {
+		board.frame(s, {
 			op = "reveal",
 			id = card.id,
 			column = if not before or before.column ~= card.column then card.column else nil,
@@ -248,6 +324,8 @@ local function reveal(s: State)
 		})
 	end
 end
+
+local reveal = board.reveal
 
 local function pick(s: State, at: number)
 	s.at = math.clamp(at, 1, math.max(1, #s.list))
@@ -261,15 +339,27 @@ end
 
 -- The popup is drawn from nothing: with the last cards, until `got`.
 function board.opened(s: State)
-	s.sent, s.frames = nothing_sent(), {}
+	s.sent, s.tried, s.frames = nothing_sent(), nothing_sent(), {}
 	s.old, s.lost = s.loaded, nil
-	s.typing, s.help, s.pending, s.note = false, false, nil, nil
 	reveal(s)
+end
+
+function board.closed(s: State)
+	s.typing, s.help, s.pending, s.note = false, false, nil, nil
 end
 
 function board.got(s: State, now: any)
 	s.cards, s.errors, s.stopped = now.cards, now.errors, now.stopped
-	s.paused, s.workers = now.paused, now.workers
+	s.paused, s.workers, s.lists = now.paused, now.workers, now.lists
+	s.pausing = s.pausing and not s.paused
+	for _, card in s.cards do
+		local move = s.moving[card.id]
+		if move and (move.done or card.column ~= move.from) then
+			s.moving[card.id] = nil
+		elseif move then
+			card.column = move.to
+		end
+	end
 	s.loaded, s.old, s.lost = true, false, nil
 	arrange(s)
 	if not s.inside then
@@ -348,9 +438,9 @@ local function step(s: State, by: number, half_page: boolean)
 		pick(s, s.at + by * (if half_page then HALF_PAGE else 1))
 	elseif card and #card.items > 0 and not half_page then
 		s.item = math.clamp(s.item + by, 1, #card.items)
-		table.insert(s.frames, { op = "item", at = s.item })
+		board.frame(s, { op = "item", at = s.item })
 	else
-		table.insert(s.frames, { op = "scroll", what = "card", by = by, page = half_page })
+		board.frame(s, { op = "scroll", what = "card", by = by, page = half_page })
 	end
 end
 
@@ -383,14 +473,14 @@ local KEYS: { [string]: (s: State) -> () } = {
 		s.inside = selected(s) ~= nil
 	end,
 	h = function(s)
-		s.inside = false
+		s.inside, s.problem = false, nil
 		reveal(s)
 	end,
 	J = function(s)
-		table.insert(s.frames, { op = "scroll", what = "live", by = 1, page = true })
+		board.frame(s, { op = "scroll", what = "live", by = 1, page = true })
 	end,
 	K = function(s)
-		table.insert(s.frames, { op = "scroll", what = "live", by = -1, page = true })
+		board.frame(s, { op = "scroll", what = "live", by = -1, page = true })
 	end,
 	["]r"] = function(s)
 		seek(s, 1, red)
@@ -409,7 +499,8 @@ local KEYS: { [string]: (s: State) -> () } = {
 		end)
 	end,
 	["/"] = function(s)
-		s.typing = true
+		s.typing, s.query = true, ""
+		arrange(s)
 	end,
 	r = function(s)
 		local card = selected(s)
@@ -429,6 +520,8 @@ local KEYS: { [string]: (s: State) -> () } = {
 }
 local PREFIX = { g = true, ["]"] = true, ["["] = true, ["alt+w"] = true }
 
+local SAME = { down = "j", up = "k", right = "l", enter = "l", left = "h" }
+
 local HELP = {
 	{ "j k", "next, previous card" },
 	{ "{ }", "previous, next column" },
@@ -442,6 +535,10 @@ local HELP = {
 	{ "n N", "next, previous match" },
 	{ "r", "only this project, or all" },
 	{ ".", "show or hide Closed and Dropped" },
+	{ "Space", "what you can do with the card" },
+	{ "o", "new idea" },
+	{ "u", "undo the last move" },
+	{ "!", "stop every worker, or let them go on" },
 	{ "+ -", "more, fewer workers" },
 	{ "Esc", "close the board" },
 	{ "?", "all keys" },
@@ -457,7 +554,7 @@ function board.press(s: State, key: string): boolean
 		s.help = false
 		return false
 	end
-	local pressed = (s.pending or "") .. key
+	local pressed = (s.pending or "") .. (SAME[key] or key)
 	s.pending = nil
 	if PREFIX[pressed] then
 		s.pending = pressed
@@ -520,7 +617,7 @@ local function auto_text(auto: any): string
 	return "auto: " .. last .. (if last == "deploy" and #hosts > 0 then " " .. table.concat(hosts, " ") else "")
 end
 
-local function card_model(card: Card): any
+local function card_model(s: State, card: Card): any
 	local sub = NAME[card.column] .. "  ·  " .. card.repo
 	if card.pr then
 		sub ..= "  ·  pull request " .. card.pr.number
@@ -531,12 +628,13 @@ local function card_model(card: Card): any
 	sub ..= "  ·  profile " .. card.profile.name
 	local items, tasks, comments = {}, {}, {}
 	for _, item in card.items do
+		local text, skip = board.reply(s, item)
 		table.insert(items, {
 			from = item.from or "",
 			says = item.says or "",
 			verdict = item.verdict,
-			answer = item.answer or "",
-			skip = item.skip == true,
+			answer = text,
+			skip = skip,
 		})
 	end
 	for _, task in card.tasks do
@@ -584,13 +682,23 @@ local function hints(s: State): { { string } }
 		return { { "?", "? close" } }
 	elseif s.inside then
 		local first = if card and #card.items > 0 then "j k question" else "j k scroll"
-		return { { "", first }, { "", "ctrl+d ctrl+u page" }, { "h", "h back" }, { "?", "? all keys" } }
+		return {
+			{ "", first },
+			{ "", "ctrl+d ctrl+u page" },
+			{ "h", "h back" },
+			{ "space", "Space actions" },
+			{ "?", "? all keys" },
+		}
 	end
 	return {
+		{ "space", "Space actions" },
 		{ "l", "l open" },
+		{ "o", "o new idea" },
+		{ "u", "u undo" },
 		{ "/", "/ search" },
 		{ "", "]r next red" },
 		{ "r", "r project" },
+		{ "!", if s.paused or s.pausing then "! go on" else "! stop all" },
 		{ "?", "? all keys" },
 	}
 end
@@ -617,7 +725,7 @@ local function leaves(card: Card?, live: Live?): any
 	return out
 end
 
--- What the bundle draws. `rows`, `cols`, `card` and `live` are left out while the bundle has them.
+-- What ./ui.luau draws. `rows`, `cols`, `card` and `live` are left out while the bundle has them.
 function board.model(s: State): any
 	local sent = s.sent
 	local card, live = selected(s), s.live
@@ -629,7 +737,7 @@ function board.model(s: State): any
 		item = s.item,
 		loaded = s.loaded,
 		old = s.old,
-		paused = s.paused ~= nil,
+		paused = s.paused ~= nil or s.pausing,
 		banner = banner(s),
 		repo = s.repo,
 		repos = s.repos,
@@ -637,37 +745,47 @@ function board.model(s: State): any
 		query = s.query,
 		typing = s.typing,
 		note = s.note,
+		problem = s.problem,
 		help = if s.help then HELP else nil,
 		hints = hints(s),
 		frames = s.frames,
 	}
 	if workers then
-		local word = if workers.limit == 1 then "worker" else "workers"
-		out.workers = `{workers.running} of {workers.limit} {word}` .. (WAITS[workers.waits or ""] or "")
+		local limit = s.limit or workers.limit
+		out.workers = `{workers.running} of {limit} {if limit == 1 then "worker" else "workers"}`
+			.. (WAITS[workers.waits or ""] or "")
 		out.starved = workers.waits == "memory"
 	end
+	s.versions += 1
+	local tried: Sent = { version = s.versions, rows = sent.rows, cols = s.cols, card = card, live = live }
+	out.version, s.tried = tried.version, tried
 	if sent.cols ~= s.cols then
-		sent.cols, out.cols = s.cols, s.cols
-		local rows, has = {}, {}
+		out.cols, out.rows, tried.rows = s.cols, {}, {}
 		for _, other in s.list do
 			local row = s.rows[other.id]
-			has[other.id] = row.version
+			tried.rows[other.id] = row.version
 			if sent.rows[other.id] ~= row.version then
-				rows[other.id] = row.row
+				out.rows[other.id] = row.row
 			end
 		end
-		out.rows, sent.rows = rows, has
 	end
-	if sent.card ~= card then
-		sent.card = card
-		out.card = if card then card_model(card) else nil
+	if card and sent.card ~= card then
+		out.card = card_model(s, card)
 	end
 	if live and sent.live ~= live then
-		sent.live = live
 		out.live = { id = live.id, head = live.head, lines = live.lines, lost = live.lost }
 	end
-	s.frames = {}
 	return out
+end
+
+-- The bundle has drawn the model with this version.
+function board.drawn(s: State, version: number)
+	if s.tried.version == version then
+		s.sent = s.tried
+	end
+	while s.frames[1] and s.frames[1].version <= version do
+		table.remove(s.frames, 1)
+	end
 end
 
 return board

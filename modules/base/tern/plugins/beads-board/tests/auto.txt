@@ -1,0 +1,49 @@
+# Space A: ticking a step ticks those before it, unticking one those after it.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Approve: start as soon as its plan is ready']"
+key d
+expect-node ".menu-row[aria-label='☑ Approve: start as soon as its plan is ready']"
+expect-node ".menu-row[aria-label='☑ Deploy: to the machines you choose']"
+wait 300
+shot ticks
+key m
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
+expect-node ".menu-row[aria-label='☐ Merge: when the agent review is good']"
+key m
+key Enter
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
+key Space
+key Shift+a
+key d
+key Enter
+expect-node ".menu[aria-label='Deploy it to']"
+key l
+expect-node ".menu[aria-label='Merge it and deploy it to laptop without asking you again?']"
+key Enter
+expect-node ".sub[aria-label*='auto: deploy laptop']"
+key Space
+key Shift+a
+key a
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
+key Enter
+expect-node ".foot [role=status][aria-label*='auto: off']"
+key /
+type "Dark mode"
+key Enter
+expect-node ".card.sel[aria-label='Dark mode for reports']"
+wait 100
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Approve: start as soon as its plan is ready']"

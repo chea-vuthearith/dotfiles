@@ -1,0 +1,95 @@
+# In a menu, Enter and the arrow keys are never one of its letters, and no letter does something to a card without Space.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Merge and deploy to the machines you choose']"
+key Enter
+expect-node ".app:not(:has(.menu))"
+key Space
+key Right
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
+key Space
+key m
+expect-node ".moves .menu-row[aria-label='Dropped']"
+key Enter
+expect-node ".app:not(:has(.moves))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
+key Space
+key Shift+g
+expect-node ".menu-row[aria-label='☐ laptop']"
+key Enter
+key Right
+key Left
+key Up
+key Down
+wait 400
+expect-node ".menu-row[aria-label='☐ server']"
+expect-node ".menu-row[aria-label='☐ laptop']"
+expect-node ".menu-row[aria-label='☐ desktop']"
+wait 300
+shot machines
+key s
+key Right
+key Enter
+expect-node ".menu[aria-label='Merge #279 and deploy to server?']"
+wait 300
+shot question
+key h
+expect-node ".app:not(:has(.menu))"
+key d
+key x
+key a
+key c
+key i
+key m
+key p
+key b
+key y
+key w
+key Shift+a
+wait 300
+expect-node ".app:not(:has(.menu))"
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
+key /
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+key Space
+key Shift+a
+key d
+key Enter
+expect-node ".menu[aria-label='Deploy it to']"
+key s
+key Enter
+expect-node ".menu[aria-label='Merge it and deploy it to server without asking you again?']"
+key Enter
+expect-node ".sub[aria-label*='auto: deploy server']"
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Deploy: to the machines you choose']"
+key d
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
+key d
+key Enter
+expect-node ".menu-row[aria-label='☑ server']"
+key Right
+key Down
+wait 400
+expect-node ".menu-row[aria-label='☑ server']"
+expect-node ".menu-row[aria-label='☐ laptop']"
+wait 300
+shot kept
+key Enter
+expect-node ".menu[aria-label='Merge it and deploy it to server without asking you again?']"

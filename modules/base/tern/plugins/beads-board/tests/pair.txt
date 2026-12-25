@@ -1,0 +1,37 @@
+# Space w: a worker in a tab on the server while another host is shown, the way back to its pane, and one that is refused.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+remote loopback kuro@other
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Work on it together with a worker']"
+key w
+expect "This is the pair of dot-4"
+plugins run previous_tab
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key Space
+expect-node ".menu-row[aria-label='Go on working on it together']"
+key w
+expect "This is the pair of dot-4"
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "by last reply"
+key Enter
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
+key Space
+key w
+expect "shop-8 cannot be opened"
+expect "Enter closes this pane."

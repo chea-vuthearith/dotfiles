@@ -1,0 +1,58 @@
+# o: a new idea for the project that is shown, else of the folder behind the popup, else another with Tab. Then its card is selected.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key o
+expect-node ".menu[aria-label='New idea, the first line is its title']"
+expect-node ".project[aria-label='dotfiles']"
+wait 100
+type "Louder"
+key Tab
+expect-node ".project[aria-label='logger']"
+key Shift+Tab
+expect-node ".project[aria-label='dotfiles']"
+key Tab
+expect-node ".project[aria-label='logger']"
+type " bell"
+expect-node ".field:focus"
+wait 300
+shot field
+key Shift+Enter
+type "Nobody hears it"
+key Control+s
+expect-node ".foot [role=status][aria-label*='Added to logger']"
+expect-node ".card.sel[aria-label='Louder bell']"
+expect-node ".sub[aria-label*='Todo  ·  logger']"
+wait 300
+shot added
+click .tab:nth-child(5)
+expect-node ".tab.on:nth-child(5)"
+key Shift+g
+key o
+expect-node ".project[aria-label='shop']"
+wait 100
+key Tab
+expect-node ".project[aria-label='dotfiles']"
+type "Other place"
+key Enter
+expect-node ".card.sel[aria-label='Other place']"
+expect-node ".tab.on:nth-child(2)"
+wait 300
+shot other-project
+key o
+wait 100
+type "never mind"
+key Control+g
+expect-node ".app:not(:has(.menu))"
+key o
+expect-node ".field:focus"
+wait 300
+shot kept

@@ -1,0 +1,34 @@
+# Space l: labels in use, a new one, on and off.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+key l
+expect-node ".menu[aria-label='Labels of Let users pin a dashboard']"
+wait 100
+type "big ship"
+expect-node ".menu-row[aria-label='New label: big ship']"
+key Enter
+expect-node ".choice.on[aria-label='big ship']"
+type "QA"
+expect-node ".choice:last-child:nth-child(1)"
+key Enter
+expect-node ".choice.on[aria-label='QA']"
+wait 300
+shot labels
+type "big"
+key Enter
+expect-node ".app:not(:has(.choice[aria-label='big ship']))"
+key Control+g
+expect-node ".app:not(:has(.menu))"
+expect-node ".card.sel .tag:nth-child(2)"
+wait 300
+shot after

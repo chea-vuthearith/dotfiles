@@ -1,0 +1,30 @@
+# Dragging does the same moves; a column the card may not go to gives the reason and leaves it where it was.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+down 200 222
+move 205 240
+move 208 330
+move 210 440
+expect-node ".card.dragging"
+wait 300
+shot held
+up 210 440
+expect-node ".problem[aria-label*='shop-2 does not go to Planning']"
+expect-node ".sec:nth-child(1) .card[aria-label='Let users pin a dashboard']"
+wait 300
+shot refused
+key h
+expect-node ".app:not(:has(.problem))"
+down 200 662
+move 205 680
+move 208 720
+move 210 770
+up 210 770
+expect-node ".foot [role=status][aria-label*='Clean up old build results every week is now in Open']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"
+wait 300
+shot moved

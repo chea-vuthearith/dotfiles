@@ -59,7 +59,8 @@
 .menu-key{color:var(--accent);min-width:96px;flex-shrink:0}
 .foot{display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--l1);padding:8px 0;font-size:13px;white-space:pre-wrap}
 .paused{border:1px solid var(--bad);border-radius:8px;padding:6px 12px;color:var(--bad);font-weight:600}
-.move:hover,.choice.on,.choice:hover{background:var(--bg-4)}
+.menu-row.can{cursor:pointer;border-radius:5px}
+.menu-row.can:hover,.choice.at{background:var(--bg-5)}
 .hint{color:var(--t3)}
 .hint.can{cursor:pointer}
 .hint.can:hover{color:var(--t1)}
@@ -74,6 +75,23 @@
 .live-said{white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
 .query{flex:none;width:260px;border:none;outline:none;background:transparent;color:var(--t1);font:inherit;padding:0}
 .keys{position:absolute;opacity:0}
+.workers .tab{padding:0 7px;border-color:var(--l1)}
+.menu .menu-key{min-width:16px}
+.help-rows .menu-key{min-width:96px}
+.wide{grid-template-columns:1fr}
+.moves{display:flex;flex-direction:column;gap:2px;border:1px solid var(--l1);border-radius:8px;background:var(--bg-4);padding:6px 10px}
+.moves .menu-key{min-width:16px}
+.choices{display:flex;flex-direction:column;max-height:220px;overflow-y:auto}
+.title{max-height:60px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.project{display:flex;gap:8px;cursor:pointer}
+.problem{overflow-wrap:anywhere}
+.field{box-sizing:border-box;width:100%;border:1px solid var(--l1);border-radius:6px;background:var(--bg-3);color:var(--t1);font:inherit;padding:6px 10px}
+.field.lines{height:112px;resize:none}
+.field:focus{border-color:var(--accent);outline:none}
+.live-write{display:flex;justify-content:space-between;color:var(--t3);border:1px solid var(--l1);border-radius:8px;padding:4px 10px;cursor:pointer}
+.live-write .menu-key{min-width:0}
+.sec.drop-over .sec-head{color:var(--accent)}
+.card.dragging{position:relative;z-index:2;transform:translate(var(--drag-x),var(--drag-y));opacity:.85}
 @container board (max-width: 840px){
 .cols{width:100%}
 .panel, .inside .cols{display:none}

@@ -31,3 +31,13 @@ key g
 expect-node ".card.sel[aria-label='Card number 0']"
 wait 300
 shot first
+# a new idea made from the last card is selected and in sight
+key Shift+g
+expect-node ".card.sel[aria-label='Card number 199']"
+key o
+expect-node ".field:focus"
+type "Far away"
+key Enter
+expect-node ".card.sel[aria-label='Far away']"
+wait 300
+shot idea

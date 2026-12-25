@@ -103,7 +103,7 @@ for dir in a b window; do echo '{"auto_update":false}' >"$root/$dir/settings.jso
 serve a
 serve b
 in_host window setsid tern serve --control "$root/ctl.sock" --out "$root/out" >"$root/window/log" 2>&1 </dev/null &
-for _ in {1..100}; do [[ ! -S $root/ctl.sock ]] || break; sleep 0.1; done
+for _ in {1..600}; do [[ ! -S $root/ctl.sock ]] || break; sleep 0.1; done
 tern ctl --control "$root/ctl.sock" plugins load "$root/plugin" >/dev/null
 
 press add-b

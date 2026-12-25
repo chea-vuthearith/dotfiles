@@ -1,0 +1,51 @@
+# Space A and Enter without another key changes nothing; where nothing can be allowed any more the menu only turns it off.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+plugins run plugin.orders.merge
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Approve: start as soon as its plan is ready']"
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
+wait 300
+shot planned
+key Enter
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
+key Space
+key m
+key f
+expect-node ".sub[aria-label*='Deferred  ·  dotfiles  ·  auto: merge']"
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Off: here it can only be turned off, as a whole']"
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
+wait 300
+shot only-off
+key Enter
+expect-node ".app:not(:has(.menu))"
+key Space
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
+key o
+expect-node ".menu-row[aria-label='☑ Off: here it can only be turned off, as a whole']"
+expect-node ".menu-row[aria-label='☐ Merge: when the agent review is good']"
+key o
+expect-node ".menu-row[aria-label='☐ Off: here it can only be turned off, as a whole']"
+key Enter
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='Deferred  ·  dotfiles  ·  auto: merge']"
+key Space
+key Shift+a
+key o
+key Enter
+expect-node ".foot [role=status][aria-label*='auto: off']"

@@ -1,0 +1,31 @@
+# Space p: the profile of omp, and back to that of the project.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "ticket list"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
+expect-node ".sub[aria-label*='profile default']"
+key Space
+key p
+expect-node ".menu > .wait"
+wait 100
+wait 300
+shot menu
+type "pers"
+expect-node ".choice:last-child:nth-child(1)"
+key Enter
+expect-node ".foot [role=status][aria-label*='Profile: personal']"
+expect-node ".sub[aria-label*='shop  ·  profile personal']"
+key Space
+key p
+expect-node ".choice.on[aria-label='personal']"
+wait 100
+key Enter
+expect-node ".foot [role=status][aria-label*='Profile: As the project']"
+expect-node ".sub[aria-label*='shop  ·  profile default']"

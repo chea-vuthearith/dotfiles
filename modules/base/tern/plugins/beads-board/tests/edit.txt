@@ -1,0 +1,24 @@
+# Space i: the description in an editor on the server; the board has the new text when it opens again. That it opens by itself is not built yet.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+key i
+expect "The editor of shop-2, Enter saves"
+expect-node "body:not(:has(.plugin-mount .app))"
+wait 300
+shot editor
+key Enter
+wait 500
+plugins run plugin.beads-board.open
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 300
+shot after

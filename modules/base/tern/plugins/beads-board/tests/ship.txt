@@ -1,0 +1,34 @@
+# Space G: letters add up, the same letter takes one out, and it goes on by itself.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+key Shift+g
+expect-node ".menu-row[aria-label='☐ laptop']"
+wait 300
+shot machines
+key s
+key d
+key l
+key d
+expect-node ".menu[aria-label='Merge #279 and deploy to server, laptop?']"
+wait 300
+shot question
+key h
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
+key Space
+key Shift+g
+key a
+expect-node ".menu[aria-label='Merge #279 and deploy to server, laptop, desktop?']"
+key Enter
+expect-node ".foot [role=status][aria-label*='then main is deployed to server, laptop, desktop']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"

@@ -1,0 +1,25 @@
+# !: every worker stops at once; going on asks first.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key !
+expect-node ".paused"
+wait 300
+shot paused
+key !
+expect-node ".menu[aria-label='Let the workers go on?']"
+key h
+expect-node ".app:not(:has(.menu))"
+expect-node ".paused"
+key !
+key Enter
+expect-node ".foot [role=status][aria-label*='The workers go on']"
+expect-node ".app:not(:has(.paused))"
+key j
+key !
+expect-node ".paused"
+click .paused
+expect-node ".menu[aria-label='Let the workers go on?']"
