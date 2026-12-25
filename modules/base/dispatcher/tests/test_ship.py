@@ -182,8 +182,7 @@ class Ship(unittest.TestCase):
         self.merge_there(clone, dispatcher.git(clone, "rev-parse", "HEAD"), how)
 
     def merged_during_the_checks(self, finish, how):
-        [task] = dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")
-        bd("update", task["id"], "--set-metadata", "check=true")
+        self.set_check("true")
         clone, _ = self.clone_with_other_work()
         old = self.head()
         self.pull_requests((12, "OPEN", old))
@@ -551,6 +550,43 @@ class Ship(unittest.TestCase):
         self.release("merge")
         self.look()
         self.assert_waits_for_a_new_pull_request()
+
+    # ------------------------------------------------ the checks before the merge
+
+    def set_check(self, command):
+        [task] = dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")
+        bd("update", task["id"], "--metadata", json.dumps({"check": command}))
+
+    def test_only_the_checks_of_closed_tasks_run(self):
+        for status in ("dropped", "todo"):
+            with self.subTest(status):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.set_check('echo check-closed >>"$CALLS"')
+                other = json.dumps({"check": 'echo check-other >>"$CALLS"; false'})
+                bd("create", "not wanted", "--parent", self.epic, "-s", status, "--metadata", other, "--silent")
+                self.dispatch("go", self.epic, "--yes")
+                self.look()
+                self.assertEqual(self.calls("check-"), ["check-closed"])
+                self.assertEqual(len(self.calls("gh pr merge")), 1)
+                self.assertEqual(len(dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")), 2)
+                self.assertEqual(show(self.epic)["status"], "closed")
+
+    def test_a_task_added_during_the_merge_keeps_the_card_open(self):
+        self.set_check(f"bd @repo create late --parent {self.epic} --silent")
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        self.assertEqual(len(self.calls("gh pr merge")), 1)
+        self.assertEqual(show(self.epic)["status"], "open")
+
+    def test_a_failing_check_of_a_closed_task_gives_a_fix_task(self):
+        self.set_check("exit 1")
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        fixes = [i for i in dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all") if i["title"] == "Check fails after the update to main"]
+        self.assertEqual([i["status"] for i in fixes], ["open"])
+        self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"]["fixes"]), ("open", 1))
+        self.assertEqual(self.calls("gh pr merge"), [])
 
     # ------------------------------------------------ merge conflicts
 

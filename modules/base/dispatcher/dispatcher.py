@@ -2304,7 +2304,9 @@ class Dispatcher:
                 return None
             self.deploy(epic)
         sh("wt", "-C", folder, "remove", "--foreground")
-        return self.update(epic, "--status", "closed", worktree=None, auto=None, deploy=None)
+        # `bd` counts dropped and todo tasks as open; a task added during the merge must still stop this
+        force = ["--force"] if finished(bd_json(epic["list"], "list", "--parent", epic["id"], "--all", "--limit", "0")) else []
+        return self.update(epic, "--status", "closed", *force, worktree=None, auto=None, deploy=None)
 
     def to_review(self, epic):
         """Unless the user took the card back or changed how it ends meanwhile."""
@@ -2319,7 +2321,7 @@ class Dispatcher:
             return False
         head = git(folder, "rev-parse", "HEAD")
         self.update(epic, reviewed=head)
-        for check in dict.fromkeys(meta(c)["check"] for c in children if meta(c).get("check")):
+        for check in dict.fromkeys(meta(c)["check"] for c in children if c["status"] == "closed" and meta(c).get("check")):
             try:
                 sh("bash", "-c", check, cwd=folder, timeout=3600)
             except CommandError as error:
