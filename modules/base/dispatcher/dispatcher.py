@@ -71,7 +71,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
-  card          review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
+  card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
+                It has the fields of a worker above, on the card itself; work the user approved goes before it;
+                review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
                 look = 1: he has to look although the pull request is no draft any more;
                 stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
@@ -130,6 +132,7 @@ UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 LATER = ("planned", "deferred")  # a task in these waits until it is opened again
+PREPARED_IN = ("todo", "planning")  # a card is only studied in these
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
@@ -479,6 +482,17 @@ def waits_to_merge(epic):
 
 def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
+
+
+def role_of(issue):
+    """The agent that works on it."""
+    if "job" in meta(issue):
+        return "preparer"
+    return "feature-reviewer" if issue["issue_type"] == "epic" else "worker"
+
+
+def to_prepare(card):
+    return "job" in meta(card) and card["status"] in PREPARED_IN
 
 
 def finished(children):
@@ -1692,9 +1706,9 @@ class Dispatcher:
                     self.halting = True
                     return
                 worker = meta(issue)["worker"]
-                if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
+                if worker in self.workers.jobs or not (released(issue["epic"]) or to_prepare(issue)):  # the first round puts these away
                     continue
-                if taken_back(issue):
+                if taken_back(issue) and not to_prepare(issue):
                     self.update(issue, state="waiting", since=int(time.time()))
                     continue
                 text = with_said(issue, "Your process was stopped and is back. Look at what is done and do only what is missing.")
@@ -1908,7 +1922,7 @@ class Dispatcher:
             if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
         ]
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
-        waiting = []
+        waiting = self.to_study(issues, family, row)
         still = []
         for epic in filter(released, issues.values()):
             if owner(epic, row) != PROFILE:
@@ -1932,6 +1946,18 @@ class Dispatcher:
         if still:
             self.report_stuck(still, query("list", "--all"), ready)
         return waiting
+
+    def to_study(self, issues, family, row):
+        """The starts of preparers. A card with an open question waits for its answer."""
+        starts = []
+        for card in issues.values():
+            if not to_prepare(card) or owner(card, row) != PROFILE or meta(card).get("state") == "running":
+                continue
+            if meta(card).get("runs_on") != (wanted := wanted_profile(card, row)):
+                self.update(card, runs_on=wanted)
+            if wanted == PROFILE and all(child["status"] != "mine" for child in family[card["id"]]):
+                starts.append(self.job(card, card, wake="worker" in meta(card)))
+        return starts
 
     def ready(self, found, issues, known):
         """The tasks that may start. `found` is what `bd` says, which knows nothing of cards on top of others or in other lists."""
@@ -1957,7 +1983,10 @@ class Dispatcher:
             if not released(issue):
                 self.still.pop(issue["id"], None)
             try:
-                if epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
+                if "job" in meta(issue):
+                    if not to_prepare(issue):
+                        self.end_preparing(issue)
+                elif epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
                     log(f"{issue['id']}: stopped, {epic['id']} is {epic['status']}")
                     self.pause(issue, "Your card was stopped and goes on now. Your work so far is committed. Read the task and its notes again first.")
                 if "close_pr_at" in meta(issue):
@@ -1965,6 +1994,14 @@ class Dispatcher:
             except (CommandError, RuntimeError) as error:
                 log(f"{issue['id']}: {error}")
                 self.look_again(time.time() + 60)
+
+    def end_preparing(self, card):
+        """The user moved the card on. One he only put off is studied anew when it is back."""
+        if meta(card).get("worker") in self.workers.jobs:
+            self.workers.stop(meta(card)["worker"])
+        if "worker" in meta(card) or card["status"] not in LATER:
+            log(f"{card['id']}: not studied any more, it is {card['status']}")
+            self.update(card, **self.forget() | ({} if card["status"] in LATER else {"job": None}))
 
     def approve_plans(self, known):
         """Releases the plans that are ready and that the user allowed to start without him."""
@@ -2248,10 +2285,18 @@ class Dispatcher:
         key = issue["id"]
         word, _, about = text.strip().rsplit("\n", 1)[-1].strip(" `*.").partition(" ")
         log(f"{key}: ended with {word if about == key else 'no answer'}")
-        if taken_back(issue):
+        role = role_of(issue)
+        if taken_back(issue) and role == "worker":
             self.update(issue, state="waiting", since=int(time.time()))
         elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
+        elif role == "preparer":
+            if word == "done":
+                self.update(issue, job=None, **self.forget())
+            elif word == "failed":
+                self.next_level(issue, 2)
+            else:
+                self.no_answer(issue, f"`{word}` is not one of the answers.")
         elif issue["issue_type"] == "epic":
             self.reviewed(issue, word, query)
         elif word == "done":
@@ -2297,20 +2342,21 @@ class Dispatcher:
 
     def replace(self, issue, level):
         log(f"{issue['id']}: a fresh worker takes over")
-        back = [] if issue["issue_type"] == "epic" else ["--status", "open", "--assignee", ""]
+        back = ["--status", "open", "--assignee", ""] if role_of(issue) == "worker" else []
         self.update(issue, *back, **self.forget() | {"level": level, "before": 1})
         self.events.put(None)
 
     def ask_user(self, issue):
-        epic = issue if issue["issue_type"] == "epic" else self.parent(issue)
-        if "quick" in labels(epic):
+        role = role_of(issue)
+        epic = self.parent(issue) if role == "worker" else issue
+        if "quick" in labels(epic) and role != "preparer":
             return self.stop_quick(epic, issue)
         question = bd_json(
             issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--status", "mine",
             "--description", f"Three workers could not finish {issue['id']}; their notes are on it. Close this when they can go on.",
         )
         if issue is epic:
-            self.update(epic, **self.forget())  # its open question keeps the feature from a new review
+            self.update(epic, **self.forget())  # its open question keeps the card from a new reviewer or preparer
         else:
             bd(issue["list"], "dep", "add", issue["id"], question["id"])
             self.update(issue, "--status", "blocked", **self.forget() | {"worker": meta(issue)["worker"], "state": "parked", "since": int(time.time())})
@@ -2350,8 +2396,8 @@ class Dispatcher:
                 self.pause(start["instead_of"])
             active = self.active()
             limit = max_workers()
-            if len(active) >= limit and "now" in labels(start["issue"]):
-                self.make_room(active, limit)
+            if len(active) >= limit and not to_prepare(start["issue"]):
+                self.make_room(active, limit, "now" in labels(start["issue"]))
                 active = self.active()
             free = free_mb()
             if len(active) >= limit or free < MIN_FREE_MB:
@@ -2375,7 +2421,7 @@ class Dispatcher:
         """Sorts the most urgent start first, also between the services."""
         issue = start["issue"]
         halted = float(meta(issue).get("halted", "inf"))
-        return ["now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
+        return [to_prepare(issue), "now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
 
     def wait_for_place(self, start, why=None):
         """Tells the other services which start waits here, so that a free place goes to the most urgent one of all, and
@@ -2390,14 +2436,15 @@ class Dispatcher:
             if profile != PROFILE and (start := waiting_start(profile)):
                 yield start["urgency"]
 
-    def make_room(self, active, limit):
-        """Pauses the newest workers that are not urgent until there is a free place, or has their own service pause them."""
+    def make_room(self, active, limit, urgent):
+        """Pauses preparers, and for an urgent start then the newest workers that are not urgent, until there is a free
+        place, or has their own service pause them."""
         leaving = [i for i in active if "make_room" in meta(i)]
-        others = [i for i in active if "now" not in labels(i) and "make_room" not in meta(i)]
+        others = [i for i in active if "make_room" not in meta(i) and (to_prepare(i) or (urgent and "now" not in labels(i)))]
         missing = len(active) - len(leaving) - limit + 1
         if missing > len(others):  # it would wait all the same
             return
-        for issue in sorted(others, key=lambda i: float(meta(i)["since"]), reverse=True)[: max(0, missing)]:
+        for issue in sorted(others, key=lambda i: (to_prepare(i), float(meta(i)["since"])), reverse=True)[: max(0, missing)]:
             if meta(issue)["worker"] in self.workers.jobs:
                 self.pause(issue)
             else:
@@ -2409,22 +2456,24 @@ class Dispatcher:
     def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on.", state="parked", **fields):
         if meta(issue)["state"] == "running" and meta(issue)["worker"] in self.workers.jobs:
             self.workers.stop(meta(issue)["worker"])
-        if issue["issue_type"] != "epic":
+        if role_of(issue) == "worker":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
+        elif role_of(issue) == "preparer":
+            why = "You were paused. Go on; your notes are on the card."
         self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
 
     def tell(self, issue, text):
-        answers = "`pass` or `fix`" if issue["issue_type"] == "epic" else "`done`, `blocked` or `failed`"
+        answers = {"worker": "`done`, `blocked` or `failed`", "feature-reviewer": "`pass` or `fix`", "preparer": "`done` or `failed`"}[role_of(issue)]
         return f"{text}\nSend no message to anyone. End with one line: {answers} and {issue['id']}."
 
     def start(self, epic, issue, wake):
-        folder = self.folder(epic, issue)
+        role = role_of(issue)
+        folder = self.folder_to_read(epic) if role == "preparer" else self.folder(epic, issue)
         if paused():
             return
         m = meta(issue)
-        review = issue["issue_type"] == "epic"
-        claim = [] if review else ["--claim"]  # with the state in one command: a claimed task without one is never started
-        if not review and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
+        claim = ["--claim"] if role == "worker" else []  # with the state in one command: a claimed task without one is never started
+        if role == "worker" and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
             bd(issue["list"], "update", issue["id"], "--status", "open")
         now = int(time.time())
         if wake:
@@ -2440,8 +2489,9 @@ class Dispatcher:
                 self.replace(issue, int(m.get("level", 0)))
             return
         level = int(m.get("level", 0))
-        text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}"
-        if "below" in meta(epic):
+        kind = {"worker": "Task", "feature-reviewer": "Epic", "preparer": "Card"}[role]
+        text = f"Worktree: {folder}\n{kind}: {issue['id']}"
+        if "below" in meta(epic) and role != "preparer":
             base = meta(epic)["base"]
             text += (
                 f"\nThis feature is built on the branch {base} of the card {meta(epic)['below']}, which is not merged yet. Its base branch is {base}: "
@@ -2457,9 +2507,9 @@ class Dispatcher:
         self.update(issue, *claim, worker=worker, state="running", since=now)
         log(f"{issue['id']}: start {worker} in {folder}")
         try:
-            self.workers.start(worker, self.tell(issue, text), review, level == 2, self.events)
+            self.workers.start(worker, self.tell(issue, text), role, level == 2, self.events)
         except Exception:
-            back = [] if review else ["--status", "open", "--assignee", ""]
+            back = ["--status", "open", "--assignee", ""] if role == "worker" else []
             self.update(issue, *back, worker=None, state=None, since=None)
             raise
 
@@ -2498,6 +2548,13 @@ class Dispatcher:
         sh("wt", "-C", checkout, "switch", "--create", branch, "--base", start, "--no-cd", "--yes")
         folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}")
         self.update(owner, worktree=folder, branch=branch, base=base, **stacked)
+        return folder
+
+    def folder_to_read(self, card):
+        """The card's worktree if it has one, else the main checkout: a preparer changes nothing in it."""
+        folder = worktree_of(card, card["repo"]) or card["repo"]["checkout"]
+        if not folder:
+            raise CommandError(f"the list {card['list']} has no checkout on this machine")
         return folder
 
     def main_branch(self, checkout):
@@ -2880,9 +2937,9 @@ class Workers:
         self.tool = tool
         self.jobs = {}  # worker -> the omp job of its current turn
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         model = {"model": STRONG_MODEL} if strong else {"model": MODEL} if MODEL else {}
-        handle = self.agent(prompt, agent="feature-reviewer" if review else "worker", label=worker, **model)
+        handle = self.agent(prompt, agent=role, label=worker, **model)
         if handle.id != worker:
             handle.cancel()
             raise RuntimeError(f"omp named the worker {handle.id}, not {worker}")

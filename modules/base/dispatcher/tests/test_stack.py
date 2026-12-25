@@ -67,7 +67,7 @@ class FakeWorkers:
         self.jobs = {}
         self.prompts = {}
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         self.jobs[worker] = 1
         self.prompts[worker] = prompt
 

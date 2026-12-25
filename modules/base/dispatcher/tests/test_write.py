@@ -39,7 +39,7 @@ class FakeWorkers:
         self.woken = []
         self.said = []
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         self.jobs[worker] = worker
         self.prompts.append(prompt)
 

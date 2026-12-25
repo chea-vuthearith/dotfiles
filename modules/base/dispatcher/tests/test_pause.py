@@ -86,7 +86,7 @@ class FakeWorkers:
         self.jobs = {}
         self.turns = []
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         self.jobs[worker] = worker
         self.turns.append(("start", worker))
 
@@ -314,7 +314,7 @@ fi
             dispatcher.go(epic, "review")
         loop.round()
         before = len(loop.workers.turns)
-        self.assertEqual(json.loads(loop.waiting.path.read_text())["urgency"][1], 1000)
+        self.assertEqual(json.loads(loop.waiting.path.read_text())["urgency"][2], 1000)
         dispatcher.PAUSED.unlink()
         loop.round()
         after = loop.workers.turns[before:]

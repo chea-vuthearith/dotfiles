@@ -49,6 +49,7 @@ in {
       task.agentSoftRequestBudget = {
         worker = 0;
         feature-reviewer = 0;
+        preparer = 0;
       };
     };
     session = pkgs.writeShellApplication {

@@ -247,6 +247,9 @@ in {
           # subagents that build and review what the planner skill planned; `reviewer` is omp's own, for other reviews
           "agents/worker.md".source = ./omp/agents/worker.md;
           "agents/feature-reviewer.md".source = ./omp/agents/feature-reviewer.md;
+          # studies a card and writes only on it; its extension refuses it every other tool that writes
+          "agents/preparer.md".source = ./omp/agents/preparer.md;
+          "extensions/preparer.ts".source = ./omp/extensions/preparer.ts;
           "commands/cook.md".source = ./omp/commands/cook.md;
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
