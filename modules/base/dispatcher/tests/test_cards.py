@@ -120,6 +120,27 @@ class Table(unittest.TestCase):
         done = issue("n", "closed", "o")
         self.assertIsNone(self.colour(epic("open", GO), issue("a", "open", "e", needs=["n"]), done, issue("o", "dropped", type="epic"))[0])
 
+    def test_a_task_in_todo_colours_its_card_only_when_something_needs_it(self):
+        dropped = "Waits for what was dropped: {}. Drop this too or remove the dependency".format
+        gone = issue("d", "dropped", "e")
+        card = issue("o", "dropped", type="epic")
+        other = issue("w", "todo")
+        goes_on = issue("c", "open", "e")
+        for need, *others in ((gone,), (card,), (issue("n", "planned", "o"), card), (other,)):
+            later = issue("a", "todo", "e", needs=[need["id"]])
+            title = (others or [need])[0]["title"]
+            coloured = (None, "waits for W") if need is other else (dropped(title), mock.ANY)
+            with self.subTest(need["id"]):
+                for place in ("planned", "open", "in_progress"):
+                    self.assertEqual(self.colour(epic(place, GO), later, goes_on, need, *others), (None, None))
+                for status in ("open", "planned", "in_progress", "blocked", "deferred"):
+                    self.assertEqual(self.colour(epic("open", GO), later | {"status": status}, goes_on, need, *others), coloured)
+                between = issue("b", "todo", "e", needs=["a"])
+                self.assertEqual(self.colour(epic("open", GO), later, between, need, *others), (None, None))
+                self.assertEqual(self.colour(epic("open", GO), later, between, issue("c", "open", "e", needs=["b"]), need, *others), coloured)
+                self.assertEqual(self.colour(epic("todo"), later, need, *others), coloured)
+                self.assertEqual(self.colour(issue("t", "todo", needs=[need["id"]]), need, *others), coloured)
+
     def test_yellow_blocked(self):
         self.assertEqual(self.colour(issue("t", "blocked", notes="tried\nthe sensor is not here")), (None, "the sensor is not here"))
         self.assertEqual(self.colour(epic("open", GO), issue("a", "blocked", "e", notes="no device")), (None, "A: no device"))

@@ -449,6 +449,32 @@ class Move(unittest.TestCase):
     def assert_red(self, epic, *names):
         self.assertEqual(card(epic)["red"], f"Waits for what was dropped: {', '.join(names)}. Drop this too or remove the dependency")
 
+    def test_a_task_set_to_todo_no_longer_colours_its_card(self):
+        epic, one, two, three = self.epic("planned", "planned", "planned")
+        bd("dep", "add", two, one)
+        dispatcher.go(epic, "review")
+        bd("update", one, "-s", "dropped")
+        self.assert_red(epic, "task 0")
+        bd("update", two, "-s", "todo")
+        self.loop.round()
+        self.assertEqual(show(three)["metadata"]["state"], "running")
+        self.assert_waits(epic, None)
+        self.answer(three, "done")
+        self.assertEqual(self.workers.started[-1], epic)
+        self.assert_waits(epic, None)
+
+    def test_a_task_that_needs_one_in_todo_keeps_the_card_red(self):
+        """The loop asks no question for what waits for something dropped, so the card has to say it."""
+        epic, one, two, three = self.epic("planned", "planned", "planned")
+        bd("dep", "add", two, one)
+        bd("dep", "add", three, two)
+        dispatcher.go(epic, "review")
+        bd("update", one, "-s", "dropped")
+        bd("update", two, "-s", "todo")
+        self.minute_later()
+        self.assertEqual((self.workers.started, self.questions(epic)), ([], []))
+        self.assert_red(epic, "task 0")
+
     def questions(self, epic):
         return [i["says"] for i in card(epic)["items"]]
 

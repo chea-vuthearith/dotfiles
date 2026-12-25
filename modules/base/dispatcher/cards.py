@@ -14,6 +14,7 @@ from dispatcher import (
     DEPLOY_REPO,
     HOSTS,
     MOST_WORKERS,
+    NOT_NEEDED,
     PROFILES,
     STATES,
     CommandError,
@@ -187,6 +188,20 @@ def unfinished(issue, known):
     return [known[key] for key in blockers(issue) if key in known and known[key]["status"] != "closed"]
 
 
+def still_needed(children, place, known):
+    """The tasks the card is not finished without, and those in todo that they depend on."""
+    if place == "todo":  # nothing was taken out of a card that is itself in todo
+        return [c for c in children if c["status"] not in ("closed", "dropped")]
+    needed = {c["id"] for c in children if c["status"] not in NOT_NEEDED}
+    later = {c["id"] for c in children if c["status"] == "todo"}
+    look = list(needed)
+    while look:
+        found = later.intersection(blockers(known[look.pop()])) - needed
+        needed |= found
+        look += found
+    return [c for c in children if c["id"] in needed]
+
+
 def needs_user(issue, children, place, known):
     if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
         return "Approve the plan for the feedback"
@@ -200,7 +215,7 @@ def needs_user(issue, children, place, known):
             return f"See why it is not done: {reason(undone) or 'no reason noted'}"
         return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
     if place not in ("deferred", "in_review", "closed", "dropped"):
-        left = [issue, *(c for c in children if c["status"] not in ("closed", "dropped"))]
+        left = [issue, *still_needed(children, place, known)]
         gone = []
         for other in (other for i in left for other in unfinished(i, known)):
             # dropping a card leaves the status of its tasks as it was
@@ -223,9 +238,7 @@ def waits(issue, children, place, known):
     own = {issue["id"], *(c["id"] for c in children)}
     needed = unfinished(issue, known)
     told = bool(reasons)  # the reason on a blocked card is also that of its tasks
-    for task in children:
-        if task["status"] in ("closed", "dropped"):
-            continue
+    for task in still_needed(children, place, known):
         # what it needs inside the card is the normal order of the tasks or a question, which is red
         needed += [other for other in unfinished(task, known) if other["id"] not in own]
         if task["status"] == "blocked" and not told and not unfinished(task, known):
