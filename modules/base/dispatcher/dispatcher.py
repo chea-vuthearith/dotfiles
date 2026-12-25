@@ -1737,6 +1737,8 @@ class Dispatcher:
         at = float(meta(issue)["close_pr_at"])
         if time.time() < at:
             return self.look_again(at)
+        if issue["status"] != "dropped":  # its merge or deploy ended after the drop and closed it
+            return self.update(issue, close_pr_at=None)
         pr = own_pull_request(issue, row)
         if self.fresh(issue)["status"] != "dropped":  # he took it back meanwhile
             return None

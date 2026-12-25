@@ -811,6 +811,21 @@ class Ship(unittest.TestCase):
                 self.assertEqual(show(self.epic)["status"], "closed")
                 self.assertEqual((len(self.calls("gh pr merge")), len(self.calls("start"))), (1, 1))
 
+    def test_a_card_that_closes_right_after_its_drop_is_not_looked_up_again(self):
+        for finish, step in (("merge", ("gh", "pr", "merge")), ("deploy", ("systemctl", "--user", "start"))):
+            with self.subTest(finish):
+                self.epic = self.reviewable()
+                self.release(finish)
+                self.during(step, lambda: self.dispatch("move", self.epic, "dropped"))
+                self.assertEqual(show(self.epic)["status"], "closed")
+                self.assertIn("close_pr_at", show(self.epic)["metadata"])
+                bd("update", self.epic, "--set-metadata", "close_pr_at=1")
+                CALLS.write_text("")
+                self.look()
+                self.assertNotIn("close_pr_at", show(self.epic)["metadata"])
+                self.look()
+                self.assertEqual(self.calls("gh"), [])
+
     def test_a_restart_between_the_merge_and_the_close_repeats_nothing(self):
         self.release("deploy")
         with patch.object(self.loop, "deploy", side_effect=dispatcher.CommandError("killed")):

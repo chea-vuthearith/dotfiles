@@ -547,6 +547,21 @@ class Move(unittest.TestCase):
         self.loop.round()
         self.assertEqual(self.gh("pr close"), [])
 
+    def test_an_undo_while_github_is_asked_closes_nothing(self):
+        epic = self.dropped()
+        real = dispatcher.own_pull_request
+
+        def undone_meanwhile(*given):
+            found = real(*given)
+            self.ok("undo", epic)
+            return found
+
+        with mock.patch.object(dispatcher, "own_pull_request", undone_meanwhile):
+            self.later(epic)
+        self.assertEqual(status(epic), "in_review")
+        self.assertNotIn("close_pr_at", show(epic)["metadata"])
+        self.assertEqual(self.gh("pr close"), [])
+
     def test_drop_never_closes_one_of_somebody_else(self):
         epic = self.dropped()
         self.pull_requests(author="coworker")
