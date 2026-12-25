@@ -1711,7 +1711,7 @@ class Dispatcher:
         self.in_review = []  # this service's cards in review that have a pull request
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
-        self.halting = False  # workers were stopped for a pause and may not all be put away yet
+        self.halting = False  # workers were stopped for a pause or a limit and may not all be put away yet
         self.asking = False  # a thread looks at the usage or the logins
         self.ask_at = 0  # when the next one may
 
@@ -1821,10 +1821,8 @@ class Dispatcher:
     def wake_interrupted(self):
         for name, row in lists().items():
             for issue in self.own(name, row, "--metadata-field", "state=running"):
-                if paused():
+                if paused() or limited(PROFILE):  # the first round puts them away, also when this is over by then
                     self.halting = True
-                    return
-                if limited(PROFILE):  # the first round pauses them
                     return
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
@@ -1852,9 +1850,10 @@ class Dispatcher:
 
     def round(self):
         self.clock = None
-        if (paused() or self.halting) and self.halt():
-            return self.look_again(time.time() + 5)
         until = limited(PROFILE)
+        # during a limit a failed save must not hold up the merges below
+        if (paused() or (self.halting and not until)) and self.halt():
+            return self.look_again(time.time() + 5)
         if until:
             self.look_again(until)
             _, errors = self.stop_all("Your profile was at its usage limit and goes on now. Your work so far is committed; go on.", "its profile is at its limit")
@@ -1967,16 +1966,15 @@ class Dispatcher:
     def halt(self):
         """Puts every running worker away for a pause and returns what went wrong. A worker whose turn has just ended is
         left out: its answer is handled after the pause."""
-        self.halting = False  # first: a pause that arrives meanwhile sets it again
         halted, errors = self.stop_all("Everything was paused and goes on now. Your work so far is committed; go on.", "everything is paused")
         # so that after the pause no other service gives its place to something new
         self.wait_for_place(None if limited(PROFILE) else min(halted, key=self.urgency, default=None))
-        self.halting = self.halting or bool(errors)
         return errors
 
     def stop_all(self, why, reason):
         """Puts every running worker away, to be woken first and with `why`. Returns the wakes this and earlier stops left,
         and what went wrong."""
+        self.halting = False  # first: a pause that arrives meanwhile sets it again
         self.still.clear()
         self.workers.stop_running()
         halted = []
@@ -1998,6 +1996,7 @@ class Dispatcher:
                     errors.append(f"{issue['id']}: {error}")
         for error in errors:
             log(error)
+        self.halting = self.halting or bool(errors)
         return halted, errors
 
     def watch_limit(self):

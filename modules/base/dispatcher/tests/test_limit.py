@@ -214,6 +214,51 @@ class Limit(unittest.TestCase):
         loop.round()
         self.assertEqual(loop.workers.turns, [("wake", field(task, "worker"))])
 
+    def test_6_a_restart_just_before_the_reset(self):
+        _, task, first = self.limited()
+        first.waiting.free()
+        loop = self.fake_loop()
+        loop.go_on()
+        self.end()
+        loop.round()
+        self.assertEqual((loop.workers.turns, field(task, "state")), ([("wake", field(task, "worker"))], "running"))
+
+    def goes_on(self, loop, task):
+        """The save of the task's worker failed; the limit ends now."""
+        self.assertEqual((field(task, "state"), loop.workers.jobs), ("running", {}))
+        self.assertLessEqual(loop.clock, time.time() + 5)
+        self.assertEqual(loop.waiting.path.read_text(), "")
+        dispatcher.set_limit("default", None)
+        loop.round()
+        worker = field(task, "worker")
+        self.assertEqual((loop.workers.turns, field(task, "state")), ([("start", worker), ("wake", worker)], "running"))
+
+    def test_a_failed_write_is_made_up_for_after_the_limit(self):
+        _, task, loop = self.limited()
+        with mock.patch.object(loop, "update", side_effect=dispatcher.CommandError("no server")):
+            loop.round()
+        self.goes_on(loop, task)
+
+    def test_a_failed_commit_is_made_up_for_after_the_limit(self):
+        epic, task, loop = self.limited()
+        folder = Path(field(epic, "worktree"))
+        (folder / "new.txt").write_text("new")
+        lock = Path(dispatcher.git(folder, "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.touch()
+        loop.round()
+        lock.unlink()
+        self.goes_on(loop, task)
+        self.assertEqual(dispatcher.git(folder, "show", "HEAD:new.txt"), "new")
+
+    def test_a_failed_save_holds_up_no_merge(self):
+        epic, first = self.merging("merge")
+        first.waiting.free()
+        *_, loop = self.limited()
+        with mock.patch.object(loop, "stop_all", return_value=([], ["not saved"])):
+            loop.halting = True
+            self.look(loop)
+        self.assertEqual((self.merges(), show(epic)["status"]), (1, "closed"))
+
     def test_7_now_starts_nothing(self):
         dispatcher.WORKERS.write_text("1")
         _, running = self.feature(profile="personal")
