@@ -1,7 +1,10 @@
-# Space i: the description in an editor on the server; the board has the new text when it opens again. That it opens by itself is not built yet.
+# Space i: the description in nvim, in a tab on the server. When it closes, the window is back where it was and the popup is open on the same card, with the new text.
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
+type "echo I was here"
+key Enter
+expect "I was here"
 plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
@@ -13,13 +16,31 @@ expect-node ".card.sel[aria-label='Let users pin a dashboard']"
 wait 100
 key Space
 key i
-expect "The editor of shop-2, Enter saves"
+expect "Asked twice this month."
+expect-node "body:not(:has(.plugin-mount .app))"
+wait 500
+shot editor
+type "ccWritten in the editor"
+key Escape
+type ":wq"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+expect "I was here"
+wait 1000
+shot after
+key Space
+key i
+expect-node "body:not(:has(.plugin-mount .app))"
+expect "Written in the editor"
+wait 500
+type "ccThis will fail"
+key Escape
+type ":wq"
+key Enter
+expect "nothing is saved; the list is locked"
+expect "Enter closes this pane."
 expect-node "body:not(:has(.plugin-mount .app))"
 wait 300
-shot editor
+shot failed
 key Enter
-wait 500
-plugins run plugin.beads-board.open
 expect-node ".card.sel[aria-label='Let users pin a dashboard']"
-wait 300
-shot after

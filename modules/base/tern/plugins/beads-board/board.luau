@@ -481,7 +481,7 @@ local function step(s: State, by: number, half_page: boolean)
 end
 
 -- Shows a card wherever it is; an open card stays open and is this one then.
-local function show(s: State, id: string): boolean
+function board.show(s: State, id: string): boolean
 	local card = board.card_of(s, id)
 	if not card then
 		return false
@@ -500,7 +500,7 @@ end
 function board.jump(s: State, id: string)
 	local from = { id = s.sel, repo = s.repo, show_hidden = s.show_hidden }
 	s.note, s.help = nil, false
-	if not show(s, id) then
+	if not board.show(s, id) then
 		s.note = "This card is not on the board"
 	elseif from.id and from.id ~= id then
 		table.insert(s.trail, from :: any)
@@ -512,7 +512,7 @@ local function go_back(s: State)
 		local from = table.remove(s.trail) :: any
 		if board.card_of(s, from.id) then
 			s.repo, s.show_hidden = from.repo, from.show_hidden
-			show(s, from.id)
+			board.show(s, from.id)
 			return
 		end
 	end

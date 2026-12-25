@@ -120,6 +120,7 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 - Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -s mine`) and answer in a few plain lines. Do not answer from memory.
 - An idea: `bd create "<his words>" -s todo`, no questions.
 - Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review. Without new tasks, `dispatch go` on a feature in review means he looked and it is good: it merges the pull request or takes it out of draft, as the project is set. Only on his word, with `--yes`.
+- He wants a task changed that has started (in progress, blocked, or it was once): its worker already read the text, so `dispatch comment <card>`. Edit only tasks that have not started; their worker reads the text when it starts.
 - Urgent: priority 0 (`-p 0`). It takes the next free worker. "Urgent, now": also add the label `now`.
 - He wants a feature built on another omp profile than its project: `dispatch profile <epic> <name>`; `default` is a name too. `--clear` goes back to the project's, and without a name it shows the current one. Workers that run finish where they are; the next start follows. For a small job: `dispatch quick <finish> --profile <name> <text>`. For the whole project: `dispatch profile <list> <name>`.
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.

@@ -1194,9 +1194,19 @@ def comment(card_id, words):
     return 0
 
 
+def to_edit(issue_id):
+    """Its list, its text, and why that can't be edited, if so."""
+    import cards  # it imports this module
+
+    found = find_card(issue_id, up=True)
+    why = cards.no_edit(issue_id, found.card, found.known)
+    return found.name, found.known[issue_id].get("description", ""), why and f"{why}; write to it with: dispatch comment {found.card['id']}"
+
+
 def edit(issue_id):
-    name = find_list(issue_id, personal=True)
-    before = bd_json(name, "show", issue_id)[0].get("description", "")
+    name, before, refused = to_edit(issue_id)
+    if refused:
+        sys.exit(f"dispatch: {refused}")
     folder = STATES / "edits"  # not in /tmp: his text must outlive a lost connection
     folder.mkdir(parents=True, exist_ok=True)
     handle, path = tempfile.mkstemp(prefix=f"{issue_id}-", suffix=".md", dir=folder)
@@ -1217,11 +1227,15 @@ def edit(issue_id):
     if failed:
         sys.exit(f"dispatch: the editor ended with an error, nothing is saved; {kept}")
     try:
-        if bd_json(name, "show", issue_id)[0].get("description", "") != before:
-            sys.exit(f"dispatch: the description of {issue_id} changed meanwhile, nothing is saved; {kept}")
-        bd(name, "update", issue_id, "--allow-empty-description", "--body-file", "-", stdin=text.rstrip("\n"))
-    except CommandError as error:
-        sys.exit(f"dispatch: nothing is saved; {kept}\n{error}")
+        _, now, refused = to_edit(issue_id)
+        if now != before:
+            refused = refused or f"the description of {issue_id} changed meanwhile"
+        if not refused:
+            bd(name, "update", issue_id, "--allow-empty-description", "--body-file", "-", stdin=text.rstrip("\n"))
+    except (CommandError, SystemExit) as error:  # find_card exits when it is gone
+        refused = str(error).removeprefix("dispatch: ")
+    if refused:
+        sys.exit(f"dispatch: nothing is saved; {kept}\n{refused}")
     path.unlink()
     print(f"{issue_id}: description saved")
     return ring_command()

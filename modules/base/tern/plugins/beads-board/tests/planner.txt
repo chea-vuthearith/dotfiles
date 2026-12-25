@@ -37,6 +37,6 @@ expect-node ".card.sel[aria-label='Dark mode for reports']"
 wait 100
 key Space
 key o
-expect-node ".foot [role=status][aria-label*='which this window does not have']"
+expect-node ".foot [role=status][aria-label*='It is open on elsewhere, which this window is not connected to']"
 wait 300
 shot elsewhere

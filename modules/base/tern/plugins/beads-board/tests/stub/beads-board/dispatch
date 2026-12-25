@@ -4,12 +4,13 @@ word from ../orders or a command with its text, which this script itself adds. `
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 # a pane has the HOME of the test and not the variables of the plugin
-DATA = Path(os.environ.get("TERN_PLUGIN_DATA") or f"{os.environ['HOME']}/tmp/tern-plugins-load/data/beads-board")
+DATA = Path(os.environ.get("BOARD_TEST_DATA") or os.environ.get("TERN_PLUGIN_DATA") or f"{os.environ['HOME']}/tmp/tern-plugins-load/data/beads-board")
 ORDERS = DATA / "do"
 HOSTS = ["server", "laptop", "desktop"]
 NAMES = {"in_progress": "In progress", "in_review": "In review"}
@@ -38,6 +39,7 @@ def derive(card):
         moves |= {} if place == "deferred" else {"deferred": "stop for now"}
         moves["dropped"] = "not wanted any more"
     card["moves"] = [{"to": to, "why": why} for to, why in moves.items()]
+    card["no_edit"] = "A worker already works from this text" if place in ("in_progress", "blocked") else None
     merge = ["merge", "deploy"] if ends else []
     card["steps"] = {"planning": ["approve", *merge], "planned": ["approve", *merge], "open": merge, "in_progress": merge}.get(place, [])
     if place in ("closed", "dropped"):
@@ -229,6 +231,8 @@ def apply(board, order):
                 raise Refused(f"{id} already has a planner, in the pane {pane}")
             return "{}"
         case ["note", id, what, value]:  # from the panes below
+            if what == "desc" and "fail" in value:
+                raise Refused("nothing is saved; the list is locked")
             find(id)[what] = value
             return ""
     sys.exit(f"the stub does not know {words}")
@@ -256,13 +260,25 @@ def command(*words, text=""):
     print(said)
 
 
+def edit(id):
+    board = first()
+    for order in orders():
+        apply(board, order)
+    file = DATA / f"{id}.md"
+    before = next(c for c in board["cards"] if c["id"] == id)["desc"] + "\n"
+    file.write_text(before)
+    subprocess.run(["nvim", "--clean", str(file)], check=True)
+    text = file.read_text()
+    if text != before:
+        command("note", id, "desc", text.strip())
+
+
 def pane(what, id):
     """What `plan`, `pair` and `edit` show in their pane."""
     # without a daemon, as in the tests, Tern names the pane only in the second one
     here = f"{os.uname().nodename}:{os.environ.get('TERN_PANE') or os.environ['TERN_WINDOW_PANE']}"
     if what == "edit":
-        input(f"The editor of {id}, Enter saves ")
-        command("note", id, "desc", "Written in the editor")
+        edit(id)
         return
     if what == "pair" and id == "shop-8":
         sys.exit(f"dispatch: {id} cannot be opened")

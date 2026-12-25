@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Tests ../link.luau and its half in ../host.luau between two throwaway Tern hosts on this machine, a (the "server") and
-# b (the one that is looked at), with the stub `dispatch`. It takes two minutes, never touches the user's Tern and
+# Tests ../link.luau, its half in ../host.luau and the programs the popup opens (Space i, o and w) between two throwaway
+# Tern hosts on this machine, a (the "server") and b (the one that is looked at), with the stub `dispatch`. It takes three minutes, never touches the user's Tern and
 # removes all it made: bash modules/base/tern/plugins/beads-board/tests/two-hosts.sh
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$HOME/.local/state/board-test
 log=$root/said
+data=$root/a/plugin/data/board
 declare -A port=([a]=18376 [b]=18377)
 ip=$(tailscale ip -4)
 access=$(systemctl --user cat tern-remote | grep -oP -- '--access \K\S+')
@@ -64,7 +65,9 @@ serve() {
     --no-stun --no-portmap --access "$access" >>"$root/$1/log" 2>&1 </dev/null &
 }
 
-press() { tern ctl --control "$root/ctl.sock" plugins run "plugin.beads-board.$1" >/dev/null; }
+# A word with spaces needs double quotes inside its own.
+ctl() { tern ctl --control "$root/ctl.sock" "$@" >/dev/null || fail "tern ctl $*"; }
+press() { ctl plugins run "plugin.beads-board.$1"; }
 
 # said SECONDS TEXT: waits for a line that is new since the last call and has TEXT
 from=0
@@ -80,23 +83,66 @@ said() {
   fail "nothing said '$2' within $1 seconds"
 }
 
+on() { press shown; said 5 "shown $ip:${port[$1]}"; }
+
+# on_card TITLE: opens the popup and selects the card
+on_card() {
+  press open
+  ctl expect-node ".card.sel"
+  ctl wait 300
+  ctl key /
+  ctl expect-node ".tn-pk"
+  ctl type "\"$1\""
+  ctl key Enter
+  ctl expect-node "\".card.sel[aria-label='$1']\""
+  ctl wait 300
+}
+
+action() {
+  ctl key Space
+  ctl expect-node ".menu-row"
+  ctl key "$1"
+}
+
+# back_on_b TITLE TEXT: the popup is open on that card and shows TEXT, over the pane of b
+back_on_b() {
+  ctl expect-node "\".card.sel[aria-label='$1']\""
+  on b
+  ctl expect '"I am on b"'
+  for _ in {1..50}; do
+    if tern ctl --control "$root/ctl.sock" boxes | grep -F -- "$2" >/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  fail "the popup does not show '$2'"
+}
+
+noted() { grep -c "\"$1\"" "$data/do" || true; }
+
 children() { pids a | xargs -rI{} sh -c 'tr "\0" " " </proc/{}/cmdline 2>/dev/null; echo' | grep -c "/dispatch $1" || true; }
 
 clean_up
-mkdir -p "$root/bin" "$root/window"
+mkdir -p "$root/bin" "$root/stub" "$root/window" "$data"
+cp "$here/stub/beads-board/dispatch" "$root/stub"
 cat >"$root/bin/ssh" <<END
 #!/bin/sh
 echo "\$*" >>"$root/ssh.log"
 exit 255
 END
-chmod +x "$root/bin/ssh"
+# a pane gets none of the variables of its host
+cat >"$root/bin/dispatch" <<END
+#!/bin/sh
+TERN_CONFIG_DIR="$root/a" BOARD_TEST_DATA="$data" exec "$root/stub/dispatch" "\$@"
+END
+chmod +x "$root/bin"/*
 for dir in "$root/a/plugins/beads-board" "$root/b/plugins/beads-board" "$root/plugin"; do
   mkdir -p "$dir"
-  cp "$here"/../{*.luau,*.css,plugin.toml} "$here/stub/beads-board/dispatch" "$dir"
+  cp "$here"/../{*.luau,*.css,plugin.toml} "$dir"
   cat >"$dir/dispatch.luau" <<END
-return { host = "$ip:${port[a]}", dispatch = tern.plugin.dir .. "/dispatch", plan = {}, pair = {}, answer_ms = 3000 }
+local dispatch = "$root/bin/dispatch"
+return { host = "$ip:${port[a]}", dispatch = dispatch, plan = { dispatch, "plan" }, pair = { dispatch, "pair" }, answer_ms = 3000 }
 END
 done
+mv "$root/plugin/window.luau" "$root/plugin/popup.luau"
 cp "$here/two-hosts.luau" "$root/plugin/window.luau"
 for dir in a b window; do echo '{"auto_update":false}' >"$root/$dir/settings.json"; done
 
@@ -115,8 +161,7 @@ press watch
 said 15 "lost Open Switch host and trust the server first"
 press trust-a
 said 15 "board "
-press shown
-said 5 "shown $ip:${port[b]}"
+on b
 
 press bad
 said 5 'run bad [1,"","the stub does not know'
@@ -133,6 +178,74 @@ said 5 "follow worker: I read it: hello from b"
 press watch
 said 5 "limit 7"
 [[ $(children watch) == 1 ]] || fail "$(children watch) times dispatch watch for two watchers"
+
+card="Let users pin a dashboard"
+ctl type '" echo I am on b"' # with a space, as the shell has the user's history
+ctl key Enter
+ctl expect '"I am on b"'
+on_card "$card"
+action i
+ctl expect '"Asked twice this month."'
+on a
+ctl wait 500
+ctl type '"ccWritten in nvim"'
+ctl key Escape
+ctl type '":wq"'
+ctl key Enter
+back_on_b "$card" "Written in nvim"
+
+ctl wait 300
+action i
+ctl expect '"Written in nvim"'
+on a
+ctl wait 500
+ctl type '":q"'
+ctl key Enter
+back_on_b "$card" "Written in nvim"
+[[ $(noted desc) == 1 ]] || fail "a text that did not change was saved"
+
+ctl wait 300
+action i
+on a
+ctl expect '"Written in nvim"'
+ctl wait 500
+ctl type '"ccThis will fail"'
+ctl key Escape
+ctl type '":wq"'
+ctl key Enter
+ctl expect '"nothing is saved; the list is locked"'
+ctl expect '"Enter closes this pane."'
+on a
+ctl key Enter
+back_on_b "$card" "Written in nvim"
+
+ctl wait 300
+action o
+ctl expect '"This is the plan of shop-2"'
+on a
+press to-b
+on b
+on_card "$card"
+action o
+ctl expect '"This is the plan of shop-2"'
+on a
+[[ $(noted planner_pane) == 1 ]] || fail "a second planner was started"
+
+press to-b
+on b
+on_card "Quiet start after a reboot"
+action w
+ctl expect '"This is the pair of dot-4"'
+on a
+press to-b
+on b
+on_card "Quiet start after a reboot"
+action w
+ctl expect '"This is the pair of dot-4"'
+on a
+[[ $(noted pair_pane) == 1 ]] || fail "a second session was started"
+press to-b
+on b
 
 stop a || fail "a did not stop"
 said 15 "lost "

@@ -486,7 +486,11 @@ local ACTIONS: { Action } = {
 		name = "Edit the description in nvim",
 		can = always,
 		run = function(s, card)
-			open(s, "edit", card)
+			if card.no_edit then
+				set_mode(s, { kind = "no_edit", id = card.id, text = card.no_edit })
+			else
+				open(s, "edit", card)
+			end
 		end,
 	},
 	{
@@ -906,6 +910,18 @@ local MODES: { [string]: Kind } = {
 			elseif key == "enter" then
 				set_mode(s, nil)
 				mode.act()
+			end
+		end,
+	},
+	no_edit = {
+		hints = { BACK },
+		view = function(_, mode)
+			return { title = mode.text, rows = { { "c", "Write a comment instead" } } }
+		end,
+		key = function(s, _, key, card)
+			set_mode(s, nil)
+			if card and key == "c" then
+				act(s, card, key)
 			end
 		end,
 	},

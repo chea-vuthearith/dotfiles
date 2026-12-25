@@ -36,11 +36,19 @@ local function command(argv: { string }): string
 	return table.concat(words, " ")
 end
 
--- `where`: HOST:PANE
-local function show_pane(cx: WindowCx, where: string): boolean
+-- What the machine calls itself; Tern names a remote host after its address.
+local function own_name(host: ManagedHost): string
+	local hops = if host.identity then host.identity.hops else {}
+	return if #hops > 0 then hops[#hops].host else host.name
+end
+
+-- Shows the pane of HOST:PANE, else says why not.
+local function show_pane(cx: WindowCx, where: string): string?
 	local name, id = string.match(where, "^(.*):(%d+)$")
+	local connected = false
 	for _, host in cx.hosts:list() do
-		if host.name == name then
+		if own_name(host) == name then
+			connected = connected or host.state == "connected"
 			for _, pane in host.panes do
 				local found = if pane % HOST_IDS == tonumber(id) then cx.session:pane(pane) else nil
 				if found then
@@ -52,12 +60,28 @@ local function show_pane(cx: WindowCx, where: string): boolean
 						end
 					end
 					cx.layout:focus(pane)
-					return true
+					return nil
 				end
 			end
 		end
 	end
-	return false
+	return `It is open on {name or where}, `
+		.. (if connected then "in a pane that this window does not have" else "which this window is not connected to")
+end
+
+-- Where the user was when he opened an editor, by its pane.
+type Place = { session: number, pane: number?, card: string }
+local edits: { [number]: Place } = {}
+
+local function go_back(cx: WindowCx, place: Place)
+	for _, session in cx.sessions:list() do
+		if session.id == place.session then
+			cx.sessions:switch(place.session)
+			if place.pane and cx.session:pane(place.pane) then
+				cx.layout:focus(place.pane)
+			end
+		end
+	end
 end
 
 local PROGRAMS = {
@@ -118,8 +142,9 @@ s = board.new({
 	end,
 	open = function(what, card, pane)
 		if pane then
-			if not show_pane(now, pane) then
-				return "It is open in the pane " .. pane .. ", which this window does not have"
+			local why = show_pane(now, pane)
+			if why then
+				return why
 			end
 		else
 			local server, why = link.server(now)
@@ -128,7 +153,11 @@ s = board.new({
 			end
 			local argv = table.clone(PROGRAMS[what])
 			table.insert(argv, card)
-			now.hosts:terminal(server, { command = command(argv) })
+			local place = { session = now.sessions:current().id, pane = now.session:focused(), card = card }
+			local opened = now.hosts:terminal(server, { command = command(argv) })
+			if what == "edit" then
+				edits[opened] = place
+			end
 		end
 		hide()
 		return nil
@@ -311,6 +340,19 @@ local function show(cx: WindowCx)
 		draw()
 	end)
 end
+
+tern.on("pane_closed", function(ev, cx)
+	local place = edits[ev.pane]
+	edits[ev.pane] = nil
+	if not place or open then
+		return
+	end
+	go_back(cx, place)
+	if s.sel ~= place.card then
+		board.show(s, place.card)
+	end
+	show(cx)
+end)
 
 tern.command({
 	id = "open",

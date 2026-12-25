@@ -49,6 +49,7 @@ ON_GITHUB = {  # values of `review` that the user has to act on
     "closed": "Closed on GitHub, drop it?",
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
 }
+NO_EDIT = "A worker already works from this text"
 WORKING = ("open", "in_progress", "blocked")
 PUT_AWAY = ("deferred", "dropped")
 
@@ -163,6 +164,7 @@ def card(name, row, issue, children, known):
         "auto": auto,
         "start_at": m.get("start_at"),
         "repeat": m.get("repeat"),
+        "no_edit": NO_EDIT if place in ("in_progress", "blocked") else None,  # why its text can't be changed
         "planner_pane": m.get("planner_pane"),
         "pair_pane": m.get("pair_pane"),
         "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
@@ -191,6 +193,13 @@ def column(issue, children):
 
 def started(task):
     return task["status"] in ("in_progress", "blocked", "in_review") or "started_at" in task or "state" in meta(task)
+
+
+def no_edit(key, card, known):
+    """Why the text of this issue, the card or a part of it, can't be changed."""
+    if key == card["id"]:
+        return card["no_edit"]
+    return NO_EDIT if started(known[key]) else None
 
 
 def underneath(card, known):

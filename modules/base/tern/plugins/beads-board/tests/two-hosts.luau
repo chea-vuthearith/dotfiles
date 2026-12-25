@@ -1,5 +1,6 @@
--- The window half of ./two-hosts.sh: commands that call link.luau and write what it says to $BOARD_TEST_LOG.
+-- The window half of ./two-hosts.sh: the popup, and commands that call link.luau and write what it says to $BOARD_TEST_LOG.
 local link = require("./link")
+require("./popup") -- ../window.luau
 
 local said = {}
 local function say(...)
@@ -26,6 +27,10 @@ command("add-b", function(cx)
 		cx.hosts:switch(tern.getenv("BOARD_TEST_B") :: string)
 		say("b", err or "added")
 	end)
+end)
+
+command("to-b", function(cx)
+	cx.hosts:switch(tern.getenv("BOARD_TEST_B") :: string)
 end)
 
 command("shown", function(cx)
