@@ -22,7 +22,8 @@ in {
     # planner: plans in Beads (../beads.nix), built by the agents in ./omp/agents;
     # gh-attach: upstream skill from the pinned gh-attach source (PR images/videos via gh attach);
     # writing: house prose rules (checked with vale below); systematic-debugging, receiving-code-review:
-    # obra/superpowers; grill-me (typed as /skill:grill-me) and the grilling it calls: mattpocock/skills.
+    # obra/superpowers; grill-me (typed as /skill:grill-me) and the grilling it calls: mattpocock/skills;
+    # cook (typed as /cook, ./omp/commands/cook.md): grilling that accepts its own suggestions.
     skills =
       {
         orchestrator = ./skills/orchestrator;
@@ -41,6 +42,7 @@ in {
           cat ${./skills/pair/SKILL.md} >$out/SKILL.md
           awk 'n > 1; /^---$/ {n++}' ${./omp/agents/worker.md} >>$out/SKILL.md
         '';
+        cook = ./skills/cook;
       }
       // lib.genAttrs [
         "systematic-debugging"
@@ -245,6 +247,7 @@ in {
           # subagents that build and review what the planner skill planned; `reviewer` is omp's own, for other reviews
           "agents/worker.md".source = ./omp/agents/worker.md;
           "agents/feature-reviewer.md".source = ./omp/agents/feature-reviewer.md;
+          "commands/cook.md".source = ./omp/commands/cook.md;
           # omp custom tools; see ./omp/tools/README.md
           "tools/tern-worktree.ts".source = ./omp/tools/tern-worktree.ts;
           "tools/pr-review-draft.ts".source = ./omp/tools/pr-review-draft.ts;
