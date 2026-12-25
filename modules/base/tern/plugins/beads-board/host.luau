@@ -1,7 +1,8 @@
 --!strict
 -- The board holds no rules: it shows what `dispatch watch` prints, one JSON object per line and change, and calls
 -- `dispatch` for everything the user does. Panes are opened by the window half, ./window.luau.
-local dispatch = require("./dispatch").dispatch
+local programs = require("./dispatch")
+local dispatch = programs.dispatch
 local ui = tern.ui
 
 local COLUMNS = {
@@ -39,7 +40,7 @@ local LETTER = {
 }
 
 local RETRY_MS = 5000
-local ANSWER_MS = 60000 -- how long a command may take
+local ANSWER_MS = programs.answer_ms -- how long a command may take
 local CHORD_MS = 200 -- after the last machine
 local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
 local LINES = 200 -- of a worker that are shown
@@ -67,6 +68,7 @@ type State = {
 	errors: { any },
 	stopped: { string },
 	paused: string?,
+	pausing: boolean, -- asked for, and `dispatch watch` does not say it yet
 	lists: { { name: string, repo: string } },
 	loaded: boolean,
 	lost: string?, -- why the cards are old
@@ -334,6 +336,7 @@ local function watch(s: State, cx: BlockCx)
 			end
 			s.cards, s.errors, s.stopped = board.cards, board.errors, board.stopped
 			s.paused, s.lists = board.paused, board.lists
+			s.pausing = s.pausing and not s.paused
 			for _, card in s.cards do
 				local move = s.moving[card.id]
 				if move and (move.done or card.column ~= move.from) then
@@ -410,7 +413,7 @@ local function run(
 		{ stdin = stdin or "", timeout_ms = ANSWER_MS },
 		function(result)
 			if result.timed_out then
-				finish(-1, "", "No answer for a minute. Look whether it worked before you try again")
+				finish(-1, "", `No answer for {ANSWER_MS // 1000} seconds. Look whether it worked before you try again`)
 			else
 				finish(result.status, result.stdout, result.stderr)
 			end
@@ -1062,18 +1065,22 @@ end
 
 -- The kill switch.
 local function pause(s: State, cx: BlockCx)
-	if s.paused then
+	if s.paused or s.pausing then
 		confirm(s, cx, nil, "Let the workers go on?", function()
 			run(s, cx, { "resume" }, nil, function()
-				s.paused = nil
+				s.paused, s.pausing = nil, false
 				s.note = "The workers go on"
 			end)
 		end)
 		return
 	end
-	s.paused = "paused"
-	run(s, cx, { "pause" }, nil, nil, function()
-		s.paused = nil
+	s.pausing = true
+	run(s, cx, { "pause" }, nil, function(out)
+		if s.pausing then
+			s.paused, s.pausing = out, false
+		end
+	end, function()
+		s.pausing = false
 		return false
 	end)
 end
@@ -1911,7 +1918,7 @@ local function dock(s: State): Node
 			{ "/", "/ search" },
 			{ "", "]r next red" },
 			{ "r", "r project" },
-			{ "!", if s.paused then "! go on" else "! stop all" },
+			{ "!", if s.paused or s.pausing then "! go on" else "! stop all" },
 			{ "?", "? all keys" },
 		}
 	end
@@ -1991,7 +1998,7 @@ local function view(s: State, cx: BlockCx): BlockView
 		end
 	end
 	local app = { bar(s) }
-	if s.paused then
+	if s.paused or s.pausing then
 		table.insert(
 			app,
 			1,
@@ -2142,6 +2149,7 @@ tern.block.define("board", {
 			errors = {},
 			stopped = {},
 			lists = {},
+			pausing = false,
 			loaded = false,
 			closed = false,
 			repo = old.repo,

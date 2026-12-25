@@ -213,16 +213,21 @@ def orders():
 
 
 def command(*words, text=""):
+    if "offline" in orders():
+        sys.exit("ssh: connect to host server port 22: No route to host")
     board = first()
     for order in orders():
         apply(board, order)
     order = {"words": words, "text": text}
     try:
-        print(apply(board, json.loads(json.dumps(order))))
+        said = apply(board, json.loads(json.dumps(order)))
     except Refused as why:
         sys.exit(f"dispatch: {why}")
     with ORDERS.open("a") as file:
         print(json.dumps(order), file=file)
+    if "silent" in orders():
+        time.sleep(3600)
+    print(said)
 
 
 def pane(what, id):

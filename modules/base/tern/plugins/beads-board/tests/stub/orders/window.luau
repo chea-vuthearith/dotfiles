@@ -1,4 +1,6 @@
-for _, what in { "many", "change", "gone", "error", "says", "wake", "replace", "finish", "task", "merge" } do
+for _, what in
+	{ "many", "change", "gone", "error", "says", "wake", "replace", "finish", "task", "merge", "silent", "offline" }
+do
 	tern.command({
 		id = what,
 		title = "Stub: " .. what,
