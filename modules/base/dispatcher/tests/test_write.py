@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.dont_write_bytecode = True
 import cards  # noqa: E402
 import dispatcher  # noqa: E402
+import follow  # noqa: E402
 
 THROWAWAY = Path(os.environ["THROWAWAY"])
 REPO = Path(os.environ["HOME"]) / "repo"
@@ -223,6 +224,44 @@ class Write(unittest.TestCase):
         self.assertTrue(prompt.startswith("Worktree: "))
         self.assertLess(prompt.index(NASTY), prompt.index("from its task"))
         self.assertTrue(prompt.endswith(f"and {task}."))
+
+    def commented_task(self):
+        """A planned task without an epic, and its comments as the board shows them."""
+        task = self.new("planned", "-d", "its text", "-l", "blue")
+        self.ok("comment", task, NASTY)
+        bd("comments", "add", task, "--author", "somebody else", "between")
+        self.ok("comment", task, "and more")
+        comments = card(task)["comments"]
+        self.assertEqual([c["text"] for c in comments], [NASTY, "between", "and more"])
+        self.assertEqual(comments[1]["who"], "somebody else")
+        self.project(str(REPO))
+        return task, comments
+
+    def check_comments_moved(self, task, comments):
+        epic = show(task)["parent"]
+        self.made.append(epic)
+        made = card(epic)
+        self.assertEqual((made["column"], made["comments"]), ("open", comments))
+        self.assertEqual((made["title"], made["desc"], made["tags"]), (show(task)["title"], "its text", ["blue"]))
+        self.loop.round()
+        prompt = self.workers.prompts[0]
+        places = [prompt.index(f"{c['who']}, {c['when'][:10]}:\n{c['text']}") for c in comments]
+        self.assertEqual(places, sorted(places))
+        self.assertEqual([prompt.count(c["text"]) for c in comments], [1, 1, 1])
+        self.assertEqual(self.served("comment", epic, "while it works").returncode, 0)
+        for text in (NASTY, "while it works"):
+            self.assertEqual(follow.written(dispatcher.by_user(epic, text), card(epic)), [text])
+
+    def test_comments_of_a_loose_task_stay_on_the_card_after_the_move(self):
+        task, comments = self.commented_task()
+        self.ok("move", task, "open")
+        self.check_comments_moved(task, comments)
+
+    def test_comments_of_a_loose_task_stay_on_the_card_after_auto_approve(self):
+        task, comments = self.commented_task()
+        self.ok("auto", task, "approve")
+        self.loop.approve_plans(self.known())
+        self.check_comments_moved(task, comments)
 
     def test_comment_of_another_profile_reaches_its_own_dispatcher(self):
         epic, _ = self.running()

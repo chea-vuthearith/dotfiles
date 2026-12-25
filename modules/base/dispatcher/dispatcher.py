@@ -697,6 +697,10 @@ def epic_of(name, card, issue):
         name, "create", issue["title"], "--type", "epic", "--status", "planned", "--priority", str(issue["priority"]),
         "--description", issue.get("description", ""), "--labels", ",".join(card["tags"]), "--metadata", json.dumps(own),
     )
+    if comments := bd_json(name, "comments", issue["id"]):
+        # `bd comments add` would date them today; --allow-stale: `bd` may round the time of the new epic up, past the one it printed
+        copies = [{k: c[k] for k in ("author", "text", "created_at")} for c in comments]
+        bd(name, "import", "--allow-stale", "-", stdin=json.dumps(epic | {"comments": copies}))
     bd(name, "update", issue["id"], "--parent", epic["id"])
     return epic["id"]
 
