@@ -1,0 +1,13 @@
+# A card in review says what it waits for, in the list and in the open card, without a colour.
+size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+plugins expect "coworker review"
+key /
+type "by last reply"
+key Enter
+plugins expect "Checks are green."
+plugins expect "coworker review"
+wait 300
+shot open

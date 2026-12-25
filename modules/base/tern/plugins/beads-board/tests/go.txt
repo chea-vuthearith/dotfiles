@@ -17,7 +17,7 @@ key Enter
 key Space
 plugins expect "Approve the result"
 key g
-plugins expect "Take #412 out of draft for your coworkers?"
+plugins expect "Take #412 out of draft for coworker review? It is not merged."
 key Escape
 plugins expect "Checks are green."
 key Space
@@ -26,5 +26,14 @@ plugins expect "Take #412 out of draft"
 wait 300
 shot question
 key Enter
-plugins expect "shop-8: is being merged"
+plugins expect "shop-8: #412 is out of draft"
+plugins expect "In review  ·  shop"
+key /
+type "Quiet start"
+key Enter
+key Space
+key g
+plugins expect "Merge #279 into main and close the card?"
+key Enter
+plugins expect "dot-4: is being merged"
 plugins expect "Being merged"

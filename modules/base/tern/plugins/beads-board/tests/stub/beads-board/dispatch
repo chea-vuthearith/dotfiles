@@ -24,7 +24,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
+    empty = {"red": None, "wait": None, "review": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -46,9 +46,11 @@ def derive(card):
         card["steps"] = ["off"]
     card["machines"] = HOSTS if ends and ("deploy" in card["steps"] or place == "in_review") else []
     card["go"], card["starts"] = None, 0
+    if place != "in_review":
+        card["review"] = None
     if place == "in_review":
         number = card["pr"]["number"]
-        card["go"] = f"Merge #{number} into main and close the card?" if ends else f"Take #{number} out of draft for your coworkers?"
+        card["go"] = f"Merge #{number} into main and close the card?" if ends else f"Take #{number} out of draft for coworker review? It is not merged."
         if new := [t["title"] for t in card["tasks"] if t["state"] == "planned"]:
             card["go"], card["starts"] = f"Start 1 new task: {new[0]}? Then the card comes back to In review.", 1
     return card
@@ -95,8 +97,8 @@ CARDS = [
     card("shop-11", "in_progress", "shop", "Bigger map", agent=agent("you + worker", "together"), profile={"name": "personal", "override": True}),
     card("dot-3", "blocked", "dotfiles", "Update the desktop", wait="the desktop to be switched on"),
     card("shop-7", "deferred", "shop", "Import from Excel", "On ice since Monday."),
-    card("dot-4", "in_review", "dotfiles", "Quiet start after a reboot", red="Look at it", tags=["your look"], pr=pr(279)),
-    card("shop-8", "in_review", "shop", "Sort tickets by last reply", "Checks are green.", tags=["QA"], pr=pr(412), wait="coworker review"),
+    card("dot-4", "in_review", "dotfiles", "Quiet start after a reboot", red="Look at the result", pr=pr(279)),
+    card("shop-8", "in_review", "shop", "Sort tickets by last reply", "Checks are green.", tags=["QA"], pr=pr(412), review="coworker review"),
     card("dot-5", "closed", "dotfiles", "Move worktrees to wt"),
     card("shop-9", "closed", "shop", "Fix double notifications"),
     card("shop-10", "dropped", "shop", "Animated logo"),
@@ -152,6 +154,9 @@ def apply(board, order):
                 c.update({"column": "open", "wait": None})
                 derive(c)
                 return f"{id} released: 1 tasks, then review"
+            if c["repo"] != "dotfiles":
+                c.update({"red": None, "review": "coworker review"})
+                return f"{id}: #{c['pr']['number']} is out of draft and waits for coworker review"
             c.update({"column": "open", "red": None, "desc": "Being merged"})
             return f"{id}: is being merged\nmore"
         case ["ship", id, *hosts, "--yes"]:

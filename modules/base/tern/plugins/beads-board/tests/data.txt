@@ -5,7 +5,7 @@ plugins run plugin.beads-board.open
 plugins expect "4 need you"
 key G
 key k
-plugins expect "Look at it"
+plugins expect "Look at the result"
 plugins run plugin.orders.change
 plugins expect "New idea 11"
 wait 300

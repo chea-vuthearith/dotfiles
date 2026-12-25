@@ -9,7 +9,7 @@ key Enter
 key Space
 plugins expect "Approve the result"
 key g
-plugins expect "Take #412 out of draft for your coworkers?"
+plugins expect "Take #412 out of draft for coworker review? It is not merged."
 plugins run plugin.orders.task
 plugins expect "0 of 1"
 key Enter

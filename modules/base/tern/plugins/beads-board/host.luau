@@ -1278,6 +1278,9 @@ local function labels(card: Card): { Node }
 	if card.wait then
 		table.insert(out, txt("tag waits", card.wait))
 	end
+	if card.review then
+		table.insert(out, txt("tag", card.review))
+	end
 	return out
 end
 
@@ -1359,6 +1362,9 @@ local function panel(s: State, card: Card): Node
 	end
 	add("redtext", "red", card.red)
 	add("wait", "wait", card.wait)
+	if card.review then
+		table.insert(parts, el("meta", "review", { txt("tag", card.review) }))
+	end
 	local live = live_node(s, card)
 	if card.agent and not live then
 		add("live", "agent", "● " .. card.agent.name .. (if card.agent.state then "  " .. card.agent.state else ""))
