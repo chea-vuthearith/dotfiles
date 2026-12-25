@@ -107,6 +107,7 @@ type State = {
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	live: Live?,
 	follow: string?, -- select this card as soon as it is in the list
+	enter: boolean, -- and open it, also when it is hidden now
 }
 
 -- What `ui.el` makes. The functions of `ui` copy all children on every level: 30 ms a key with 200 cards.
@@ -165,6 +166,11 @@ local function arrange(s: State)
 	if s.repo and not repos[s.repo] and s.loaded then
 		s.repo = nil
 	end
+	local asked = if s.enter then card_of(s, s.follow) else nil
+	if asked then
+		s.repo = if s.repo == asked.repo then s.repo else nil
+		s.show_hidden = s.show_hidden or HIDDEN[asked.column] == true
+	end
 	local found: number? = nil
 	local known: { [string]: boolean } = {}
 	local columns: { [string]: { Card } } = {} -- a card that is being moved is not in its place
@@ -187,6 +193,7 @@ local function arrange(s: State)
 			table.insert(s.list, card)
 			if card.id == s.follow then
 				s.sel, s.follow = s.follow, nil
+				s.inside, s.item, s.enter = s.inside or s.enter, 1, false
 			end
 			if card.id == s.sel then
 				found = #s.list
@@ -351,9 +358,10 @@ local function watch(s: State, cx: BlockCx)
 				end
 			end
 			s.loaded, s.lost = true, nil
+			local entering = s.enter
 			arrange(s)
 			cx:render()
-			if not s.inside then
+			if entering or not s.inside then
 				reveal(s, cx)
 			end
 			follow_open(s, cx)
@@ -1013,10 +1021,25 @@ end
 -- ── what is not about a card ───────────────────────────────────────────────
 
 local here = "" -- the folder of the pane the user came from
+local boards: { [State]: BlockCx } = {}
 
 tern.on("message", function(ev)
-	if type(ev.data) == "table" and type(ev.data.here) == "string" then
+	if type(ev.data) ~= "table" then
+		return true
+	end
+	if type(ev.data.here) == "string" then
 		here = ev.data.here
+	end
+	if type(ev.data.show) == "string" then
+		for s, cx in boards do
+			if cx.pane == ev.data.pane then
+				s.follow, s.enter = ev.data.show, true
+				arrange(s)
+				cx:render()
+				reveal(s, cx)
+				follow_open(s, cx)
+			end
+		end
 	end
 	return true
 end)
@@ -2216,7 +2239,7 @@ end
 
 tern.block.define("board", {
 	font = "sans",
-	init = function(cx, _args, saved)
+	init = function(cx, args, saved)
 		local old = saved or {}
 		local s: State = {
 			cards = {},
@@ -2236,6 +2259,8 @@ tern.block.define("board", {
 			repos = {},
 			need = 0,
 			sel = old.sel,
+			follow = if saved then nil else args[1],
+			enter = not saved and args[1] ~= nil,
 			inside = false,
 			item = 1,
 			query = "",
@@ -2247,11 +2272,13 @@ tern.block.define("board", {
 			texts = {},
 			sending = {},
 		}
+		boards[s] = cx
 		watch(s, cx)
 		return s
 	end,
 	unmount = function(s: State)
 		s.closed = true
+		boards[s] = nil
 		stop_follow(s)
 		if s.retry then
 			s.retry:cancel()
