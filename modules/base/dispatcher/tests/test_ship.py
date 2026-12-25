@@ -132,7 +132,7 @@ class Ship(unittest.TestCase):
             {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head} for number, state, head in found
         ]))
 
-    def merged_on_github(self, updated=False, squash=True):
+    def merged_on_github(self, updated=False, how="squash"):
         """Somebody merges #12 there. `updated`: after a commit on the branch that this machine does not have."""
         folder = show(self.epic)["metadata"]["worktree"]
         branch = show(self.epic)["metadata"]["branch"]
@@ -146,9 +146,12 @@ class Ship(unittest.TestCase):
         head = dispatcher.git(clone, "rev-parse", "HEAD")
         dispatcher.git(clone, "push", "-q", "--force", "origin", "HEAD:refs/pull/12/head", f":{branch}")
         dispatcher.git(clone, "switch", "-q", "main")
-        if squash:
+        if how == "squash":
             dispatcher.git(clone, "merge", "-q", "--squash", head)
             dispatcher.git(clone, "commit", "-q", "-m", "squashed")
+        elif how == "rebase":
+            dispatcher.git(clone, "commit", "-q", "--allow-empty", "-m", "other work")
+            dispatcher.git(clone, "cherry-pick", "--allow-empty", f"main..{head}")
         else:
             dispatcher.git(clone, "merge", "-q", "--no-ff", "--no-edit", head)
         dispatcher.git(clone, "push", "-q", "origin", "main")
@@ -376,15 +379,46 @@ class Ship(unittest.TestCase):
 
     def test_a_merged_card_with_everything_closes(self):
         for finish in dispatcher.FINISH:
-            for squash in (True, False):
+            for how in ("merge", "squash", "rebase"):
                 for updated in (False, True):
-                    with self.subTest(finish=finish, squash=squash, updated=updated):
+                    with self.subTest(finish=finish, how=how, updated=updated):
                         self.epic = self.reviewable()
-                        self.merged_on_github(updated, squash)
+                        self.merged_on_github(updated, how)
                         bd("update", self.epic, "-s", "open", "--set-metadata", f"go={finish}", "--set-metadata", "reviewed=" + self.head())
                         self.look()
                         self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"].get("merged")), ("closed", 1))
                         self.assertEqual(self.new_pull_request_task(), [])
+
+    def test_go_closes_a_card_merged_on_github(self):
+        for how in ("merge", "squash", "rebase"):
+            with self.subTest(how):
+                self.epic = self.reviewable()
+                self.merged_on_github(how=how)
+                folder = Path(show(self.epic)["metadata"]["worktree"])
+                self.dispatch("go", self.epic, "--yes")
+                self.look()
+                issue = show(self.epic)
+                self.assertEqual((issue["status"], issue["metadata"].get("merged"), folder.exists()), ("closed", 1, False))
+                self.assertEqual(self.calls("gh pr merge", "start"), [])
+
+    def test_ship_deploys_a_card_merged_on_github(self):
+        for how in ("merge", "squash", "rebase"):
+            with self.subTest(how):
+                CALLS.write_text("")
+                self.epic = self.reviewable()
+                self.merged_on_github(how=how)
+                self.ship("server")
+                self.assertEqual(show(self.epic)["status"], "closed")
+                self.assertEqual(self.calls("gh pr merge", "deploy-main"), ["deploy-main server"])
+                self.assertEqual(self.comments(), ["Deploy of main:\n- server: done"])
+
+    def test_a_feature_without_commits_and_pull_request_goes_to_review(self):
+        dispatcher.git(show(self.epic)["metadata"]["worktree"], "reset", "-q", "--hard", "origin/main")
+        self.pull_requests()
+        bd("update", self.epic, "-s", "open", "--set-metadata", "go=merge", "--set-metadata", "reviewed=" + self.head())
+        self.look()
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"].get("merged")), ("in_review", None))
 
     def test_an_older_commit_merged_during_the_checks_does_not_close_the_card(self):
         self.merged_on_github()
