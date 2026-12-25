@@ -2,6 +2,7 @@
 -- Opens the board in a tab, or jumps to it when it is open, also in another session (alt+w>b in base/tern.nix), and
 -- opens panes for the board, which only a window can do.
 local programs = require("./dispatch")
+local link = require("./link")
 
 local BLOCK = "beads-board.board"
 local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
