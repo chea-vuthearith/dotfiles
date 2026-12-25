@@ -723,6 +723,40 @@ class Ship(unittest.TestCase):
         self.loop.settle(task, f"blocked {self.late}", None)
         self.assertEqual((show(self.epic)["status"], show(self.late)["status"]), ("in_review", "blocked"))
 
+    def give_up_review(self, meanwhile=()):
+        """The third reviewer ends without a usable answer; `meanwhile`: what the user does to the card before that is handled."""
+        bd("update", self.epic, "--add-label", "quick", "-s", "open", "--set-metadata", "worker=w-1", "--set-metadata", "state=running",
+           "--set-metadata", "since=1", "--set-metadata", "level=2", "--set-metadata", "nudged=1")  # fmt: skip
+        issue = show(self.epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        if meanwhile:
+            bd("update", self.epic, *meanwhile)
+        self.loop.settle(issue, "I could not review it", None)
+        self.assertEqual(show(self.epic)["metadata"].keys() & {"worker", "state", "level"}, set())
+
+    def shown(self):
+        card = next(c for c in json.loads(self.dispatch("cards"))["cards"] if c["id"] == self.epic)
+        return card["column"], card["red"]
+
+    def test_a_quick_card_without_a_finished_review_says_so(self):
+        unreviewed = ("in_review", "The agent review was not finished: check the result yourself")
+        self.give_up_review()
+        self.assertEqual(self.shown(), unreviewed)
+        self.change("review")
+        self.look()
+        self.assertEqual(self.shown(), ("in_review", "Look at the result"))
+
+        self.give_up_review()
+        self.assertEqual(self.shown(), unreviewed)
+        bd("update", self.epic, "-s", "open")  # as after `pair`
+        issue = show(self.epic) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        self.loop.settle(issue, f"pass {self.epic}", lambda *_: [])
+        self.look()
+        self.assertEqual(self.shown(), ("in_review", "Look at the result"))
+
+    def test_a_card_moved_during_its_last_review_stays_there(self):
+        self.give_up_review(("-s", "deferred"))
+        self.assertEqual(self.shown(), ("deferred", None))
+
     def test_a_task_added_during_the_checks_is_in_the_same_merge(self):
         for finish in ("merge", "deploy"):
             with self.subTest(finish):

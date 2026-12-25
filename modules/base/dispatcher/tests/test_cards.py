@@ -93,6 +93,9 @@ class Table(unittest.TestCase):
     def test_red_review_only_when_it_waits_for_him(self):
         self.assertTrue(self.colour(epic("in_review", GO))[0])
         self.assertEqual(self.colour(epic("in_review", GO | {"review": "QA"})), (None, None))
+        unreviewed = epic("in_review", GO | {"unreviewed": 1})
+        self.assertIn("agent review was not finished", self.colour(unreviewed)[0])
+        self.assertEqual(self.colour(unreviewed, issue("a", "blocked", "e", notes="no device")), ("See why it is not done: no device", None))
 
     def test_yellow_dependency(self):
         other = issue("o", "open")

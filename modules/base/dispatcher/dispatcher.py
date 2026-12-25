@@ -52,6 +52,7 @@ One service (`serve`) runs per omp profile, in the Python kernel of one omp sess
 subagents of that session. Each reads all lists and touches only the epics it owns. A service can be killed at any
 time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = the user's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
+                unreviewed = 1: in review although no agent finished the review;
                 merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
                 profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
@@ -638,7 +639,7 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "merged", "deploy", "fixes", "review", "from", "to", "back"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "from", "to", "back"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if note:
         fields |= {"from": "planned", "to": "open"}
@@ -729,7 +730,7 @@ def approve(found, yes, hosts=()):
         again = "with --yes" if hosts else f"as: dispatch go {key} --yes {shlex.quote(found.card['go'])}"
         confirm(go_question(name, epic, hosts), again)
         still_asks(find_card(key), found.card["go"])
-    fields = dict.fromkeys(("from", "to", "back")) | {"pr": pr["number"]}
+    fields = dict.fromkeys(("from", "to", "back", "unreviewed")) | {"pr": pr["number"]}
     if not merge:
         if pr["isDraft"]:
             sh("gh", "pr", "ready", str(pr["number"]), "-R", row["source"])
@@ -2025,8 +2026,12 @@ class Dispatcher:
             self.update(issue, "--status", "blocked", **self.forget() | {"worker": meta(issue)["worker"], "state": "parked", "since": int(time.time())})
 
     def stop_quick(self, epic, issue):
-        self.update(issue, "--status", "blocked", **self.forget())
-        self.to_review(epic, unfinished=True)
+        if issue is epic:
+            self.update(epic, **self.forget())
+            self.to_review(epic, unfinished=True, unreviewed=1)
+        else:
+            self.update(issue, "--status", "blocked", **self.forget())
+            self.to_review(epic, unfinished=True)
 
     # ------------------------------------------------ starting
 
@@ -2226,7 +2231,7 @@ class Dispatcher:
         still_open = [c for c in query("list", "--all", "--parent", epic["id"]) if c["status"] not in NOT_NEEDED]
         log(f"{epic['id']}: open after the review: {[(c['id'], c['status'], *labels(c)) for c in still_open]}")
         if word == "pass" and not still_open:
-            self.update(epic, reviewed=git(self.folder(epic), "rev-parse", "HEAD"), **self.forget())
+            self.update(epic, reviewed=git(self.folder(epic), "rev-parse", "HEAD"), unreviewed=None, **self.forget())
         elif word == "fix" and any(c["status"] not in ("deferred", "planned") for c in still_open):  # nobody would release these
             self.update(epic, **self.forget())
         else:
@@ -2318,12 +2323,12 @@ class Dispatcher:
         force = ["--force"] if finished(self.tasks(epic)) else []
         return self.update(epic, "--status", "closed", *force, worktree=None, auto=None, deploy=None)
 
-    def to_review(self, epic, unfinished=False):
+    def to_review(self, epic, unfinished=False, **fields):
         """Unless the user took the card back, changed how it ends or added a task meanwhile. `unfinished`: also with tasks
         that are left."""
         now = self.fresh(epic)
         if released(now) and meta(now)["go"] == meta(epic)["go"] and (unfinished or finished(self.tasks(epic))):
-            self.update(epic, "--status", "in_review")
+            self.update(epic, "--status", "in_review", **fields)
 
     def merge(self, epic, folder, children, branch, base):
         git(folder, "fetch", "--quiet", "origin")

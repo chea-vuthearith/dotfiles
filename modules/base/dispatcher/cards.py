@@ -196,7 +196,9 @@ def needs_user(issue, children, place, known):
             return "; ".join(asked)
     if place == "in_review" and "review" not in meta(issue):
         undone = next((c for c in children if c["status"] == "blocked"), None)
-        return f"See why it is not done: {reason(undone) or 'no reason noted'}" if undone else "Look at the result"
+        if undone:
+            return f"See why it is not done: {reason(undone) or 'no reason noted'}"
+        return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
     if place not in ("deferred", "in_review", "closed", "dropped"):
         left = [issue, *(c for c in children if c["status"] not in ("closed", "dropped"))]
         gone = [other["title"] for i in left for other in unfinished(i, known) if other["status"] == "dropped"]
