@@ -6,7 +6,12 @@
   inherit (config) username ompProfiles;
 in {
   flake.modules.nixos.base.nixpkgs.overlays = [
-    (final: _prev: {inherit (inputs.nixpkgs-omp.legacyPackages.${final.stdenv.hostPlatform.system}) omp;})
+    (final: _prev: {
+      omp = inputs.nixpkgs-omp.legacyPackages.${final.stdenv.hostPlatform.system}.omp.overrideAttrs (old: {
+        # An extension's assistant text renderer can return badges with a hover card.
+        patches = (old.patches or []) ++ [./omp-reply-marks.patch];
+      });
+    })
   ];
 
   flake.modules.homeManager.base = {
