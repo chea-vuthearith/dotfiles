@@ -1,0 +1,58 @@
+# The popup, the sheet and the cards half-way through their motion, and no key is lost meanwhile.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 500
+# keys right after it opens, also while the last one still fades
+key Escape
+expect-node ".veil.back.leaving"
+plugins run plugin.beads-board.open
+key j
+key j
+expect-node ".veil.back:not(.leaving) .card.sel[aria-label='Renew the domain']"
+wait 500
+expect-node "body:not(:has(.leaving))"
+# keys while it closes go to the terminal
+key Escape
+type " echo not lost"
+expect "echo not lost"
+wait 500
+expect-node "body:not(:has(.plugin-mount .app))"
+freeze-anims
+plugins run plugin.beads-board.open
+expect-node ".veil.back"
+motion-at 60
+shot opens
+thaw
+wait 500
+freeze-anims
+key o
+expect-node ".board-sheet"
+motion-at 60
+shot sheet
+thaw
+expect-node ".sheet-field:focus"
+key Escape
+# a card that is finished fades, and what is under it glides up
+key Space
+key m
+expect-node ".moves .menu-row[aria-label='Closed']"
+key c
+expect-node ".sec:nth-child(2).empty"
+wait 600
+expect-node "body:not(:has(.card[aria-label='Renew the domain']))"
+shot gone
+# without motion
+reduce-motion on
+key Escape
+wait 500
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+key o
+expect-node ".sheet-field:focus"
+key Escape
+expect-node "body:not(:has(.board-sheet))"
+key Escape
+expect-node "body:not(:has(.plugin-mount .app))"

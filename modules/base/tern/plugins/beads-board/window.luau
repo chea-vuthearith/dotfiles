@@ -5,13 +5,13 @@ local board = require("./board")
 local link = require("./link")
 local programs = require("./dispatch")
 
-local MOUNT = "board"
-local SHEET = "sheet" -- a mount of its own, as Escape closes the upper one and no more
+local LEAVE_MS = 140 -- --leave-modal of Tern, how long the popup takes to go
 local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
 local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
 
 local open = false
-local writing = false -- the sheet is open
+local mount = "" -- a new one each time, as the last one may still fade
+local mounts = 0
 local asking = 0 -- the last question in Tern's own menu; 0 when none is open
 local asked = 0
 local now: WindowCx -- of the event or answer that is being handled; one that is over does nothing
@@ -210,16 +210,8 @@ function follow()
 	end
 end
 
-local function close_sheet()
-	if writing then
-		writing = false
-		tern.ui.unmount(SHEET)
-	end
-end
-
 local function closed()
 	open = false
-	close_sheet()
 	if stop_watch then
 		stop_watch()
 		stop_watch = nil
@@ -230,17 +222,33 @@ end
 
 function hide()
 	if open then
-		tern.ui.unmount(MOUNT)
+		local last = actions.model(s)
+		last.leaving = true
 		closed()
+		local gone = mount
+		tern.ui.update(gone, last)
+		tern.timer(LEAVE_MS, function()
+			tern.ui.unmount(gone)
+		end)
+	end
+end
+
+-- The popup has the keys until it is gone, unless the pane under it takes them.
+local function leave()
+	local under = now.session:focused()
+	hide()
+	if under then
+		now.layout:focus(under)
 	end
 end
 
 local DOES: { [string]: (value: string, about: string) -> () } = {
 	press = function(key)
 		if actions.press(s, key) then
-			hide()
+			leave()
 		end
 	end,
+	hide = leave,
 	text = function(text, key)
 		actions.typed(s, key, text)
 	end,
@@ -286,39 +294,19 @@ function draw()
 	if not open then
 		return
 	end
-	local sheet = actions.sheet(s)
-	if not sheet and writing then
-		close_sheet()
-		s.focus += 1
-	end
-	tern.ui.update(MOUNT, actions.model(s))
-	if sheet and writing then
-		tern.ui.update(SHEET, sheet)
-	elseif sheet then
-		writing = true
-		tern.ui.mount(SHEET, {
-			ui = "board",
-			slot = "overlay.modal",
-			model = sheet,
-			event = told,
-			closed = function(_, _, cx)
-				now, writing = cx, false
-				actions.leave(s)
-				s.focus += 1
-				draw()
-			end,
-		})
-	end
+	tern.ui.update(mount, actions.model(s))
 end
 
 local function show(cx: WindowCx)
 	open, now = true, cx
+	mounts += 1
+	mount = "board" .. mounts
 	local under = cx.session:pane(cx.session:focused() or 0)
 	s.here = if under then under.cwd or "" else ""
 	board.opened(s)
-	tern.ui.mount(MOUNT, {
+	tern.ui.mount(mount, {
 		ui = "board",
-		slot = "overlay.modal",
+		slot = "overlay.panel", -- the bundle makes a layer of its own, as Tern closes a mount in `overlay.modal` at once
 		model = actions.model(s),
 		event = told,
 		closed = function(reason, why, cx)
@@ -359,7 +347,8 @@ tern.command({
 	title = "Open or close the board",
 	run = function(cx)
 		if open then
-			hide()
+			now = cx
+			leave()
 		else
 			show(cx)
 		end

@@ -1,5 +1,15 @@
-:scope{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
-:scope:has(.app){background:rgb(0 0 0 / .35)}
+:scope{position:static}
+.veil{position:fixed;inset:0}
+.veil.back{display:flex;align-items:center;justify-content:center;background:rgb(0 0 0 / .35);animation:fadeIn .18s var(--ease)}
+.app{animation:glassIn .34s var(--out),mdlMove .34s var(--out)}
+.app>:not(.keys,.menu),.menu>*,.moves>*{animation:faceIn .1s var(--out)}
+.board-sheet,.menu,.moves{transform-origin:top;animation:glassIn .22s var(--out),board-pop .22s var(--out)}
+.board-sheet>*{animation:tnFaceIn .16s var(--out) .04s backwards}
+@keyframes board-pop{from{transform:scale(.98) translateY(-3px)}}
+.veil.leaving{pointer-events:none;animation:leaveOut var(--leave-pop) var(--ease) both}
+.veil.back.leaving{animation-duration:var(--leave-modal)}
+.leaving .app,.leaving .board-sheet{animation:tnModalOut var(--leave-modal) var(--ease) both}
+.menu.leaving,.moves.leaving{animation:leaveOut var(--leave-pop) var(--ease) both}
 .app{position:relative;container:board / inline-size;box-sizing:border-box;width:90vw;height:90vh;padding:14px 16px 4px;border:1px solid var(--l1);border-radius:12px;background:var(--bg-3);box-shadow:0 16px 48px rgb(0 0 0 / .3);display:flex;flex-direction:column;gap:12px;font-size:14px;line-height:20px;color:var(--t1)}
 .bar{display:flex;gap:12px;align-items:center;justify-content:space-between}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
@@ -12,6 +22,9 @@
 .strong{font-weight:600}
 .card-agent{color:var(--t3)}
 .card-agent.live{color:var(--ok)}
+.busy{display:inline-block;width:1.2em;height:16px;overflow:hidden;vertical-align:top}
+.busy-strip{display:block;white-space:pre;animation:board-busy 1s steps(10) infinite}
+@keyframes board-busy{to{transform:translateY(-100%)}}
 .link{cursor:pointer;text-decoration:underline}
 .link:hover{color:var(--t1)}
 .why{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
@@ -89,7 +102,6 @@
 .live-write .menu-key{min-width:0}
 .sec.drop-over .sec-head{color:var(--accent)}
 .card.dragging{position:relative;z-index:2;transform:translate(var(--drag-x),var(--drag-y));opacity:.85}
-.veil{position:absolute;inset:0}
 .board-sheet{backdrop-filter:var(--modal-filter);box-sizing:border-box;width:540px;max-width:90vw;margin:101px auto 0;border-radius:var(--r-panel);background:var(--modal-fill);box-shadow:0 0 0 .5px var(--l4),var(--sheet-drop);font-size:14px;line-height:20px;color:var(--t1)}
 .sheet-top{display:flex;align-items:flex-start;gap:12px;padding:15px 16px 14px;border-bottom:1px solid var(--l1)}
 .sheet-icon{flex:none;width:17px;height:24px;display:flex;align-items:center;color:var(--t2)}
@@ -106,7 +118,11 @@
 .sheet-key.can:hover{color:var(--t1)}
 .cap{flex:none;box-sizing:border-box;min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-chip);background:var(--fill-2);color:var(--t2);font-size:11px;line-height:18px;font-weight:500;text-align:center}
 @container board (max-width: 840px){
+.body{position:relative;overflow:clip}
 .cols{width:100%}
-.panel, .inside .cols{display:none}
-.inside .panel{display:flex}
+.panel{position:absolute;top:0;left:0;right:0}
+.cols,.panel{transition:translate .4s spring(211ms, 0)}
+.panel{translate:calc(100% + 16px) 0}
+.inside .cols{translate:calc(-100% - 16px) 0}
+.inside .panel{translate:0 0}
 }

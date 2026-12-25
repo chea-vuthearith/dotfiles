@@ -1,15 +1,16 @@
 --!strict
--- Draws `actions.model` of ./actions.luau in the popup, or `actions.sheet` in a mount above it, and sends what the user
--- does to ./window.luau. It holds no state but the parts of the model that are not sent again.
+-- Draws `actions.model` of ./actions.luau in the popup, and sends what the user does to ./window.luau. It holds no state
+-- but the parts of the model that are not sent again, and what still moves. How it moves is in ./board.css.
 local kit = tern.kit
 local el = kit.el
 local view = kit.view()
 
-local FOCUS_MS = 100 -- the keys arrive only after something in the popup has the focus
+local GLIDE = { flip = 280, bounce = 0, exit = 160 } -- the motion of Tern's own tabs
+local LEAVE = { mode = 120, help = 120, sheet = 140 } -- ms, --leave-pop and --leave-modal, which only a sheet can read
+local BUSY = "⠋\n⠙\n⠹\n⠸\n⠼\n⠴\n⠦\n⠧\n⠇\n⠏" -- Tern's own spinner
 local LINE = 40 -- px that j scrolls
 local PASS = 60 -- new cards in one pass: Tern gives up one that takes longer than 50 ms
 local HOLDER = "app/keys"
-local FIELD = "veil/sheet/top/grow/text" -- of the sheet
 
 -- chord -> what ./actions.luau and ./board.luau call the key
 local CHORDS: { [string]: string } = { ["alt+w"] = "alt+w", ["ctrl+d"] = "ctrl+d", ["ctrl+u"] = "ctrl+u" }
@@ -42,6 +43,10 @@ local ready: { [string]: boolean } = {} -- the cards that were drawn before
 local fresh = 0 -- cards the running pass drew for the first time
 local again = false -- the next pass is on its way
 local shown: any = nil -- the last model
+local going: { [string]: any } = {} -- what the last model lacks and still fades, by its name in the model
+local glides = 0 -- how often the cards were set to glide
+local gliding: { string } = {} -- nodes that glide when they get another place
+local sheets = 0 -- how many were opened
 local warned = 0 -- lines in the banner
 local holder = HOLDER -- what gets the focus back after a click
 local focus = 0 -- grows in the model when something else had the focus
@@ -91,8 +96,14 @@ local function names(parent: any, pieces: { any })
 end
 
 local function worker(parent: any, key: any, agent: any)
-	local mark = if agent.active then "● " else "○ "
-	txt(parent, key, "card-agent" .. (if agent.active then " live" else ""), mark .. agent.name)
+	local node = txt(parent, key, "card-agent" .. (if agent.active then " live" else ""), "")
+	if agent.active then
+		local busy = el(node, "busy", "span", { class = "busy", ["aria-hidden"] = "true" })
+		txt(busy, "strip", "busy-strip", BUSY)
+	else
+		txt(node, "rests", "", "○ ")
+	end
+	txt(node, "name", "", agent.name)
 end
 
 local function scrolled(_, ev: any)
@@ -148,6 +159,10 @@ local function menu_rows(parent: any, rows: { { string } })
 	end
 end
 
+local function fading(part: any): string
+	return if part then "" else " leaving"
+end
+
 local function list(body: any, m: any)
 	keys.moves = nil
 	local node = box(body, "cols", "cols", { on = { scroll = scrolled } })
@@ -180,7 +195,8 @@ local function list(body: any, m: any)
 					end
 				end,
 			}
-			local item = el(cards, id, "div", {
+			-- keyed in the list and not in the column, so that it stays the same node in another one
+			local item = kit.place(node, id, cards, "div", {
 				class = class,
 				["aria-label"] = row.title,
 				on = on,
@@ -202,10 +218,11 @@ local function list(body: any, m: any)
 					worker(item, "agent", row.agent)
 				end
 			end
-			if m.mode and m.mode.under == id then
-				local moves = box(cards, "moves", "moves", { ["aria-label"] = m.mode.title })
+			local mode = m.mode or going.mode
+			if mode and mode.under == id then
+				local moves = box(cards, "moves", "moves" .. fading(m.mode), { ["aria-label"] = mode.title })
 				keys.moves = moves.key
-				menu_rows(moves, m.mode.rows)
+				menu_rows(moves, mode.rows)
 			end
 		end
 	end
@@ -327,8 +344,8 @@ local function panel(body: any, m: any)
 	end
 end
 
-local function mode_box(app: any, mode: any)
-	local node = box(app, "mode", "menu", { role = "dialog", ["aria-label"] = mode.title })
+local function mode_box(app: any, mode: any, class: string)
+	local node = box(app, "mode", "menu" .. class, { role = "dialog", ["aria-label"] = mode.title })
 	box(node, "title", "strong title", { text = mode.title })
 	if mode.rows then
 		menu_rows(box(node, "rows", "menu-rows" .. (if mode.wide then " wide" else "")), mode.rows)
@@ -339,18 +356,20 @@ local function dock(app: any, m: any)
 	if m.problem then
 		box(app, "problem", "problem redtext", { text = m.problem, role = "alert", ["aria-label"] = m.problem })
 	end
-	if m.help then
-		local menu = box(app, "help", "menu")
+	local help = m.help or going.help
+	if help then
+		local menu = box(app, "help", "menu" .. fading(m.help))
 		txt(menu, "title", "strong", "All keys")
 		local grid = box(menu, "rows", "menu-rows help-rows")
-		for i, row in m.help do
+		for i, row in help do
 			local line = box(grid, i, "menu-row")
 			txt(line, "key", "menu-key", row[1])
 			txt(line, "does", "", row[2])
 		end
 	end
-	if m.mode and not m.mode.under then
-		mode_box(app, m.mode)
+	local mode = m.mode or going.mode
+	if mode and not mode.under then
+		mode_box(app, mode, fading(m.mode))
 	end
 	local foot = box(app, "foot", "foot")
 	if m.note and not m.mode then
@@ -368,7 +387,16 @@ local function pressed(ui: any, ev: any)
 end
 
 local function keep_focus(ui: any)
-	ui.focus(HOLDER)
+	ui.focus(holder)
+end
+
+-- What has the keys and the pointer to itself: the board, or the sheet over it.
+local function lay(ui: any, key: string, focused: string)
+	ui.layer(key, "modal", { focus = focused })
+end
+
+local function let_go(ui: any, key: string)
+	ui.layer(key, "modal", { trap = "none" })
 end
 
 -- ── the sheet ──────────────────────────────────────────────────────────────
@@ -383,9 +411,15 @@ local function sheet_key(parent: any, key: string, cap: string, does: string, va
 	txt(node, "does", "", does)
 end
 
-local function draw_sheet(root: any, m: any)
-	local veil = box(root, "veil", "veil", {
+local function sheet_node(name: string): string
+	return `sheet{sheets}/sheet/top/grow/{name}`
+end
+
+local function draw_sheet(root: any, m: any, class: string)
+	local size = sheet_node("size")
+	local veil = box(root, "sheet" .. sheets, "veil" .. class, {
 		on = {
+			dismiss = send("leave", ""),
 			pointerdown = function(ui: any, ev: any)
 				if ev.target == ev.key then
 					tell(ui, "leave", "")
@@ -407,7 +441,7 @@ local function draw_sheet(root: any, m: any)
 		on = {
 			input = function(ui: any, ev: any)
 				writing = ev.value
-				ui.text("veil/sheet/top/grow/size", ev.value .. " ")
+				ui.text(size, ev.value .. " ")
 				tell(ui, "text", ev.value, m.sheet)
 			end,
 			-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
@@ -440,18 +474,12 @@ local function draw_sheet(root: any, m: any)
 	sheet_key(foot, "leave", "esc", "close, the text stays")
 end
 
-local function render_sheet(ui: any, m: any)
-	view.render(ui, "", nil, draw_sheet, m)
-	if m.focus ~= focus then
-		focus = m.focus
-		ui.focus(FIELD)
-	end
-end
-
 -- ── the board ──────────────────────────────────────────────────────────────
 
 local function draw(root: any, m: any)
-	local app = box(root, "app", "app" .. (if m.inside then " inside" else ""), {
+	local back = box(root, "back", "veil back" .. fading(not m.leaving), { on = { dismiss = send("hide", "") } })
+	local app = kit.place(root, "app", back, "div", {
+		class = "app" .. (if m.inside then " inside" else ""),
 		keys = CHORDS,
 		on = {
 			shortcut = pressed,
@@ -485,6 +513,10 @@ local function draw(root: any, m: any)
 		box(body, "wait", "dim", { text = "Reading the cards" })
 	end
 	dock(app, m)
+	local sheet = m.sheet or going.sheet
+	if sheet then
+		draw_sheet(root, sheet, fading(m.sheet and not m.leaving))
+	end
 end
 
 local function scroll(ui: any, key: string, by: number, page: boolean)
@@ -552,7 +584,73 @@ local function paint(ui: any)
 	frames = {}
 end
 
+local function stop_gliding(ui: any)
+	for _, key in gliding do
+		if view.has(key) then
+			ui.motion(key)
+		end
+	end
+	gliding = {}
+end
+
+-- For the pass that comes: what is in the list now glides to its new place, or fades when it is gone.
+local function glide(ui: any)
+	gliding = {}
+	for _, column in cols do
+		table.insert(gliding, `app/body/cols/{column.id}/head`)
+		for _, id in column.ids do
+			table.insert(gliding, "app/body/cols/" .. id)
+		end
+	end
+	for _, key in gliding do
+		if view.has(key) then
+			ui.motion(key, GLIDE)
+		end
+	end
+	glides += 1
+	local mine = glides
+	ui.after(GLIDE.exit + GLIDE.flip, function(ui: any)
+		if glides == mine then
+			stop_gliding(ui)
+		end
+	end)
+end
+
+-- Only a change of the cards moves them. What the user asks to see is there at once, as are the first cards.
+local function same_view(a: any, b: any): boolean
+	return a.loaded and not a.old and a.repo == b.repo and a.show_hidden == b.show_hidden
+end
+
 local function render(ui: any, m: any)
+	local shown_before, was_shown = shown ~= nil, shown or {}
+	local moved = m.cols ~= nil and same_view(was_shown, m)
+	if moved then
+		glide(ui)
+	elseif m.cols or not m.mode ~= not was_shown.mode or not m.help ~= not was_shown.help then
+		stop_gliding(ui)
+	end
+	for name, ms in LEAVE do
+		local part = was_shown[name]
+		if m[name] then
+			going[name] = nil
+		elseif part then
+			going[name] = part
+			ui.after(ms, function(ui: any)
+				if going[name] == part then
+					going[name] = nil
+					paint(ui)
+				end
+			end)
+		end
+	end
+	if moved then
+		going.mode = nil -- it would go along with its card
+	end
+	if m.sheet and not was_shown.sheet then
+		sheets += 1
+		writing = nil
+	end
+	holder = if m.sheet then sheet_node("text") else HOLDER
 	if m.cols then
 		local was, had = rows, ready
 		cols, rows, ready, keys.cards = m.cols, {}, {}, {}
@@ -580,29 +678,32 @@ local function render(ui: any, m: any)
 	end
 	shown = m
 	paint(ui)
-	if m.focus ~= focus then
-		focus = m.focus
-		ui.focus(HOLDER)
+	if not shown_before then
+		lay(ui, "back", holder)
+	elseif m.sheet and not was_shown.sheet then
+		lay(ui, "sheet" .. sheets, holder)
+	elseif m.focus ~= focus or (was_shown.sheet and not m.sheet) then
+		if not m.sheet and was_shown.sheet then
+			let_go(ui, "sheet" .. sheets)
+		end
+		ui.focus(holder)
 	end
+	focus = m.focus
 	version = m.version
 end
 
 return {
 	mount = function(ui: any, m: any)
-		if m.sheet then
-			writing, holder = nil, FIELD
-			render_sheet(ui, m)
-			ui.after(0, function(ui: any)
-				ui.focus(FIELD)
-			end)
-		else
-			render(ui, m)
-			ui.after(FOCUS_MS, keep_focus)
-		end
+		render(ui, m)
 	end,
 	update = function(ui: any, m: any)
-		if m.sheet then
-			render_sheet(ui, m)
+		if m.leaving then
+			shown.leaving = true
+			paint(ui)
+			let_go(ui, "back")
+			if shown.sheet then
+				let_go(ui, "sheet" .. sheets)
+			end
 		else
 			render(ui, m)
 		end

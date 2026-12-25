@@ -852,6 +852,7 @@ function board.model(s: State): any
 		paused = s.paused ~= nil or s.pausing,
 		banner = banner(s),
 		repo = s.repo,
+		show_hidden = s.show_hidden,
 		repos = s.repos,
 		need = s.need,
 		note = s.note,

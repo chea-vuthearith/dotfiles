@@ -1187,31 +1187,23 @@ end
 function actions.model(s: State): any
 	local out = board.model(s)
 	local mode = s.mode
-	if mode and mode.kind ~= "ask" then
+	if mode and mode.kind == "ask" then
+		out.sheet = {
+			sheet = mode.key,
+			title = mode.title,
+			hint = mode.hint,
+			icon = mode.icon,
+			text = mode.text,
+			list = mode.list,
+			action = mode.action,
+			other = mode.other,
+		}
+	elseif mode then
 		local kind = MODES[mode.kind]
 		out.mode = kind.view(s, mode, card_of(s, mode.id))
 		out.hints = kind.hints
 	end
 	return out
-end
-
--- What ./ui.luau draws over the board while a text is written, if one is.
-function actions.sheet(s: State): any
-	local mode = s.mode
-	if not mode or mode.kind ~= "ask" then
-		return nil
-	end
-	return {
-		sheet = mode.key,
-		title = mode.title,
-		hint = mode.hint,
-		icon = mode.icon,
-		text = mode.text,
-		list = mode.list,
-		action = mode.action,
-		other = mode.other,
-		focus = s.focus,
-	}
 end
 
 return actions
