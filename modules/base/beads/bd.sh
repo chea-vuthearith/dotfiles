@@ -1,11 +1,11 @@
 # The only `bd` on PATH: runs Beads on the list of the repo you are in, never in the repo. The list is created on
 # first use. From another host the command runs on the server, so file arguments must be piped in as `-`.
 #   bd <command> ...          the current repo's list (worktrees and ovnfs checkouts included)
-#   bd @<name> <command> ...  a list by name, from anywhere; `personal` is kuro's own list
+#   bd @<name> <command> ...  a list by name, from anywhere; `personal` is the user's own list
 #   bd lists                  every list: name, repo, its main checkout on the server and its omp profile, tab-separated
 # A list is ~/.local/share/beads/lists/<name>/: `.beads/` (BEADS_DIR), `source` (owner/repo of the remote, or the main
 # checkout's path without one), `checkout` (the main checkout on the server, if it has one) and `settings.json` (`profile`:
-# the omp profile its work runs on; set it with `dispatch profile`).
+# the omp profile its work runs on, set with `dispatch profile`; `ending`: `merge` when the user's go on a card in review merges).
 
 die() {
   echo "bd: $*" >&2
@@ -154,7 +154,7 @@ create() {
       --prefix "$1" --database "beads_${1//-/_}_${suffix,,}"
     bd config set dolt.local-only true
     bd config set dolt.auto-commit on
-    bd config set status.custom idea:frozen,in_review:wip
+    bd config set status.custom todo:frozen,mine:frozen,in_review:wip,planning:frozen,planned:frozen,dropped:frozen
   ) >"$new/init.log" 2>&1 || {
     cat "$new/init.log" >&2
     die "could not create the list $1"

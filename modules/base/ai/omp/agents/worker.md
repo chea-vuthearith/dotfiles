@@ -30,13 +30,13 @@ Run every command in the worktree and use absolute paths under it. `bd` run ther
 
 ## Finish
 
-Run the task's `check` and see it pass. Go through the acceptance criteria one by one. Commit and push the branch. Then `bd close <id> --reason "<what was checked and what it showed>"`.
+Run the task's `check` and see it pass. Go through the acceptance criteria one by one. Commit and push the branch. Then `bd close <id> --reason "<what was checked and what it showed>"`. If `bd show <id>` now has the status dropped, todo, planned, deferred or mine, the user took the task back: don't close it, note what is done and answer `done`.
 
 The last task of a feature makes the proof. Put it on the epic with `bd note`: the demo video, the OpenReplay link for work features, and how to launch it.
 
 ## Stuck
 
-- Only the user can decide or do it (scope, looks, access, risk): `ask=$(bd create "<the question, with your advice>" -l human --parent <epic> --silent)` and `bd dep add <id> "$ask"`.
+- Only the user can decide or do it (scope, looks, access, risk): `ask=$(bd create "<the question, with your advice>" -s mine --parent <epic> --silent)` and `bd dep add <id> "$ask"`.
 - Waiting for something else, such as a review or a device: `bd update <id> -s blocked` and a note that says what you wait for.
 - Then commit the work in progress on the branch, note where you stopped, and answer `blocked`.
 - The same check failed 3 times without progress: note what you tried and what each try showed, commit, and answer `failed`.

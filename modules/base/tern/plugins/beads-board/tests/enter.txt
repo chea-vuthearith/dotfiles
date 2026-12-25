@@ -1,0 +1,78 @@
+# In a menu, Enter and the arrow keys are never one of its letters.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "after a reboot"
+key Enter
+# the Space menu: nothing is done, the labels (l) do not open
+key Space
+plugins expect "Merge and deploy to the machines you choose"
+key Enter
+key Space
+plugins expect "Merge and deploy to the machines you choose"
+key Right
+wait 300
+plugins expect "In review  ·  dotfiles"
+shot space-menu
+# the menu of moves
+key Space
+key m
+plugins expect "not wanted any more"
+key Enter
+plugins expect "In review  ·  dotfiles"
+# Space G: Enter with nothing ticked does nothing
+key Space
+key Shift+g
+plugins expect "☐ laptop"
+key Enter
+key Right
+key Left
+key Up
+key Down
+wait 300
+plugins expect "☐ server"
+plugins expect "☐ laptop"
+plugins expect "☐ desktop"
+shot machines
+key s
+key Right
+key Enter
+plugins expect "Merge #279 and deploy to server?"
+wait 300
+shot question
+key Escape
+# Space a: the machine of before is ticked when deploy is chosen again, Enter keeps it
+key /
+type "old build results"
+key Enter
+key Space
+key a
+plugins expect "☐ Merge"
+key d
+key Enter
+plugins expect "Deploy it to"
+key s
+key Enter
+plugins expect "Merge it and deploy it to server without asking you again?"
+key Enter
+plugins expect "auto: deploy server"
+key Space
+key a
+plugins expect "☑ Deploy"
+key d
+plugins expect "☐ Deploy"
+key d
+plugins expect "☑ Deploy"
+key Enter
+plugins expect "☑ server"
+key Right
+key Down
+wait 300
+plugins expect "☑ server"
+plugins expect "☐ laptop"
+shot kept
+key Enter
+plugins expect "Merge it and deploy it to server without asking you again?"
+key Escape

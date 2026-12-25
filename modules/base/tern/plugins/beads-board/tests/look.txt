@@ -1,0 +1,26 @@
+size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+wait 300
+shot board
+key }
+key }
+key }
+key l
+plugins expect "j k question"
+key j
+wait 300
+shot inside
+key h
+key G
+key Space
+plugins expect "Copy the link"
+wait 300
+shot actions
+key y
+plugins expect "Copied https://github.com/example/shop/pull/412"
+key ?
+plugins expect "half a page down, up"
+wait 300
+shot help

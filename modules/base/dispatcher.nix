@@ -1,5 +1,5 @@
-# Gives the tasks kuro released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `t`, `tm`
-# and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
+# Gives the tasks the user released in Beads (./beads.nix) to workers: ./dispatcher/dispatcher.py. `dispatch`, `plan`,
+# `pair`, `t`, `tm` and `tmd` work on every host. The services run on the server, one per omp profile (./ai/profiles.nix).
 {config, ...}: let
   inherit (config) username ompProfiles;
   profiles = toString ompProfiles.names;
@@ -8,11 +8,23 @@ in {
     home.packages = [
       (pkgs.writeShellScriptBin "dispatch" ''
         export DISPATCHER_PROFILES="${profiles}"
-        exec ${pkgs.python3}/bin/python3 ${./dispatcher/dispatcher.py} "$@"
+        exec ${pkgs.python3}/bin/python3 ${./dispatcher}/dispatcher.py "$@"
       '')
+      (pkgs.writeShellApplication {
+        name = "plan";
+        # dispatch, omp and ssh come from the system
+        runtimeInputs = [pkgs.git pkgs.jq pkgs.coreutils];
+        text = builtins.readFile ./beads/project.sh + builtins.readFile ./beads/plan.sh;
+      })
+      (pkgs.writeShellApplication {
+        name = "pair";
+        runtimeInputs = [pkgs.coreutils];
+        text = builtins.readFile ./beads/pair.sh;
+      })
     ];
     # noglob: the text may hold ? and *
     programs.zsh.shellAliases = {
+      plan = "noglob plan";
       t = "noglob dispatch quick review";
       tm = "noglob dispatch quick merge";
       tmd = "noglob dispatch quick deploy";
@@ -47,18 +59,11 @@ in {
         (builtins.readFile ./dispatcher/session.sh);
     };
     path = "PATH=/run/wrappers/bin:/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin";
-    ringer = pkgs.writeShellScript "ring-dispatcher" ''
-      # Every dispatcher, because each may own epics of this list; but not the one that made the change ($DISPATCHER).
-      # The path units below see the files and ring until they are answered.
-      run=/run/user/$(${pkgs.coreutils}/bin/id -u)/dispatcher
-      for profile in ${profiles}; do
-        [ "$profile" = "$DISPATCHER" ] || ${pkgs.coreutils}/bin/touch "$run/$profile/pending"
-      done
-    '';
+    changed = pkgs.writeShellScript "beads-changed" (builtins.replaceStrings ["@profiles@"] [profiles] (builtins.readFile ./dispatcher/changed.sh));
     perProfile = unit: lib.listToAttrs (map unit ompProfiles.names);
   in {
     xdg.configFile =
-      lib.genAttrs ["beads/hooks/on_create" "beads/hooks/on_update" "beads/hooks/on_close"] (_: {source = ringer;})
+      lib.genAttrs ["beads/hooks/on_create" "beads/hooks/on_update" "beads/hooks/on_close"] (_: {source = changed;})
       // {
         # The dispatcher reports a failed deploy itself: this empty file replaces the drop-in of failure-alerts.nix.
         "systemd/user/dispatch-deploy@.service.d/failure-alert.conf".text = "";
@@ -110,18 +115,17 @@ in {
             };
           })
         // {
-          # Started by the dispatcher for `finish = deploy`; %I is the feature's worktree. A unit of its own, because
-          # the deploy restarts the dispatcher.
+          # Started by the dispatcher after a merge; %i is the card, and its .env names the machines. A unit of its own,
+          # because the deploy restarts the dispatcher.
           "dispatch-deploy@" = {
             Unit = {
-              Description = "Deploy main from %I";
+              Description = "Deploy main for %i";
               X-SwitchMethod = "keep-old";
             };
             Service = {
               Type = "oneshot";
-              RemainAfterExit = true;
-              WorkingDirectory = "/%I";
-              ExecStart = "${pkgs.bash}/bin/bash scripts/deploy.sh";
+              EnvironmentFile = "%S/dispatcher/deploy/%i.env";
+              ExecStart = "${pkgs.bash}/bin/bash ${../../scripts/deploy.sh} --report %S/dispatcher/deploy/%i.report $HOSTS";
               Environment = [path];
             };
           };

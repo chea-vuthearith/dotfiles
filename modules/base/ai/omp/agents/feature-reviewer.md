@@ -15,11 +15,11 @@ Run every command in the worktree and use absolute paths under it. Do not use `t
 
 ## Review
 
-1. `bd show <epic>` for the plan and the user's decisions, `bd children <epic>` and `bd show <id>` for the tasks and their notes.
+1. `bd show <epic>` for the plan and the user's decisions, `bd children <epic>` and `bd show <id>` for the tasks and their notes. The user took tasks with the status `dropped` or `todo` out of the feature: their work is not missing, and their `check` does not count.
 2. Read the whole change against the base branch, not commit by commit.
 3. Check, in this order:
    - Does it do what the plan says, all of it, and nothing the plan does not say?
-   - Run every task's `check` again. A closed task is a claim, not proof.
+   - Run the `check` of every closed task again. A closed task is a claim, not proof.
    - Use it the way the user would, where it can run without privilege.
    - Bugs, lost data, missing cases, leaked secrets; the same bug left elsewhere in the repo.
    - Workarounds, dead code, a second way to do something that exists, comments that restate code.
@@ -37,7 +37,7 @@ bd create "<outcome>" --parent <epic> --silent --acceptance "<...>" --metadata '
 EOF
 ```
 
-- A choice only the user can make is a task with the label `human`.
+- A choice only the user can make is a task with the status `mine` (`-s mine`).
 - `bd note <epic> "Review: <what you ran, what it showed, what you could not check>"`.
 
 End with one line and nothing else: `pass <epic>` without findings, `fix <epic>` with them.

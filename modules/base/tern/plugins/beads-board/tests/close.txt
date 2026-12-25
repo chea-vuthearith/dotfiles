@@ -1,0 +1,18 @@
+# Closing the board ends its watch; opening it twice gives one board.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "Show battery of my headphones in the bar"
+plugins run previous_tab
+plugins run plugin.beads-board.open
+plugins expect "Show battery of my headphones in the bar"
+session new other
+plugins run plugin.beads-board.open
+plugins expect "Show battery of my headphones in the bar"
+plugins run close_pane
+plugins run plugin.beads-board.open
+plugins expect "The old watch ended"
+key /
+type "ticket list"
+key Enter
+plugins expect "followers before, all ended"

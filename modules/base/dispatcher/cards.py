@@ -1,0 +1,308 @@
+"""The cards of the board, made from the lists in Beads. A card is an epic with the tasks below it, or a task without a
+parent. moves() has every move the user may make. Metadata read here and written elsewhere:
+  from      the column before the last move
+  review    what a card in review waits for, such as `coworker review` or `QA`; without it, for the user's look
+  pr        number of its pull request
+"""
+
+import json
+import re
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from dispatcher import (
+    DEPLOY_REPO,
+    HOSTS,
+    MOST_WORKERS,
+    NOT_NEEDED,
+    PROFILES,
+    STATES,
+    CommandError,
+    Lock,
+    auto_of,
+    blockers,
+    go_question,
+    held_back,
+    labels,
+    lists,
+    max_workers,
+    may_approve_itself,
+    merges,
+    meta,
+    new_tasks,
+    pair_lock,
+    pair_session,
+    paused,
+    sh,
+    start_question,
+    steps,
+    wanted_profile,
+)
+
+COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
+NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
+OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not the user's tags
+FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this round of comments
+WORKING = ("open", "in_progress", "blocked")
+
+
+def board():
+    """Every card in the order of the board, the lists that could not be read, the profiles whose dispatcher is stopped,
+    the pause and the workers."""
+    rows = lists(personal=True)
+    with ThreadPoolExecutor(8) as pool:
+        read = list(pool.map(lambda name: read_list(name, rows[name]), rows))
+    return {
+        "cards": sorted((card for found, _, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
+        "errors": [{"list": name, "error": error} for name, (_, _, error) in zip(rows, read, strict=True) if error],
+        "stopped": stopped(),
+        "paused": paused(),  # `paused since TIME`, or None
+        "workers": {
+            "running": sum(running for _, running, _ in read),
+            "limit": max_workers(),
+            "most": MOST_WORKERS,  # the highest limit
+            "waits": held_back(),
+        },
+        "lists": [{"name": name, "repo": repo_of(row)} for name, row in rows.items()],
+    }
+
+
+def repo_of(row):
+    return row["source"].rsplit("/", 1)[-1]
+
+
+def stopped():
+    return [profile for profile in PROFILES if not Lock(f"{profile}/waiting").held()]
+
+
+def read_issues(name):
+    return [json.loads(line) for line in sh("bd", f"@{name}", "export", timeout=30).splitlines()]
+
+
+def read_list(name, row):
+    """Its cards, how many workers run on them, and why it could not be read."""
+    try:
+        issues = read_issues(name)
+        return cards(name, row, issues), sum(meta(issue).get("state") == "running" for issue in issues), None
+    except CommandError as error:
+        return [], 0, str(error)
+
+
+def top(issue, known):
+    """The id of the card the issue belongs to."""
+    while issue["issue_type"] != "epic" and (parent := known.get(parent_id(issue))):
+        issue = parent
+    return issue["id"]
+
+
+def cards(name, row, issues):
+    known = {issue["id"]: issue for issue in issues}
+    home = {key: top(issue, known) for key, issue in known.items()}
+    children = defaultdict(list)
+    for key, issue in known.items():
+        if home[key] != key:
+            children[home[key]].append(issue)
+    order = lambda issue: (issue["priority"], issue["created_at"])  # noqa: E731
+    found = [card(name, row, known[key], sorted(children[key], key=order), known) for key in home if home[key] == key]
+    return [c for _, c in sorted(found, key=lambda pair: pair[0])]
+
+
+def is_tag(label):
+    """Whether a label is one of the user's own."""
+    return label not in OWN_LABELS and not FEEDBACK.fullmatch(label)
+
+
+def parent_id(issue):
+    return next((d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "parent-child"), None)
+
+
+def card(name, row, issue, children, known):
+    """The card, with its place inside its column."""
+    m = meta(issue)
+    place = column(issue, children)
+    red = needs_user(issue, children, place, known)
+    wait = waits(issue, children, place, known)
+    profile = wanted_profile(issue, row)
+    pr = m.get("pr")
+    starts = new_tasks(children) if place == "in_review" else []
+    auto = None if place in ("closed", "dropped") else auto_of(issue)
+    can_stop = auto and "merged" not in m
+    made = {
+        "id": issue["id"],
+        "list": name,
+        "repo": repo_of(row),
+        "title": issue["title"],
+        "desc": issue.get("description", ""),
+        "column": place,
+        "from": m.get("from"),
+        "red": red,
+        "wait": wait,
+        "review": m.get("review") if place == "in_review" else None,
+        # to ask before `dispatch go ID --yes QUESTION`
+        "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
+        "starts": len(starts),  # new tasks that this go starts, instead of ending the card
+        # what `dispatch auto` takes; only `off` where nothing can be allowed any more, but still be taken back
+        "steps": steps(name, row, issue, place) or (["off"] if can_stop else []),
+        "machines": machines(name, row, issue, place),
+        "tags": [label for label in labels(issue) if is_tag(label)],
+        "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
+        "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
+        "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
+        "agent": agent([issue, *children]),
+        "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
+        "auto": auto,
+        "start_at": m.get("start_at"),
+        "repeat": m.get("repeat"),
+        "planner_pane": m.get("planner_pane"),
+        "pair_pane": m.get("pair_pane"),
+        "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
+        "profiles": PROFILES if issue["issue_type"] == "epic" and name != "personal" else [],  # what it may be set to
+    }
+    made["moves"] = moves(made)
+    return (0 if red else 2 if wait else 1, issue["priority"], issue["created_at"]), made
+
+
+def machines(name, row, issue, place):
+    """Where the card can be deployed, now with `dispatch ship` or later with `dispatch auto`."""
+    ships = place == "in_review" and row["source"] == DEPLOY_REPO and merges(name)
+    return HOSTS if ships or "deploy" in steps(name, row, issue, place) else ()
+
+
+def column(issue, children):
+    status = issue["status"]
+    if status not in COLUMNS:  # bd's own `pinned` and `hooked`; waits() says so on the card
+        return "todo"
+    if issue["issue_type"] != "epic" or status != "open":
+        return status
+    if "go" not in meta(issue):
+        return "planned"
+    return "in_progress" if "state" in meta(issue) or any(map(started, children)) else "open"
+
+
+def started(task):
+    return task["status"] in ("in_progress", "blocked", "in_review") or "started_at" in task or "state" in meta(task)
+
+
+def unfinished(issue, known):
+    """What the issue depends on and is not closed."""
+    return [known[key] for key in blockers(issue) if key in known and known[key]["status"] != "closed"]
+
+
+def still_needed(children, place, known):
+    """The tasks the card is not finished without, and those in todo that they depend on."""
+    if place == "todo":  # nothing was taken out of a card that is itself in todo
+        return [c for c in children if c["status"] not in ("closed", "dropped")]
+    needed = {c["id"] for c in children if c["status"] not in NOT_NEEDED}
+    later = {c["id"] for c in children if c["status"] == "todo"}
+    look = list(needed)
+    while look:
+        found = later.intersection(blockers(known[look.pop()])) - needed
+        needed |= found
+        look += found
+    return [c for c in children if c["id"] in needed]
+
+
+def needs_user(issue, children, place, known):
+    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
+        return "Approve the plan for the feedback"
+    if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
+        asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
+        if asked:
+            return "; ".join(asked)
+    if place == "in_review" and "review" not in meta(issue):
+        undone = next((c for c in children if c["status"] == "blocked"), None)
+        if undone:
+            return f"See why it is not done: {reason(undone) or 'no reason noted'}"
+        return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
+    if place not in ("deferred", "in_review", "closed", "dropped"):
+        left = [issue, *still_needed(children, place, known)]
+        gone = []
+        for other in (other for i in left for other in unfinished(i, known)):
+            # dropping a card leaves the status of its tasks as it was
+            gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
+        if gone:
+            return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    return None
+
+
+def waits(issue, children, place, known):
+    if place in ("in_review", "closed", "dropped"):
+        return None
+    reasons = []
+    if issue["status"] not in COLUMNS:
+        reasons.append(f"has the status {issue['status']}, which has no column")
+    if place == "in_progress" and meta(issue).get("state") == "together" and "done" not in meta(issue) and not pair_lock(issue["id"]).held():
+        reasons.append("you were working on this")
+    if issue["status"] == "blocked" and (why := reason(issue)):
+        reasons.append(why)
+    own = {issue["id"], *(c["id"] for c in children)}
+    needed = unfinished(issue, known)
+    told = bool(reasons)  # the reason on a blocked card is also that of its tasks
+    for task in still_needed(children, place, known):
+        # what it needs inside the card is the normal order of the tasks or a question, which is red
+        needed += [other for other in unfinished(task, known) if other["id"] not in own]
+        if task["status"] == "blocked" and not told and not unfinished(task, known):
+            reasons.append(f"{task['title']}: {reason(task) or 'blocked, no reason noted'}")
+    if needed:
+        reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))
+    return "; ".join(reasons) or ("blocked, no reason noted" if place == "blocked" else None)
+
+
+def reason(issue):
+    """The last line of the notes: who blocks an issue notes why."""
+    return (issue.get("notes") or "").strip().rsplit("\n", 1)[-1]
+
+
+def item(issue):
+    m = meta(issue)
+    text = "\n\n".join(filter(None, (issue["title"], issue.get("description"))))
+    return {
+        "id": issue["id"],
+        "from": m.get("from"),
+        "says": text,
+        "verdict": m.get("verdict"),
+        "answer": m.get("answer"),
+        "skip": "skip" in m,
+        "open": issue["status"] == "mine",  # `dispatch answer` takes it
+    }
+
+
+def working(issues):
+    """The issue whose worker the card shows, if it has one."""
+    if meta(issues[0]).get("state") == "together":
+        return issues[0]
+    having = [i for i in issues if "worker" in meta(i)]
+    return max(having, key=lambda i: (meta(i).get("state") == "running", float(meta(i).get("since", 0))), default=None)
+
+
+def agent(issues):
+    issue = working(issues)
+    if issue is None:
+        return None
+    m = meta(issue)
+    if m.get("state") == "together":
+        transcript = pair_session(issue)
+        return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
+    transcript = next(STATES.glob(f"*/sessions/*/{m['worker']}.jsonl"), None)
+    return {"name": m["worker"], "state": m.get("state"), "transcript": transcript and str(transcript)}
+
+
+def moves(card):
+    """Where the user may put the card, and what that does."""
+    place = card["column"]
+    if place == "closed":
+        return []
+    found = {
+        "mine": {"closed": "finished"},
+        "planned": {"open": "approve, a worker may start"},
+        "in_progress": {"blocked": "something outside holds it"},
+        "blocked": {"in_progress": "nothing holds it any more"},
+    }.get(place, {})
+    if place in ("deferred", "dropped"):
+        back = card["from"] or ("planned" if card["tasks"] else "todo")
+        found = {"open" if back in WORKING else back: "go on where it stopped" if place == "deferred" else "bring it back"}
+    if place not in ("deferred", "dropped"):
+        found["deferred"] = "stop for now"
+    if place != "dropped":
+        found["dropped"] = "not wanted any more"
+    return [{"to": to, "why": why} for to, why in found.items()]

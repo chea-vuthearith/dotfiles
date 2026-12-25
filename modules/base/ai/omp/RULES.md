@@ -13,3 +13,7 @@ Write backwards-compatibility code (migrations, aliases, fallbacks, old-format r
 # Bug fixes
 
 When you find the cause of a bug, search the whole repo for the same pattern (same call, same file type, same encoding or format assumption). Fix every place that has the same bug, in the same PR. That is part of the fix, not extra scope, even when the task names only one place. Your report names every place you fixed. Only the same bug counts: list other problems you find on the way, don't fix them. List, with the reason, any place you cannot fix there: it is in another repo, it needs the user's decision, or you are not sure it is the same bug.
+
+# Naming the user
+
+Call the user "the user" in prompts, cards, code and docs, never by name; account names in paths and logins stay.

@@ -1,0 +1,6 @@
+schema = 1
+id = "orders"
+name = "Orders for the stub"
+version = "0.0.1"
+description = "Commands that tell the stub dispatch what to do next."
+window = "window.luau"

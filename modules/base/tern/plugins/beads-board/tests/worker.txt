@@ -1,0 +1,61 @@
+# What the worker of the open card does: new lines, the end kept in view, writing to it, another worker, its end.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "ticket list"
+key Enter
+plugins expect "step 30 of the tests"
+plugins expect "is the search box."
+wait 300
+shot follow
+plugins run plugin.orders.says
+plugins expect "This is what I found at 1"
+wait 300
+shot end
+key K
+key K
+wait 300
+plugins run plugin.orders.says
+plugins expect "This is what I found at 2"
+wait 300
+shot scrolled
+key J
+key J
+plugins run plugin.orders.says
+plugins expect "This is what I found at 3"
+wait 300
+shot again
+key Space
+key c
+type "Use the small icon"
+key Enter
+plugins expect "Comment kept on the card"
+plugins expect "I read it: Use the small icon"
+wait 300
+shot wrote
+plugins run plugin.orders.replace
+plugins expect "I took over"
+plugins expect "worker-9"
+plugins run plugin.orders.finish
+plugins expect "finished"
+plugins expect "I took over"
+wait 300
+shot finished
+key /
+type "dark mode"
+key Enter
+plugins expect "followers before, all ended"
+key Space
+key c
+type "Black, not grey"
+key Enter
+plugins expect "waits for the worker to wake"
+wait 300
+shot waits
+plugins run plugin.orders.wake
+plugins expect "running"
+plugins expect "Black, not grey"
+wait 300
+shot woken

@@ -1,0 +1,16 @@
+# Space d drops, u takes the last move back; a second u finds nothing.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "by last reply"
+key Enter
+key Space
+key d
+plugins expect "is now in Dropped, its pull request closes in 10 seconds.  u undoes it"
+key u
+plugins expect "Undone"
+plugins expect "In review  ·  shop"
+key u
+plugins expect "Nothing to undo"

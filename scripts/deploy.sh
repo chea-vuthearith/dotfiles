@@ -2,6 +2,7 @@
 # Deploy `main` to the hosts: the desktop first, then the others, which substitute from the
 # desktop's harmonia cache instead of building. Each host runs `deploy-main`
 # (modules/base/deploy), which needs no password and no SSH agent.
+# Without the desktop among the hosts it is left alone and each host builds for itself.
 # Wakes the desktop only if it is down and powers it off afterwards only if this script
 # woke it from off, i.e. it booted after the wake was sent (a desktop resumed from suspend
 # is left on); holds it awake (DMS suspends after 60 min without input, SSH does not
@@ -11,25 +12,34 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/deploy.sh [--dry-run] [HOST...]
+Usage: scripts/deploy.sh [--dry-run] [--report FILE] [HOST...]
 
-Deploys GitHub's main on each HOST in order (default: desktop laptop server) and reports
+Deploys GitHub's main on each HOST (default: desktop laptop server), the desktop first, and reports
 each one as done, half done (system deployed, ~/dotfiles not moved), unreachable, failed or
 skipped (the desktop did not deploy, so the others would have to build everything).
 Run it from the desktop or the server, never from the laptop.
 
 Exit status: 0 all done, 1 any failed or skipped, 3 otherwise.
 
-  --dry-run   print the commands that change something instead of running them
-  -h, --help  show this help
+Only the desktop is ever woken, and only when it is one of the hosts.
+
+  --dry-run      print the commands that change something instead of running them
+  --report FILE  also append "HOST: RESULT" to FILE as soon as each host has its result
+  -h, --help     show this help
 EOF
 }
 
 dry_run=0
+report_file=/dev/null
+with_desktop=0
 hosts=()
-for arg in "$@"; do
-  case $arg in
+while (($#)); do
+  case $1 in
     --dry-run) dry_run=1 ;;
+    --report)
+      report_file=${2:?--report needs a file}
+      shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -38,10 +48,16 @@ for arg in "$@"; do
       usage >&2
       exit 2
       ;;
-    *) hosts+=("$arg") ;;
+    desktop) with_desktop=1 ;;
+    *) hosts+=("$1") ;;
   esac
+  shift
 done
-((${#hosts[@]})) || hosts=(desktop laptop server)
+if ((!with_desktop && !${#hosts[@]})); then
+  with_desktop=1
+  hosts=(laptop server)
+fi
+if ((with_desktop)); then hosts=(desktop "${hosts[@]}"); fi
 
 self=$(hostname)
 if [[ $self == laptop ]]; then
@@ -70,7 +86,9 @@ desktop() {
 woke=0
 held=0
 skip=0
+output=$(mktemp)
 cleanup() {
+  rm -f "$output"
   if ((held)); then
     echo "releasing keep-awake on the desktop"
     run desktop 'dms ipc call inhibit disable || true; systemctl --user stop keep-awake.service' || true
@@ -82,7 +100,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if desktop true >/dev/null 2>&1; then
+if ((!with_desktop)); then
+  : # neither woken nor held awake
+elif desktop true >/dev/null 2>&1; then
   echo "desktop is up; not waking it"
 else
   echo "desktop is down; waking it"
@@ -101,7 +121,9 @@ else
   fi
 fi
 
-if ((skip)); then
+if ((!with_desktop)); then
+  :
+elif ((skip)); then
   echo "deploy.sh: the desktop did not wake up" >&2
 elif [[ $(desktop 'systemctl --user is-active keep-awake.service' 2>/dev/null || true) == active ]]; then
   echo "keep-awake already active on the desktop; leaving it alone"
@@ -116,24 +138,27 @@ ssh=(ssh -a -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o S
 
 # Sets `result` for one host.
 deploy_host() {
-  local host=$1 rc=0
+  local host=$1 rc=0 reason
   if [[ $host == "$self" ]]; then
-    run deploy-main || rc=$?
+    run deploy-main 2>&1 | tee "$output" || rc=${PIPESTATUS[0]}
   elif run "${ssh[@]}" "$host" true </dev/null; then
-    run "${ssh[@]}" "$host" deploy-main </dev/null || rc=$?
+    run "${ssh[@]}" "$host" deploy-main </dev/null 2>&1 | tee "$output" || rc=${PIPESTATUS[0]}
   else
     result="unreachable; deploy it later with: scripts/deploy.sh $host"
     return
   fi
+  # deploy-main ends with its reason
+  reason=$(tail -n 1 "$output")
+  reason=${reason#deploy-main: }
   case $rc in
     0) result="done" ;;
-    3) result="half done; the system is deployed, ~/dotfiles was not moved (reason above)" ;;
+    3) result="half done; the system is deployed, but ${reason#half done; }" ;;
     255)
       result="failed; connection lost, the deploy may still be running there"
       # Powering it off now could cut off a running switch.
       if [[ $host == desktop ]]; then woke=0; fi
       ;;
-    *) result="failed" ;;
+    *) result="failed; ${reason#failed; }" ;;
   esac
   ((!dry_run)) || result="dry run"
 }
@@ -148,6 +173,7 @@ for host in "${hosts[@]}"; do
     deploy_host "$host"
   fi
   report+=("$host: $result")
+  echo "$host: $result" >>"$report_file"
   case $result in
     done | "dry run") ;;
     failed* | skipped*) status=1 ;;

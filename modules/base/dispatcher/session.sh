@@ -17,5 +17,5 @@ exec omp --profile "$DISPATCHER_PROFILE" -p --wait-async "$resume" "$(<"$state/s
   --config @config@ --model @model@ \
   --append-system-prompt "You start one program and do nothing else." \
   "Call eval once with language py, timeout 0 and exactly this code:
-import sys; sys.path.insert(0, '@dir@'); import dispatcher; dispatcher.serve(agent, wait, write)
+import sys; sys.path.insert(0, '@dir@'); import dispatcher; dispatcher.serve(agent, wait, write, tool)
 Then end your turn. The cell runs in the background for good. Call no other tool, and answer everything that arrives later with: ok"

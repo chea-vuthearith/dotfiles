@@ -1,0 +1,40 @@
+# Space m: the menu under the card, a move, a move to Blocked with its reason, and one that fails.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "pin a dashboard"
+key Enter
+key Space
+plugins expect "Move it"
+key m
+plugins expect "not wanted any more"
+wait 300
+shot menu
+key f
+plugins expect "is now in Deferred.  u undoes it"
+plugins expect "Deferred  ·  shop"
+key /
+type "ticket list"
+key Enter
+key Space
+key m
+plugins expect "something outside holds it"
+wait 300
+shot worker
+key b
+plugins expect "What holds Faster search"
+type "fail please"
+key Enter
+plugins expect "the list is locked"
+plugins expect "In progress  ·  shop"
+plugins expect "fail please"
+wait 300
+shot failed
+key Control+w
+key Control+w
+type "the VPN is down"
+key Enter
+plugins expect "is now in Blocked"
+plugins expect "the VPN is down"

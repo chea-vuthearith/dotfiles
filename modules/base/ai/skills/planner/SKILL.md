@@ -24,6 +24,16 @@ The extensions know: once this skill is loaded, the todo gate, the away instruct
 
 On the laptop and desktop `bd` runs on the server, so it cannot read local files. Pipe long text in: `bd create ... --body-file - <<'EOF'`.
 
+## Taking up a card
+
+The user starts you with `plan <text>` or `plan <card id>`. With a card id the card is already an epic in `planning` with your pane on it. For a card you find yourself, do that with `dispatch plan <id> "$(hostname):$TERN_PANE"`; if it says the card has a planner in another pane, tell the user which one and stop. Read `bd show <id>`, its comments and its tasks first. What happens next depends on the column it was in:
+
+- Todo: plan it as below, with the card as the epic. Keep the user's words in the description and add the plan under them.
+- In review: he wants changes. Before you ask him anything, read his comments on the card, the pull request with its comments (`gh pr view <number> --comments`) and its diff (`gh pr diff <number>`). Ask him about what is unclear. Write the changes as new `planned` tasks under the same card. They are built on the same branch and pull request.
+- Planning or Planned: another planner was here. Go on from what the card says.
+
+Outside a repo, plan in `bd @personal`.
+
 ## Before planning: what exists
 
 Look first, then show the user what you found in a few lines with links:
@@ -37,14 +47,14 @@ If it exists or is half done, say so and propose to continue it. If a planned fe
 ## Planning
 
 1. Interview the user with the `grilling` skill, in rounds. Look facts up yourself. Ask about scope, looks, access and risk; decide technical questions yourself and note them in the plan.
-2. Write the feature as one epic and its tasks, every one created deferred. A task created open can start before the plan is finished.
+2. Write the feature as one epic with the status `planning` and its tasks with the status `planned`. A task created open can start before the plan is finished. If the feature is already a card, take that one up instead (above). `planner_pane` is where the user finds you.
 
 ```sh
-epic=$(bd create "<feature>" -t epic -s deferred --metadata '{"finish":"review"}' --silent --body-file - <<'EOF'
+epic=$(bd create "<feature>" -t epic -s planning --metadata "{\"finish\":\"review\",\"planner_pane\":\"$(hostname):$TERN_PANE\"}" --silent --body-file - <<'EOF'
 <goal, what is out of scope, decisions with the reason, what the user said in his words>
 EOF
 )
-bd create "<outcome>" --parent "$epic" -s deferred --silent \
+bd create "<outcome>" --parent "$epic" -s planned --silent \
   --acceptance "<what must be true, each point testable>" \
   --metadata '{"check":"<exact command>"}' \
   --deps <id of the task it needs> --body-file - <<'EOF'
@@ -61,30 +71,60 @@ Each task is for a worker who has seen nothing else and gets it in one sitting:
 - Something unproven (a device, a vendor format, an outside API) is a task of its own that comes first.
 - The last task makes the proof: a demo video, an OpenReplay link for work features, and how to launch it.
 
-Tasks run one after another in one worktree. Label a task `parallel` only if it shares no files with the others; it gets its own worktree. Something only the user can do is a task with the label `human`; only tasks that depend on it wait.
+Tasks run one after another in one worktree. Label a task `parallel` only if it shares no files with the others; it gets its own worktree. Something only the user can do is a task with the status `mine` instead of `planned`; only tasks that depend on it wait.
 
-3. List what must exist before or during the work: merged PRs, repos, accounts, devices, access. Look up what is already there. Workers create and set up the rest as tasks. Ask the user for every permission this needs in one round, before "go", and write each answer on the epic in his words with the date. Only what no agent can do becomes a `human` task, with everything prepared up to that step.
+3. List what must exist before or during the work: merged PRs, repos, accounts, devices, access. Look up what is already there. Workers create and set up the rest as tasks. Ask the user for every permission this needs in one round, before "go", and write each answer on the epic in his words with the date. Only what no agent can do becomes a `mine` task, with everything prepared up to that step.
 4. Whatever the work creates for tests or a demo gets cleaned up: by the task that made it, or by a last task after the proof. Name exactly what may be deleted.
-5. Read the plan once more: is every wish covered by a task, do names match between tasks, is any check missing? Show the user a short summary with the epic's id and ask for "go".
+5. Read the plan once more: is every wish covered by a task, do names match between tasks, is any check missing? Then the plan is ready: `bd update <epic> -s planned`. Show the user a short summary with the epic's id, then ask how far it may go.
+
+### How far it may go
+
+The last thing of every finished plan, right after the summary, is this question. Never leave a finished plan without it, also when it changes a card that was in review. Only plans in `personal` have none: nothing there is built.
+
+`dispatch cards | jq '.cards[] | select(.id == "<epic>").steps'` prints the steps the project allows. Ask with the `ask` tool. Leave out the steps that are not allowed, and the machines when `deploy` is not:
+
+```html
+<form>
+  <p>How far may this go without you? A later step includes the ones before it.</p>
+  <fieldset>
+    <legend>Steps</legend>
+    <label><input type="checkbox" name="steps" value="approve" checked> Approve: start now, you look at the result</label>
+    <label><input type="checkbox" name="steps" value="merge"> Merge: also merge it after the agent review</label>
+    <label><input type="checkbox" name="steps" value="deploy"> Deploy: also deploy it to the machines below</label>
+  </fieldset>
+  <fieldset>
+    <legend>Machines, for deploy</legend>
+    <label><input type="checkbox" name="machines" value="server" checked> server</label>
+    <label><input type="checkbox" name="machines" value="laptop" checked> laptop</label>
+    <label><input type="checkbox" name="machines" value="desktop"> desktop (is woken for it)</label>
+  </fieldset>
+</form>
+```
+
+His answer is the go. The furthest step he ticked counts. No step ticked, "later", a cancelled form or one that timed out is no go: the card stays in `planned`, and you start nothing.
 
 ## "go"
 
-The user's go is the only confirmation. Then, without asking again:
+The user's go is the only confirmation: his answer to the form, or his word later. Then, without asking again:
 
-1. Write what he allowed on the epic, in his words with the date: `bd note <epic> "Permission, <date>: \"<his words>\""`.
-2. Release it with how it ends, as he said it: `dispatch go <epic> review`. `review` leaves a draft PR for him and is the default; `merge` merges it; `deploy` merges and deploys, only in dotfiles. It undefers the epic and its open tasks. Undeferring them yourself starts nothing.
+1. Write what he allowed on the epic, in his words with the date: `bd note <epic> "Permission, <date>: \"<his words>\""`. For the form, his words are the steps and machines he ticked and what he typed.
+2. Release it with the furthest step he ticked: `dispatch auto <epic> approve`, `dispatch auto <epic> merge` or `dispatch auto <epic> deploy <machine>...` with only the machines he named. It starts by itself as soon as the epic is `planned` and none of its questions is open; it opens the epic and its `planned` tasks and leaves `mine` and `deferred` ones as they are. Opening them yourself starts nothing. `approve` ends with a draft PR for him, `merge` merges it after the agent review, `deploy` also deploys it, only in dotfiles. `dispatch auto <epic> off` takes back what is not used yet. For his word without a form, `dispatch go <epic> review` does the same as `approve`, at once.
 3. If it says the dispatcher does not answer, tell him. It is rung until it does.
 
 Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in the repo's main checkout, his words and the date. Write them only when he says so, never anywhere git tracks. Show or remove them when he asks.
 
 ## During and after
 
-- Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -l human`) and answer in a few plain lines. Do not answer from memory.
-- An idea: `bd create "<his words>" -s idea`, no questions.
-- Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review.
+- Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -s mine`) and answer in a few plain lines. Do not answer from memory.
+- An idea: `bd create "<his words>" -s todo`, no questions.
+- Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review. Without new tasks, `dispatch go` on a feature in review means he looked and it is good: it merges the pull request or takes it out of draft, as the project is set. Only on his word, with `--yes`.
 - Urgent: priority 0 (`-p 0`). It takes the next free worker. "Urgent, now": also add the label `now`.
 - He wants a feature built on another omp profile than its project: `dispatch profile <epic> <name>`; `default` is a name too. `--clear` goes back to the project's, and without a name it shows the current one. Workers that run finish where they are; the next start follows. For a small job: `dispatch quick <finish> --profile <name> <text>`. For the whole project: `dispatch profile <list> <name>`.
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.
 - He asks to see a finished feature: launch it as its proof task says.
-- He answered a `human` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.
+- He would rather change a feature in review live than have it planned: `pair <card>`, which he starts himself in a terminal.
+- Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it never starts and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
+- Stop all agents at once: `dispatch pause`. It saves and stops every worker of all profiles, and nothing starts, merges or deploys until `dispatch resume`; then they go on where they stopped.
+- Something outside holds a card in progress: `dispatch move <card> blocked <reason>`; `dispatch move <card> in_progress` lets it go on.
+- He answered a `mine` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.
 - A small job he is watching: do it yourself, here, with the repo's normal rules for worktrees and checks.

@@ -1,0 +1,28 @@
+# Space w: a worker beside a board on another host, the way back to its pane, and one that is refused.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+remote loopback kuro@other
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+key /
+type "Quiet start"
+key Enter
+key Space
+plugins expect "Work on it together with a worker"
+key w
+expect "This is the pair of dot-4"
+plugins run previous_tab
+plugins run plugin.beads-board.open
+key Space
+plugins expect "Go on working on it together"
+key w
+expect "This is the pair of dot-4"
+plugins run plugin.beads-board.open
+key /
+type "by last reply"
+key Enter
+key Space
+plugins expect "Work on it together with a worker"
+key w
+expect "shop-8 cannot be opened"
+expect "Enter closes this pane."

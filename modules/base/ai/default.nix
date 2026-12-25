@@ -36,6 +36,12 @@ in {
         pr-review = ./skills/pr-review;
         no-workarounds = ./skills/no-workarounds;
         planner = ./skills/planner;
+        # ends with the rules of the agent `worker`, without its frontmatter
+        pair = pkgs.runCommand "skill-pair" {} ''
+          mkdir $out
+          cat ${./skills/pair/SKILL.md} >$out/SKILL.md
+          awk 'n > 1; /^---$/ {n++}' ${./omp/agents/worker.md} >>$out/SKILL.md
+        '';
         cook = ./skills/cook;
       }
       // lib.genAttrs [
