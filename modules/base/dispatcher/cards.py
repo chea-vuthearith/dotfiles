@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dispatcher import (
     DEPLOY_REPO,
     HOSTS,
+    MOST_WORKERS,
     PROFILES,
     STATES,
     CommandError,
@@ -20,8 +21,10 @@ from dispatcher import (
     auto_of,
     blockers,
     go_question,
+    held_back,
     labels,
     lists,
+    max_workers,
     may_approve_itself,
     merges,
     meta,
@@ -43,15 +46,22 @@ WORKING = ("open", "in_progress", "blocked")
 
 
 def board():
-    """Every card in the order of the board, the lists that could not be read, the profiles whose dispatcher is stopped and the pause."""
+    """Every card in the order of the board, the lists that could not be read, the profiles whose dispatcher is stopped,
+    the pause and the workers."""
     rows = lists(personal=True)
     with ThreadPoolExecutor(8) as pool:
         read = list(pool.map(lambda name: read_list(name, rows[name]), rows))
     return {
-        "cards": sorted((card for found, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
-        "errors": [{"list": name, "error": error} for name, (_, error) in zip(rows, read, strict=True) if error],
+        "cards": sorted((card for found, _, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
+        "errors": [{"list": name, "error": error} for name, (_, _, error) in zip(rows, read, strict=True) if error],
         "stopped": stopped(),
         "paused": paused(),  # `paused since TIME`, or None
+        "workers": {
+            "running": sum(running for _, running, _ in read),
+            "limit": max_workers(),
+            "most": MOST_WORKERS,  # the highest limit
+            "waits": held_back(),
+        },
         "lists": [{"name": name, "repo": repo_of(row)} for name, row in rows.items()],
     }
 
@@ -69,10 +79,12 @@ def read_issues(name):
 
 
 def read_list(name, row):
+    """Its cards, how many workers run on them, and why it could not be read."""
     try:
-        return cards(name, row, read_issues(name)), None
+        issues = read_issues(name)
+        return cards(name, row, issues), sum(meta(issue).get("state") == "running" for issue in issues), None
     except CommandError as error:
-        return [], str(error)
+        return [], 0, str(error)
 
 
 def top(issue, known):

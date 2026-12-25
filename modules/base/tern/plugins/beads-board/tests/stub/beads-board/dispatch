@@ -125,6 +125,8 @@ def apply(board, order):
                 c = next(c for c in board["cards"] if c["id"] == "dot-2")
                 c["auto"] = {"steps": ["merge"], "hosts": []}
                 derive(c)
+            case "memory":
+                board["workers"]["waits"] = "memory"
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -198,6 +200,9 @@ def apply(board, order):
         case ["resume"]:
             board["paused"] = None
             return "resumed"
+        case ["workers", n]:
+            board["workers"]["limit"] = int(n)
+            return f"at most {n} workers"
         case ["plan", id, "-", "--check"]:
             if pane := find(id)["planner_pane"]:
                 raise Refused(f"{id} already has a planner, in the pane {pane}")
@@ -255,6 +260,7 @@ def first():
         "errors": [],
         "stopped": [],
         "paused": None,
+        "workers": {"running": 2, "limit": 3, "most": 10, "waits": None},
         "lists": [{"name": name, "repo": name} for name in names],
     }
 

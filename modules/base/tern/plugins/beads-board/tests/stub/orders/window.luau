@@ -1,5 +1,5 @@
 for _, what in
-	{ "many", "change", "gone", "error", "says", "wake", "replace", "finish", "task", "merge", "silent", "offline" }
+	{ "many", "change", "gone", "error", "says", "wake", "replace", "finish", "task", "merge", "silent", "offline", "memory" }
 do
 	tern.command({
 		id = what,

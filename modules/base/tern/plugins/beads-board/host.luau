@@ -69,6 +69,9 @@ type State = {
 	stopped: { string },
 	paused: string?,
 	pausing: boolean, -- asked for, and `dispatch watch` does not say it yet
+	workers: { running: number, limit: number, most: number, waits: string? }?,
+	limit: number?, -- the number of workers asked for, until `dispatch workers` answered
+	setting: boolean, -- `dispatch workers` runs
 	lists: { { name: string, repo: string } },
 	loaded: boolean,
 	lost: string?, -- why the cards are old
@@ -335,7 +338,7 @@ local function watch(s: State, cx: BlockCx)
 				return
 			end
 			s.cards, s.errors, s.stopped = board.cards, board.errors, board.stopped
-			s.paused, s.lists = board.paused, board.lists
+			s.paused, s.workers, s.lists = board.paused, board.workers, board.lists
 			s.pausing = s.pausing and not s.paused
 			for _, card in s.cards do
 				local move = s.moving[card.id]
@@ -1085,6 +1088,42 @@ local function pause(s: State, cx: BlockCx)
 	end)
 end
 
+-- One command at a time, so that quick presses can't arrive in another order.
+local function set_workers(s: State, cx: BlockCx, limit: number)
+	s.setting = true
+	run(s, cx, { "workers", tostring(limit) }, nil, function()
+		s.setting = false
+		if s.workers then
+			s.workers.limit = limit
+		end
+		if s.limit and s.limit ~= limit then
+			set_workers(s, cx, s.limit)
+		else
+			s.limit = nil
+		end
+	end, function()
+		s.setting, s.limit = false, nil
+		return false
+	end)
+end
+
+local function change_workers(s: State, cx: BlockCx, by: number)
+	if not s.workers then
+		s.note = "The number of workers is not read yet"
+		return
+	end
+	local now = s.limit or s.workers.limit
+	local limit = math.clamp(now + by, 1, s.workers.most)
+	if limit == now then
+		s.note = if by > 0 then `At most {limit} workers` else "At least 1 worker, ! stops all"
+		return
+	end
+	s.limit = limit
+	if not s.setting then
+		set_workers(s, cx, limit)
+	end
+end
+
 -- ── moving around ──────────────────────────────────────────────────────────
 
 local function seek(s: State, cx: BlockCx, by: number, test: (Card) -> boolean)
@@ -1212,6 +1251,12 @@ local KEYS: { [string]: (s: State, cx: BlockCx) -> () } = {
 	end,
 	o = new_idea,
 	u = undo,
+	["+"] = function(s, cx)
+		change_workers(s, cx, 1)
+	end,
+	["-"] = function(s, cx)
+		change_workers(s, cx, -1)
+	end,
 	i = function(s, cx)
 		if s.inside then
 			answer_field(s, cx)
@@ -1245,6 +1290,10 @@ local HELP = {
 	{ "o", "new idea" },
 	{ "u", "undo the last move" },
 	{ "!", "stop every worker, or let them go on" },
+	{
+		"+ -",
+		"let one more worker run, or one less. A feature's tasks run one after another unless marked parallel, so more workers help when several features run",
+	},
 	{ "?", "all keys" },
 }
 
@@ -1456,6 +1505,21 @@ local function banner(s: State): Node?
 	return if #lines > 0 then el("banner", "banner", lines) else nil
 end
 
+local WAITS = { memory = ", waiting for memory", place = ", waiting for a free place" }
+
+local function workers_node(workers: any, limit: number?): Node
+	local function button(text: string, by: string): Node
+		return ui.el("button", { key = by, class = "tab", text = text, actions = { click = "workers=" .. by } })
+	end
+	local most = limit or workers.limit
+	local text = `{workers.running} of {most} {if most == 1 then "worker" else "workers"}`
+	return el("workers", "workers", {
+		txt(if workers.waits == "memory" then "wait" else "", text .. (WAITS[workers.waits or ""] or "")),
+		button("-", "-1"),
+		button("+", "1"),
+	})
+end
+
 local function bar(s: State): Node
 	local tabs = {}
 	local function tab(name: string, value: string, on: boolean)
@@ -1473,12 +1537,15 @@ local function bar(s: State): Node
 	for _, repo in s.repos do
 		tab(repo, repo, s.repo == repo)
 	end
-	local parts = { el("tabs", "tabs", tabs) }
+	local status = {}
+	if s.workers then
+		table.insert(status, workers_node(s.workers, s.limit))
+	end
 	if s.loaded then
 		local class = if s.need > 0 then "need redtext" else "need dim"
-		table.insert(parts, txt(class, if s.need == 1 then "1 needs you" else s.need .. " need you"))
+		table.insert(status, txt(class, if s.need == 1 then "1 needs you" else s.need .. " need you"))
 	end
-	return el("bar", "bar", parts)
+	return el("bar", "bar", { el("tabs", "tabs", tabs), el("status", "status", status) })
 end
 
 local function menu(class: string, title: string, rows: { { string } }, clickable: boolean): Node
@@ -2107,6 +2174,8 @@ local function clicked(s: State, ev: UiEvent, cx: BlockCx)
 				return
 			end
 		end
+	elseif ev.act == "workers" then
+		change_workers(s, cx, tonumber(ev.value) or 0)
 	elseif ev.act == "pick" then
 		set_mode(s, cx, nil)
 		for i, card in s.list do
@@ -2150,6 +2219,7 @@ tern.block.define("board", {
 			stopped = {},
 			lists = {},
 			pausing = false,
+			setting = false,
 			loaded = false,
 			closed = false,
 			repo = old.repo,

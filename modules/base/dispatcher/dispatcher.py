@@ -35,6 +35,9 @@
   dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
                                     restart; a merge or deploy that runs is finished. `plan` and `pair` go on
   dispatch resume                   ends the pause: the stopped workers go on first, in their old order
+  dispatch workers [N]              how many workers run and how many may, for all profiles together; N, 1 to 10, sets it.
+                                    With a lower N the running ones finish. One that waits for its own long command, such
+                                    as a test run, takes no place, so more than N may run
   dispatch ring                     make the services read the lists now
   dispatch ring-until-answered PROFILE
                                     the same for one service, retried until it answers (started by the bd hooks)
@@ -104,6 +107,7 @@ STATES = Path(os.environ.get("DISPATCHER_STATE") or Path.home() / ".local/state/
 DEPLOYS = STATES / "deploy"  # ID.env and ID.report of the unit dispatch-deploy@ID, see ../dispatcher.nix
 DEPLOY_TIME = 4 * 3600
 PAUSED = STATES / "paused"  # there while the user's pause lasts; its mtime says since when
+WORKERS = STATES / "workers"  # how many the user lets run, for all services together
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
@@ -118,8 +122,8 @@ WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody clai
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
-MAX_WORKERS = 3  # of all services together, like the next one
-MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))
+MOST_WORKERS = 10
+MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))  # nothing starts below it
 MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500")) // len(PROFILES)
 
 
@@ -316,6 +320,35 @@ def paused():
     return f"paused since {since.day} {since:%B %H:%M}"
 
 
+def max_workers():
+    try:
+        number = int(WORKERS.read_text())
+    except (OSError, ValueError):
+        return 3
+    return number if 1 <= number <= MOST_WORKERS else 3
+
+
+def held_back():
+    """What work waits for now: `memory`, `place` or None. More workers do not help against `memory`."""
+    found = {start["for"] for profile in PROFILES if (start := waiting_start(profile))}
+    return next((why for why in ("memory", "place") if why in found), None)
+
+
+def waiting_start(profile):
+    """What the profile's dispatcher wrote in wait_for_place()."""
+    lock = Lock(f"{profile}/waiting")
+    if lock.held() and (text := lock.path.read_text()):
+        return json.loads(text)
+    return None
+
+
+def running():
+    """The issues with a running worker, of all services."""
+    for name, row in lists().items():
+        for issue in bd_json(name, "list", "--all", "--limit", "0", "--metadata-field", "state=running"):
+            yield issue | {"list": name, "repo": row}
+
+
 def own_pull_request(issue, row):
     """The open or merged pull request of the card, if it is the user's."""
     m = meta(issue)
@@ -450,6 +483,25 @@ def resume_command():
     PAUSED.unlink(missing_ok=True)
     print("resumed")
     return ring_command()
+
+
+def workers_command(number):
+    if number is None:
+        waits = {"place": ", work waits for a free place", "memory": ", work waits for memory", None: ""}[held_back()]
+        print(f"{sum(1 for _ in running())} of {max_workers()} workers run{waits}")
+        return 0
+    if number == "0":
+        sys.exit("dispatch: at least 1 worker; to stop all work use dispatch pause")
+    if number not in map(str, range(1, MOST_WORKERS + 1)):
+        sys.exit(f"dispatch: the number of workers is 1 to {MOST_WORKERS}, not {number}")
+    before = max_workers()
+    STATES.mkdir(parents=True, exist_ok=True)
+    written = WORKERS.with_suffix(f".{os.getpid()}")
+    written.write_text(number)
+    written.replace(WORKERS)
+    print(f"at most {number} worker{'' if number == '1' else 's'}")
+    tell_paused()
+    return ring_command() if int(number) > before else 0
 
 
 def tell_paused():
@@ -1249,7 +1301,7 @@ def watch(cards):
     printed = seen = None
     read_at = 0
     while not reader.poll(300):
-        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused())
+        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back())
         if now == seen and time.monotonic() < read_at + 30:
             continue
         seen = now  # before reading: a change meanwhile is read next
@@ -1257,7 +1309,7 @@ def watch(cards):
         try:
             line = json.dumps(cards.board())
         except CommandError as error:  # not even the names of the lists
-            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "lists": []})
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "workers": None, "lists": []})
         if line != printed:
             print(line, flush=True)
             printed = line
@@ -1990,7 +2042,6 @@ class Dispatcher:
             self.places.free()
 
     def give_places(self, starts):
-        self.wait_for_place(None)
         starts.sort(key=self.urgency)
         used = set()  # worktrees given away in this round
         for start in starts:
@@ -2003,13 +2054,15 @@ class Dispatcher:
             if start["instead_of"]:
                 self.pause(start["instead_of"])
             active = self.active()
-            if len(active) >= MAX_WORKERS and "now" in labels(start["issue"]):
-                self.make_room(active)
+            limit = max_workers()
+            if len(active) >= limit and "now" in labels(start["issue"]):
+                self.make_room(active, limit)
                 active = self.active()
-            if len(active) >= MAX_WORKERS or free_mb() < MIN_FREE_MB:
+            free = free_mb()
+            if len(active) >= limit or free < MIN_FREE_MB:
                 # A place can come free without an event: a worker waits for its own test run, memory is freed.
-                log(f"{start['issue']['id']}: waits for a place: {len(active)} running, {free_mb()} MB free")
-                self.wait_for_place(start)
+                log(f"{start['issue']['id']}: waits for a place: {len(active)} of {limit} running, {free} MB free")
+                self.wait_for_place(start, "memory" if free < MIN_FREE_MB else "place")
                 return self.look_again(time.time() + 60)
             used.add(place)
             try:
@@ -2020,6 +2073,8 @@ class Dispatcher:
                 self.refused[start["issue"]["id"]] = (tries, str(error))
                 log(f"{start['issue']['id']}: not started: {error}")
                 self.look_again(time.time() + 60)
+        self.wait_for_place(None)
+        return None
 
     def urgency(self, start):
         """Sorts the most urgent start first, also between the services."""
@@ -2027,36 +2082,34 @@ class Dispatcher:
         halted = float(meta(issue).get("halted", "inf"))
         return ["now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
 
-    def wait_for_place(self, start):
-        """Tells the other services which start waits here, so that a free place goes to the most urgent one of all."""
+    def wait_for_place(self, start, why=None):
+        """Tells the other services which start waits here, so that a free place goes to the most urgent one of all, and
+        the user what it waits for: `place`, `memory` or, behind a more urgent start or a pause, None."""
         self.waiting.file.truncate(0)
         if start:
-            self.waiting.file.write(json.dumps(self.urgency(start)))
+            self.waiting.file.write(json.dumps({"urgency": self.urgency(start), "for": why}))
             self.waiting.file.flush()
 
     def waiting_elsewhere(self):
         for profile in PROFILES:
-            lock = Lock(f"{profile}/waiting")
-            if profile != PROFILE and lock.held() and (text := lock.path.read_text()):
-                yield json.loads(text)
+            if profile != PROFILE and (start := waiting_start(profile)):
+                yield start["urgency"]
 
-    def make_room(self, active):
-        """Pauses the newest worker that is not urgent, or has its own service pause it."""
-        if any("make_room" in meta(i) for i in active):
+    def make_room(self, active, limit):
+        """Pauses the newest workers that are not urgent until there is a free place, or has their own service pause them."""
+        leaving = [i for i in active if "make_room" in meta(i)]
+        others = [i for i in active if "now" not in labels(i) and "make_room" not in meta(i)]
+        missing = len(active) - len(leaving) - limit + 1
+        if missing > len(others):  # it would wait all the same
             return
-        newest = max((i for i in active if "now" not in labels(i)), key=lambda i: float(meta(i)["since"]), default=None)
-        if newest and meta(newest)["worker"] in self.workers.jobs:
-            self.pause(newest)
-        elif newest:
-            self.update(newest, make_room=1)
+        for issue in sorted(others, key=lambda i: float(meta(i)["since"]), reverse=True)[: max(0, missing)]:
+            if meta(issue)["worker"] in self.workers.jobs:
+                self.pause(issue)
+            else:
+                self.update(issue, make_room=1)
 
     def active(self):
-        running = []
-        for name, row in lists().items():
-            for issue in bd_json(name, "list", "--all", "--limit", "0", "--metadata-field", "state=running"):
-                if not self.workers.own_job(meta(issue)["worker"]):
-                    running.append(issue | {"list": name, "repo": row})
-        return running
+        return [issue for issue in running() if not self.workers.own_job(meta(issue)["worker"])]
 
     def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on.", state="parked", **fields):
         if meta(issue)["state"] == "running" and meta(issue)["worker"] in self.workers.jobs:
@@ -2480,7 +2533,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume", "workers")
 
 
 def main():
@@ -2531,6 +2584,8 @@ def command():
             return pause_command()
         case ["resume"]:
             return resume_command()
+        case ["workers", *number] if len(number) < 2:
+            return workers_command(number[0] if number else None)
         case ["ring"]:
             return ring_command()
         case ["ring-until-answered", profile]:

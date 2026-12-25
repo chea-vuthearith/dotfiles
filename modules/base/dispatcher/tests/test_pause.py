@@ -314,7 +314,7 @@ fi
             dispatcher.go(epic, "review")
         loop.round()
         before = len(loop.workers.turns)
-        self.assertEqual(json.loads(loop.waiting.path.read_text())[1], 1000)
+        self.assertEqual(json.loads(loop.waiting.path.read_text())["urgency"][1], 1000)
         dispatcher.PAUSED.unlink()
         loop.round()
         after = loop.workers.turns[before:]

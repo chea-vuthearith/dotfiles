@@ -4,6 +4,9 @@
 [data-surface='plugin.beads-board.board'] .tab{border:1px solid transparent;background:transparent;color:var(--t2);border-radius:6px;padding:3px 9px}
 [data-surface='plugin.beads-board.board'] .tab.on{color:var(--t1);border-color:var(--l1);background:var(--card)}
 [data-surface='plugin.beads-board.board'] .need{flex-shrink:0;font-weight:600}
+[data-surface='plugin.beads-board.board'] .status{display:flex;align-items:center;gap:4px 16px;flex-wrap:wrap;justify-content:flex-end}
+[data-surface='plugin.beads-board.board'] .workers{display:flex;gap:4px;align-items:center;color:var(--t2)}
+[data-surface='plugin.beads-board.board'] .workers .tab{padding:0 7px;border-color:var(--l1)}
 [data-surface='plugin.beads-board.board'] .dim{color:var(--t3)}
 [data-surface='plugin.beads-board.board'] .strong{font-weight:600}
 [data-surface='plugin.beads-board.board'] .live,[data-surface='plugin.beads-board.board'] .card-agent{color:var(--ok)}
