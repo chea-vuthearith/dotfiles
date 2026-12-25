@@ -17,7 +17,7 @@ import dispatcher  # noqa: E402
 
 HOME = Path(os.environ["HOME"])
 SCRIPT = HERE.parent / "dispatcher.py"
-SOURCES = {"quick-tool": dispatcher.DEPLOY_REPO, "quick-shop": f"{dispatcher.OWNER}/quick-shop", "quick-work": "someone/quick-work"}
+SOURCES = {"dotfiles": dispatcher.DEPLOY_REPO, "quick-shop": f"{dispatcher.OWNER}/quick-shop", "quick-work": "someone/quick-work"}
 
 
 class Quick(unittest.TestCase):
@@ -50,9 +50,9 @@ class Quick(unittest.TestCase):
         return done.stderr
 
     def test_list_wins_over_the_text_and_the_folder(self):
-        text = "-fix quick-tool and quick-work $(x)\n\nit's \"here\""
-        _, name, epic, task = self.made("review", "--list", "quick-shop", stdin=text, cwd=HOME / "quick-tool")
-        self.assertEqual((name, epic["title"]), ("quick-shop", "-fix quick-tool and quick-work $(x)"))
+        text = "-fix dotfiles and quick-work $(x)\n\nit's \"here\""
+        _, name, epic, task = self.made("review", "--list", "quick-shop", stdin=text, cwd=HOME / "dotfiles")
+        self.assertEqual((name, epic["title"]), ("quick-shop", "-fix dotfiles and quick-work $(x)"))
         self.assertTrue(task["description"].startswith(f"{text}\n"))
         self.assertEqual((epic["status"], epic["metadata"]["go"]), ("open", "review"))
 
@@ -60,12 +60,12 @@ class Quick(unittest.TestCase):
         self.assertEqual(self.made("review", "fix", "the", "quick-shop")[1], "quick-shop")
         self.assertEqual(self.made("review", "fix it", cwd=HOME / "quick-work")[1], "quick-work")
         self.assertEqual(self.made("review", stdin="fix it", cwd=HOME / "quick-work")[1], "quick-work")
-        self.assertIn("several repos", self.refused("review", "quick-shop and quick-tool"))
+        self.assertIn("several repos", self.refused("review", "quick-shop and dotfiles"))
         self.assertIn("no text", self.refused("review"))
         self.assertIn("usage", self.refused("later", "x"))
 
     def test_how_far_it_goes(self):
-        for name, allowed in (("quick-tool", "deploy"), ("quick-shop", "merge"), ("quick-work", "review")):
+        for name, allowed in (("dotfiles", "deploy"), ("quick-shop", "merge"), ("quick-work", "review")):
             with self.subTest(name):
                 said, _, epic, _ = self.made("deploy", "--list", name, "x")
                 self.assertEqual(epic["metadata"]["finish"], allowed)

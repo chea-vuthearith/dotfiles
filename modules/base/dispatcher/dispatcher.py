@@ -3078,8 +3078,8 @@ def command():
             return comment(card, text)
         case ["edit", issue]:
             return edit(issue)
-        case ["todo" | "mine" as status, name, *text]:
-            return new_card(status, name, text)
+        case ["todo" | "mine" as column, name, *text]:
+            return new_card(column, name, text)
         case ["auto", card, *words]:
             return auto(card, words)
         case ["tag", card, *changes]:

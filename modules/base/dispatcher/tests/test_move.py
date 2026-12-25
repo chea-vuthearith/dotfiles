@@ -368,9 +368,12 @@ class Move(unittest.TestCase):
             self.loop.still[key] = (facts, 0)
         self.loop.round()
 
-    def assert_waits(self, epic, names):
+    def assert_waits(self, epic, other):
+        """`other`: the card that holds it, or None."""
         made = card(epic)
-        self.assertEqual((made["column"], made["wait"], made["red"]), ("in_progress", names and f"waits for {names}", None))
+        links = [{"id": other, "title": show(other)["title"]}] if other else []
+        self.assertEqual((made["column"], made["waits_for"], made["red"]), ("in_progress", links, None))
+        self.assertEqual(made["wait"], f"waits for {links[0]['title']}" if other else None)
         self.assertEqual(self.messages(), 0)
 
     def test_a_card_held_by_a_blocked_card_goes_on_by_itself(self):
@@ -379,10 +382,10 @@ class Move(unittest.TestCase):
         bd("dep", "add", second, needed)
         self.answer(first, "done")
         self.minute_later()
-        self.assert_waits(epic, "task 0")
+        self.assert_waits(epic, other)
         self.ok("move", other, "in_progress")
         self.minute_later()
-        self.assert_waits(epic, "task 0")
+        self.assert_waits(epic, other)
         self.answer(needed, "done")
         self.loop.round()
         self.assert_waits(epic, None)
@@ -397,8 +400,8 @@ class Move(unittest.TestCase):
         bd("dep", "add", last_task, middle_task)
         self.answer(done, "done")
         self.minute_later()
-        self.assert_waits(middle, show(first)["title"])
-        self.assert_waits(last, "task 1")
+        self.assert_waits(middle, first)
+        self.assert_waits(last, middle)
         self.ok("move", first, "in_progress")
         self.loop.round()
         self.answer(needed, "done")
