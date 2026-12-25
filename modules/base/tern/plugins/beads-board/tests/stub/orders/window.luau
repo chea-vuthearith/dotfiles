@@ -19,6 +19,8 @@ for _, what in
     "wake",
     "replace",
     "finish",
+    "rest",
+    "work",
     "task",
     "merge",
     "silent",

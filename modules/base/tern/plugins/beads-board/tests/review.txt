@@ -6,6 +6,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "by last reply"
 key Enter
 expect-node ".panel[aria-label='Sort tickets by last reply'] .tag"

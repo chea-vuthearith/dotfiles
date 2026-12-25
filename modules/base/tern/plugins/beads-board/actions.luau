@@ -83,7 +83,7 @@ local function set_mode(s: State, mode: Mode?)
 	end
 end
 
--- Opens a field for a text; `key` brings back one that was not sent.
+-- Opens the sheet for a text; `key` brings back one that was not sent, and `again` are the keys that do so.
 local function ask(s: State, mode: Mode)
 	mode.kind = "ask"
 	mode.first = mode.first or mode.text or ""
@@ -91,13 +91,13 @@ local function ask(s: State, mode: Mode)
 	set_mode(s, mode)
 end
 
--- For a command that could not send the text of `mode`: opens the field again unless the user went on with something else.
-local function keep(s: State, mode: Mode, presses: number, again: string)
+-- For a command that could not send the text of `mode`: opens the sheet again unless the user went on with something else.
+local function keep(s: State, mode: Mode, presses: number)
 	s.texts[mode.key] = mode.text
 	if s.presses == presses and not s.mode then
 		ask(s, mode)
 	else
-		s.note = "Your text is kept, " .. again .. " opens it"
+		s.note = "Your text is kept, " .. mode.again .. " opens it"
 	end
 end
 
@@ -130,7 +130,9 @@ local function undo(s: State)
 	end)
 end
 
-local function move_to(s: State, id: string, to: string, reason: Mode?)
+local ask_reason: (s: State, card: Card) -> ()
+
+local function move_to(s: State, id: string, to: string, reason: string?)
 	local card = card_of(s, id)
 	if not card then
 		return
@@ -151,7 +153,7 @@ local function move_to(s: State, id: string, to: string, reason: Mode?)
 	arrange(s)
 	reveal(s)
 	local presses = s.presses
-	run(s, { "move", id, to }, reason and reason.text, function()
+	run(s, { "move", id, to }, reason, function()
 		move.done = true
 		if move.undo then
 			undo(s)
@@ -178,9 +180,29 @@ local function move_to(s: State, id: string, to: string, reason: Mode?)
 		arrange(s)
 		reveal(s)
 		if reason then
-			keep(s, reason, presses, "moving it to Blocked")
+			s.texts["blocked " .. id] = reason
+			if s.presses == presses and now and not s.mode then
+				ask_reason(s, now)
+			else
+				s.note = "Your reason is kept, moving it to Blocked shows it"
+			end
 		end
 		return false
+	end)
+end
+
+function ask_reason(s: State, card: Card)
+	local key = "blocked " .. card.id
+	s.does.prompt({
+		placeholder = "What holds " .. card.title .. "?",
+		icon = "lock",
+		action = "move it to Blocked",
+		value = s.texts[key],
+	}, function(text)
+		s.texts[key] = nil
+		if string.find(text, "%S") then
+			move_to(s, card.id, "blocked", text)
+		end
 	end)
 end
 
@@ -192,17 +214,7 @@ local function start_move(s: State, id: string, to: string)
 	end
 	for _, offered in card.moves do
 		if to == "blocked" and offered.to == to then
-			ask(
-				s,
-				{
-					id = id,
-					key = "blocked " .. id,
-					title = "What holds " .. card.title .. "?",
-					send = function(mode: Mode)
-						move_to(s, id, to, mode)
-					end,
-				} :: any
-			)
+			ask_reason(s, card)
 			return
 		end
 	end
@@ -329,6 +341,67 @@ local function open(s: State, what: string, card: Card, pane: string?)
 	s.note = s.does.open(what, card.id, pane)
 end
 
+local function set_label(s: State, id: string, label: string, on: boolean)
+	local function show(on: boolean)
+		local card = card_of(s, id)
+		if not card then
+			return
+		end
+		local tags = {}
+		for _, tag in card.tags do
+			if tag ~= label then
+				table.insert(tags, tag)
+			end
+		end
+		if on then
+			table.insert(tags, label)
+		end
+		card.tags = tags
+		arrange(s)
+	end
+	show(on) -- the menu is open again before `dispatch` answers
+	run(s, { "tag", id, (if on then "+" else "-") .. label }, nil, nil, function()
+		show(not on)
+		return false
+	end)
+end
+
+-- `cx:pick` takes one row, so it opens again after each until the user leaves it.
+local function choose_labels(s: State, id: string)
+	local card = card_of(s, id)
+	if not card then
+		return
+	end
+	local items, seen = {}, {}
+	for _, other in s.cards do
+		for _, label in other.tags do
+			if not seen[label] then
+				seen[label] = true
+				table.insert(items, { label = label, name = label, current = table.find(card.tags, label) ~= nil })
+			end
+		end
+	end
+	table.sort(items, function(a, b)
+		return a.label < b.label
+	end)
+	table.insert(items, { label = "New label", icon = "plus", current = false })
+	local question = { placeholder = "Labels of " .. card.title, icon = "tag", action = "set or remove", items = items }
+	s.does.pick(question, function(item)
+		if item.name then
+			set_label(s, id, item.name, not item.current)
+			choose_labels(s, id)
+			return
+		end
+		s.does.prompt({ placeholder = "New label", icon = "tag", action = "add it" }, function(text)
+			local label = string.match(text, "^%s*(.-)%s*$") or ""
+			if label ~= "" then
+				set_label(s, id, label, true)
+			end
+			choose_labels(s, id)
+		end)
+	end)
+end
+
 local ACTIONS: { Action } = {
 	{
 		key = "g",
@@ -391,12 +464,16 @@ local ACTIONS: { Action } = {
 					id = card.id,
 					key = "comment " .. card.id,
 					title = "Comment on " .. card.title,
+					hint = "Comment, its worker reads it too",
+					icon = "message",
+					action = "comment",
+					again = "Space c",
 					send = function(mode: Mode)
 						local presses = s.presses
 						run(s, { "comment", card.id }, mode.text, function()
 							s.note = "Comment kept on the card"
 						end, function()
-							keep(s, mode, presses, "Space c")
+							keep(s, mode, presses)
 							return false
 						end)
 					end,
@@ -425,6 +502,10 @@ local ACTIONS: { Action } = {
 					id = card.id,
 					key = "answer " .. item.id,
 					title = item.says,
+					hint = "Your answer",
+					icon = "pen",
+					action = "keep the answer",
+					again = "Space a",
 					text = (reply(s, item)),
 					send = function(mode: Mode)
 						s.drafts[item.id] = { text = mode.text, skip = false }
@@ -471,7 +552,7 @@ local ACTIONS: { Action } = {
 		end,
 	},
 	{
-		key = "y",
+		key = "Y",
 		name = "Copy the link of the pull request",
 		can = has_pr,
 		run = function(s, card)
@@ -496,34 +577,22 @@ local ACTIONS: { Action } = {
 			return #card.profiles > 0
 		end,
 		run = function(s, card)
-			local rows = { { name = "", label = "As the project", on = not card.profile.override } }
+			local set = card.profile.override
+			local items = { { name = "", label = "As the project", current = not set } }
 			for _, name in card.profiles do
-				table.insert(
-					rows,
-					{ name = name, label = name, on = card.profile.override and card.profile.name == name }
-				)
+				table.insert(items, { name = name, label = name, current = set and card.profile.name == name })
 			end
-			set_mode(s, {
-				kind = "list",
-				id = card.id,
-				key = "profile " .. card.id,
-				title = "Profile of omp for " .. card.title,
-				hint = if card.agent and card.agent.state == "running"
-					then "A worker runs: this counts from the next start"
-					else nil,
-				placeholder = "Type to filter",
-				text = "",
-				at_row = 1,
-				rows = function()
-					return rows
-				end,
-				pick = function(row: any)
-					set_mode(s, nil)
-					run(s, { "profile", card.id, if row.name == "" then "--clear" else row.name }, nil, function()
-						s.note = "Profile: " .. row.label
-					end)
-				end,
-			})
+			local running = card.agent ~= nil and card.agent.active
+			s.does.pick({
+				placeholder = "Profile of omp" .. (if running then ", from the next start of its worker" else ""),
+				icon = "user",
+				action = "use it",
+				items = items,
+			}, function(item)
+				run(s, { "profile", card.id, if item.name == "" then "--clear" else item.name }, nil, function()
+					s.note = "Profile: " .. item.label
+				end)
+			end)
 		end,
 	},
 	{
@@ -531,50 +600,7 @@ local ACTIONS: { Action } = {
 		name = "Labels",
 		can = always,
 		run = function(s, card)
-			set_mode(s, {
-				kind = "list",
-				id = card.id,
-				key = "labels " .. card.id,
-				title = "Labels of " .. card.title,
-				placeholder = "Type to filter, or a new label",
-				text = "",
-				at_row = 1,
-				new = true,
-				rows = function()
-					local now = card_of(s, card.id)
-					local on, rows = {}, {}
-					for _, tag in if now then now.tags else {} do
-						on[tag] = true
-					end
-					local seen = {}
-					for _, other in s.cards do
-						for _, tag in other.tags do
-							if not seen[tag] then
-								seen[tag] = true
-								table.insert(rows, { name = tag, label = tag, on = on[tag] == true })
-							end
-						end
-					end
-					table.sort(rows, function(a, b)
-						return a.name < b.name
-					end)
-					return rows
-				end,
-				pick = function(row: any)
-					run(s, { "tag", card.id, (if row.on then "-" else "+") .. row.name }, nil, function(out)
-						local now = card_of(s, card.id)
-						if now then
-							now.tags = {}
-							for tag in string.gmatch(out, "[^\r\n]+") do
-								if string.find(tag, "%S") then
-									table.insert(now.tags, tag)
-								end
-							end
-							arrange(s)
-						end
-					end)
-				end,
-			})
+			choose_labels(s, card.id)
 		end,
 	},
 	{
@@ -622,11 +648,11 @@ end
 
 -- ── what is not about a card ───────────────────────────────────────────────
 
--- The list a new idea goes on: of the project the board shows, else of the folder of the pane under the popup, else of
+-- The list a new card goes on: of the project the board shows, else of the folder of the pane under the popup, else of
 -- the selected card.
-local function list_for(s: State): string
+local function list_for(s: State, lists: { any }): string
 	local function at(repo: string?): string?
-		for _, list in s.lists do
+		for _, list in lists do
 			if list.repo == repo then
 				return list.name
 			end
@@ -638,33 +664,90 @@ local function list_for(s: State): string
 		found = at(part) or found
 	end
 	local card = selected(s)
-	return at(s.repo) or found or at(card and card.repo) or s.lists[1].name
+	return at(s.repo) or found or at(card and card.repo) or lists[1].name
 end
 
-local function new_idea(s: State)
-	if #s.lists == 0 then
+-- Opens the sheet for a card that is new; `command` gives the words for `dispatch`, and `said` what to tell after it.
+local function ask_new(
+	s: State,
+	mode: any,
+	lists: { any },
+	command: (mode: Mode, other: boolean) -> { string },
+	said: (mode: Mode, other: boolean, out: string) -> string?
+)
+	if #lists == 0 then
 		s.note = "The lists are not read yet"
 		return
 	end
-	ask(
+	mode.list, mode.lists = list_for(s, lists), lists
+	mode.send = function(mode: Mode, other: boolean)
+		local presses = s.presses
+		run(s, command(mode, other), mode.text, function(out)
+			s.follow = string.match(out, "%S+")
+			arrange(s) -- it may be here already
+			reveal(s)
+			s.note = said(mode, other, out)
+		end, function()
+			keep(s, mode, presses)
+			return false
+		end)
+	end
+	ask(s, mode)
+end
+
+local function new_idea(s: State)
+	ask_new(
 		s,
 		{
 			key = "todo",
-			title = "New idea, the first line is its title",
-			list = list_for(s),
-			send = function(mode: Mode)
-				local presses = s.presses
-				run(s, { "todo", mode.list }, mode.text, function(out)
-					s.follow = string.match(out, "%S+")
-					arrange(s) -- it may be here already
-					reveal(s)
-					s.note = "Added to " .. mode.list
-				end, function()
-					keep(s, mode, presses, "o")
-					return false
-				end)
-			end,
-		} :: any
+			title = "New idea",
+			hint = "The first line is its title",
+			icon = "lightbulb",
+			action = "save the idea",
+			other = "card in Mine", -- what Alt+Enter does
+			again = "o",
+		},
+		s.lists,
+		function(mode, mine)
+			return { if mine then "mine" else "todo", mode.list }
+		end,
+		function(mode, mine)
+			return (if mine then "In Mine on " else "Added to ") .. mode.list
+		end
+	)
+end
+
+type Ending = { key: string, finish: string, name: string, icon: string }
+local ENDINGS: { Ending } = {
+	{ key = "t", finish = "review", name = "Quick task, ends in review", icon = "eye" },
+	{ key = "m", finish = "merge", name = "Quick task, then merge", icon = "merge" },
+	{ key = "d", finish = "deploy", name = "Quick task, then merge and deploy", icon = "rocket" },
+}
+
+local function quick_task(s: State, ending: Ending)
+	local lists = {}
+	for _, list in s.lists do
+		if list.works then
+			table.insert(lists, list)
+		end
+	end
+	ask_new(
+		s,
+		{
+			key = "quick",
+			title = ending.name,
+			hint = "What the worker must do",
+			icon = ending.icon,
+			action = "start it",
+			again = "t" .. ending.key,
+		},
+		lists,
+		function(mode)
+			return { "quick", ending.finish, "--list", mode.list }
+		end,
+		function(_, _, out)
+			return first_line(out)
+		end
 	)
 end
 
@@ -734,6 +817,9 @@ local KEYS: { [string]: (s: State) -> () } = {
 		end
 	end,
 	o = new_idea,
+	t = function(s)
+		set_mode(s, { kind = "quick" })
+	end,
 	u = undo,
 	["+"] = function(s)
 		change_workers(s, 1)
@@ -745,15 +831,10 @@ local KEYS: { [string]: (s: State) -> () } = {
 
 -- ── the modes ──────────────────────────────────────────────────────────────
 
--- What ./ui.luau draws of a mode. `rows`: the key and what it does; a click presses the key. `choices` are rows for a
--- click only. `field` is the one kind of text field there is; `lines` when its text may have more than one.
+-- What ./ui.luau draws of a mode. `rows`: the key and what it does; a click presses the key.
 type View = {
 	title: string,
-	hint: string?,
-	list: string?,
 	rows: { { string } }?,
-	field: { key: string, text: string, lines: boolean, placeholder: string? }?,
-	choices: { { label: string, on: boolean, at: boolean } }?,
 	under: string?, -- the card in the list that the rows are drawn under
 	[string]: any,
 }
@@ -772,21 +853,6 @@ local STEP_NAME = {
 
 local function tick(on: boolean?): string
 	return if on then "☑ " else "☐ "
-end
-
-local function list_rows(mode: Mode): { any }
-	local query = string.match(mode.text, "^%s*(.-)%s*$") or ""
-	local rows, same = {}, false
-	for _, row in mode.rows() do
-		if string.find(string.lower(row.label), string.lower(query), 1, true) then
-			table.insert(rows, row)
-		end
-		same = same or row.name == query
-	end
-	if mode.new and query ~= "" and not same then
-		table.insert(rows, { name = query, label = "New label: " .. query, on = false })
-	end
-	return rows
 end
 
 local BACK = { "h", "h back" }
@@ -956,65 +1022,47 @@ local MODES: { [string]: Kind } = {
 			end
 		end,
 	},
-	list = {
-		hints = { { "enter", "Enter choose" }, { "leave", "Ctrl+g back" } },
-		view = function(_, mode)
-			local choices = {}
-			for i, row in list_rows(mode) do
-				table.insert(choices, { label = row.label, on = row.on == true, at = i == mode.at_row })
+	quick = {
+		hints = { BACK },
+		view = function()
+			local rows = {}
+			for _, ending in ENDINGS do
+				table.insert(rows, { ending.key, ending.name })
 			end
-			return {
-				title = mode.title,
-				hint = mode.hint,
-				field = { key = mode.key, text = mode.text, lines = false, placeholder = mode.placeholder },
-				choices = choices,
-			}
+			return { title = "Quick task, without a planner", rows = rows }
 		end,
-		key = function(s, mode, key)
-			local rows = list_rows(mode)
-			if key == "leave" then
-				set_mode(s, nil)
-			elseif key == "up" or key == "down" then
-				mode.at_row = math.clamp(mode.at_row + (if key == "down" then 1 else -1), 1, math.max(1, #rows))
-			elseif key == "enter" and rows[mode.at_row] then
-				local row = rows[mode.at_row]
-				-- another key, as Tern does not empty a field that has the focus
-				mode.key, mode.text, mode.at_row = mode.key .. "+", "", 1
-				mode.pick(row)
-			end
-		end,
-	},
-	ask = {
-		hints = {
-			{ "enter", "Enter save" },
-			{ "", "Shift+Enter new line" },
-			{ "leave", "Ctrl+g back, the text stays" },
-		},
-		view = function(_, mode)
-			return {
-				title = mode.title,
-				list = mode.list,
-				field = { key = mode.key, text = mode.text, lines = true },
-			}
-		end,
-		key = function(s, mode, key)
-			if key == "leave" then
-				set_mode(s, nil)
-			elseif key == "enter" and string.find(mode.text, "%S") then
-				set_mode(s, nil)
-				s.texts[mode.key] = nil
-				mode.send(mode)
-			elseif (key == "tab" or key == "shift+tab") and mode.list then
-				for i, list in s.lists do
-					if list.name == mode.list then
-						mode.list = s.lists[(i - 1 + (if key == "tab" then 1 else -1)) % #s.lists + 1].name
-						break
-					end
+		key = function(s, _, key)
+			set_mode(s, nil)
+			for _, ending in ENDINGS do
+				if ending.key == key then
+					quick_task(s, ending)
 				end
 			end
 		end,
 	},
 }
+
+local function change_list(s: State, mode: Mode)
+	local items = {}
+	for _, list in mode.lists do
+		table.insert(items, { label = list.name, current = list.name == mode.list })
+	end
+	local question = { placeholder = "Project of the new card", icon = "folder", action = "use it", items = items }
+	s.does.pick(question, function(item)
+		mode.list = item.label
+	end)
+end
+
+local function press_in_sheet(s: State, mode: Mode, key: string)
+	local other = key == "alt+enter"
+	if key == "tab" and mode.list then
+		change_list(s, mode)
+	elseif (key == "enter" or (other and mode.other)) and string.find(mode.text, "%S") then
+		set_mode(s, nil)
+		s.texts[mode.key] = nil
+		mode.send(mode, other)
+	end
+end
 
 -- ── what ./window.luau calls ───────────────────────────────────────────────
 
@@ -1026,8 +1074,8 @@ function actions.press(s: State, key: string): boolean
 		return board.press(s, key)
 	end
 	s.note = nil
-	if mode and (mode.kind == "ask" or mode.kind == "list") then
-		MODES[mode.kind].key(s, mode, key)
+	if mode and mode.kind == "ask" then
+		press_in_sheet(s, mode, key)
 	elseif key == "!" then
 		s.help, s.pending = false, nil
 		set_mode(s, nil)
@@ -1048,7 +1096,16 @@ function actions.typed(s: State, key: string, text: string)
 	if mode and mode.key == key and mode.text ~= text then
 		s.presses += 1
 		mode.text = text
-		mode.at_row = if mode.at_row then 1 else nil
+	end
+end
+
+-- The sheet was closed without sending.
+function actions.leave(s: State)
+	local mode = s.mode
+	if mode and mode.kind == "ask" then
+		s.presses += 1
+		set_mode(s, nil)
+		s.note = if s.texts[mode.key] then "Your text is kept, " .. mode.again .. " opens it" else nil
 	end
 end
 
@@ -1060,11 +1117,8 @@ function actions.got(s: State, now: any)
 	end
 end
 
--- Only a text that is being written is still open when the popup comes back.
 function actions.closed(s: State)
-	if s.mode and s.mode.kind ~= "ask" then
-		set_mode(s, nil)
-	end
+	set_mode(s, nil)
 	board.closed(s)
 end
 
@@ -1090,13 +1144,10 @@ function actions.pick_repo(s: State, repo: string)
 	board.pick_repo(s, repo)
 end
 
-function actions.choose(s: State, row: number)
-	local mode = s.mode
-	if mode and mode.kind == "list" then
-		s.presses += 1
-		mode.at_row = row
-		MODES.list.key(s, mode, "enter")
-	end
+-- A click on a card that another one waits for.
+function actions.jump(s: State, id: string)
+	clicked(s)
+	board.jump(s, id)
 end
 
 function actions.write(s: State)
@@ -1120,12 +1171,31 @@ end
 function actions.model(s: State): any
 	local out = board.model(s)
 	local mode = s.mode
-	if mode then
+	if mode and mode.kind ~= "ask" then
 		local kind = MODES[mode.kind]
 		out.mode = kind.view(s, mode, card_of(s, mode.id))
 		out.hints = kind.hints
 	end
 	return out
+end
+
+-- What ./ui.luau draws over the board while a text is written, if one is.
+function actions.sheet(s: State): any
+	local mode = s.mode
+	if not mode or mode.kind ~= "ask" then
+		return nil
+	end
+	return {
+		sheet = mode.key,
+		title = mode.title,
+		hint = mode.hint,
+		icon = mode.icon,
+		text = mode.text,
+		list = mode.list,
+		action = mode.action,
+		other = mode.other,
+		focus = s.focus,
+	}
 end
 
 return actions

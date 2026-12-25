@@ -7,6 +7,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "quiet start"
 key Enter
 expect-node ".card.sel[aria-label='Quiet start after a reboot']"
@@ -27,6 +28,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "by last reply"
 key Enter
 expect-node ".card.sel[aria-label='Sort tickets by last reply']"

@@ -1,20 +1,23 @@
 --!strict
--- Draws `actions.model` of ./actions.luau in the popup and sends what the user does to ./window.luau. It holds no state but
--- the parts of the model that are not sent again.
+-- Draws `actions.model` of ./actions.luau in the popup, or `actions.sheet` in a mount above it, and sends what the user
+-- does to ./window.luau. It holds no state but the parts of the model that are not sent again.
 local kit = tern.kit
 local el = kit.el
 local view = kit.view()
 
 local FOCUS_MS = 100 -- the keys arrive only after something in the popup has the focus
 local LINE = 40 -- px that j scrolls
+local PASS = 60 -- new cards in one pass: Tern gives up one that takes longer than 50 ms
 local HOLDER = "app/keys"
+local FIELD = "veil/sheet/top/grow/text" -- of the sheet
 
 -- chord -> what ./actions.luau and ./board.luau call the key
 local CHORDS: { [string]: string } = { ["alt+w"] = "alt+w", ["ctrl+d"] = "ctrl+d", ["ctrl+u"] = "ctrl+u" }
+CHORDS["ctrl+o"] = "ctrl+o"
 for key in string.gmatch("abcdefghijklmnopqrstuvwxyz", ".") do
 	CHORDS[key] = key
 end
-for key in string.gmatch("agjkn", ".") do
+for key in string.gmatch("agjky", ".") do
 	CHORDS["shift+" .. key] = string.upper(key)
 end
 for key in string.gmatch("{}[]/.?!+-", ".") do
@@ -33,9 +36,15 @@ local live: any = nil
 local drawn = 0 -- counts the cards and lives that arrived, for `memo`
 local card_at, live_at = 0, 0
 local version = 0
-local framed = 0 -- version of the last frame that was done
+local framed = 0 -- version of the last frame that was read
+local frames: { any } = {} -- to do once all cards are drawn
+local ready: { [string]: boolean } = {} -- the cards that were drawn before
+local fresh = 0 -- cards the running pass drew for the first time
+local again = false -- the next pass is on its way
+local shown: any = nil -- the last model
 local warned = 0 -- lines in the banner
-local focused = HOLDER -- what has the focus, or gets it back after a click
+local holder = HOLDER -- what gets the focus back after a click
+local focus = 0 -- grows in the model when something else had the focus
 local keys: { card: string?, live: string?, moves: string?, cards: { [string]: string } } = { cards = {} } -- of nodes
 local tops: { [string]: { top: number, page: number, last: number } } = {} -- of what scrolls
 
@@ -47,7 +56,7 @@ end
 local function send(what: string, value: string): (ui: any) -> ()
 	return function(ui)
 		tell(ui, what, value)
-		ui.focus(focused)
+		ui.focus(holder)
 	end
 end
 
@@ -67,6 +76,23 @@ end
 
 local function markdown(parent: any, key: any, token: string)
 	el(parent, key, "div", { class = "text", embed = { kind = "native", value = token } })
+end
+
+-- `pieces` of ./board.luau: the name of another card goes to it.
+local function names(parent: any, pieces: { any })
+	for i, piece in pieces do
+		if piece.id then
+			local on = { click = send("jump", piece.id) }
+			el(parent, "to" .. i, "span", { class = "link", text = piece.text, ["aria-label"] = piece.text, on = on })
+		else
+			txt(parent, i, "", piece.text)
+		end
+	end
+end
+
+local function worker(parent: any, key: any, agent: any)
+	local mark = if agent.active then "● " else "○ "
+	txt(parent, key, "card-agent" .. (if agent.active then " live" else ""), mark .. agent.name)
 end
 
 local function scrolled(_, ev: any)
@@ -139,8 +165,21 @@ local function list(body: any, m: any)
 		local cards = box(sec, "rows", "rows")
 		for _, id in column.ids do
 			local row = rows[id]
+			if not ready[id] then
+				if fresh == PASS then
+					return
+				end
+				fresh += 1
+				ready[id] = true
+			end
 			local class = "card " .. row.tone .. (if id == m.sel then " sel" else "")
-			local on = { click = send("pick", id) }
+			local on = {
+				click = function(ui: any, ev: any)
+					if not string.find(ev.target or "", "/to%d+$") then -- not on the name of another card
+						send("pick", id)(ui)
+					end
+				end,
+			}
 			local item = el(cards, id, "div", {
 				class = class,
 				["aria-label"] = row.title,
@@ -153,10 +192,14 @@ local function list(body: any, m: any)
 				txt(main, "title", "card-title", row.title)
 				local meta = box(main, "meta", "meta")
 				for i, tag in row.tags do
-					txt(meta, i, "tag " .. tag[2], tag[1])
+					if tag.pieces then
+						names(txt(meta, i, "tag " .. tag.class, ""), tag.pieces)
+					else
+						txt(meta, i, "tag " .. tag.class, tag.text)
+					end
 				end
 				if row.agent then
-					txt(item, "agent", "card-agent", "● " .. row.agent)
+					worker(item, "agent", row.agent)
 				end
 			end
 			if m.mode and m.mode.under == id then
@@ -171,13 +214,12 @@ end
 -- What its worker does, under the open card.
 local function live_box(panel: any)
 	local node = box(panel, "live", "live-box")
-	if kit.memo(node, live_at) then
+	local head = live.head
+	local active = card.agent ~= nil and card.agent.active
+	if kit.memo(node, `{live_at} {active}`) then
 		return
 	end
-	local head = live.head
-	local top = box(node, "head", "live-head")
-	txt(top, "who", if head.state == "finished" then "dim" else "live", "● " .. head.worker)
-	txt(top, "state", "dim", head.state or "")
+	worker(box(node, "head", "live-head"), "who", { name = head.worker, active = active })
 	local log = box(node, "log", "live-log", { follow = true, on = { scroll = log_scrolled } })
 	keys.live = log.key
 	for _, line in live.lines do
@@ -207,20 +249,23 @@ local function live_box(panel: any)
 	end
 end
 
-local function card_parts(parts: any, working: boolean, at: number?)
+local function card_parts(parts: any, at: number?)
 	box(parts, "title", "panel-title", { text = card.title })
 	box(parts, "sub", "dim sub", { text = card.sub, ["aria-label"] = card.sub })
-	if card.red then
-		box(parts, "red", "redtext", { text = card.red })
-	end
-	if card.wait then
-		box(parts, "wait", "wait", { text = card.wait })
+	if card.agent or card.red or card.wait then
+		local why = box(parts, "why", "why")
+		if card.agent then
+			worker(why, "agent", card.agent)
+		end
+		if card.red then
+			names(box(why, "red", "redtext"), card.red)
+		end
+		if card.wait then
+			names(box(why, "wait", "wait"), card.wait)
+		end
 	end
 	if card.review then
 		txt(box(parts, "review", "meta"), "tag", "tag", card.review)
-	end
-	if card.agent and not working then
-		box(parts, "agent", "live", { text = "● " .. card.agent })
 	end
 	if card.desc then
 		markdown(parts, "desc", "desc " .. card.id)
@@ -274,86 +319,19 @@ local function panel(body: any, m: any)
 	local parts = box(node, "of " .. card.id, "parts", { on = { scroll = scrolled } })
 	keys.card = parts.key
 	local at = if m.inside then m.item else nil
-	if not kit.memo(parts, `{card_at} {working} {at}`) then
-		card_parts(parts, working, at)
+	if not kit.memo(parts, `{card_at} {at}`) then
+		card_parts(parts, at)
 	end
 	if working then
 		live_box(node)
 	end
 end
 
-local FIELD_KEYS = {
-	up = "up",
-	down = "down",
-	enter = "enter",
-	["ctrl+s"] = "enter",
-	["ctrl+enter"] = "enter",
-	["ctrl+g"] = "leave",
-}
-
--- The text field of every mode. A field with lines keeps its own Enter and arrows, and no field gives away Tab, so
--- these are seen as they go down; what Enter adds to the text is not read any more then.
-local tabbed = false -- Tab was pressed, so the focus is about to leave the field
-
-local function text_field(parent: any, field: any)
-	local node = kit.field(parent, "text " .. field.key, {
-		class = "field" .. (if field.lines then " lines" else ""),
-		value = field.text,
-		placeholder = field.placeholder,
-		["aria-label"] = field.placeholder or "Text",
-		keys = FIELD_KEYS,
-		on = {
-			input = function(ui: any, ev: any)
-				tell(ui, "text", ev.value, field.key)
-			end,
-			shortcut = function(ui: any, ev: any)
-				tell(ui, "press", ev.value)
-			end,
-			keydown = function(ui: any, ev: any)
-				if ev.value == "Tab" then
-					tell(ui, "press", if ev.shift then "shift+tab" else "tab")
-					tabbed = true
-				elseif ev.value == "Enter" and field.lines and not (ev.shift or ev.alt or ev.primary) then
-					tell(ui, "press", "enter")
-				end
-			end,
-			blur = function(ui: any)
-				if tabbed then
-					tabbed = false
-					ui.focus(focused)
-				end
-			end,
-		},
-	}, field.lines)
-	focused = node.key
-end
-
 local function mode_box(app: any, mode: any)
 	local node = box(app, "mode", "menu", { role = "dialog", ["aria-label"] = mode.title })
 	box(node, "title", "strong title", { text = mode.title })
-	if mode.hint then
-		txt(node, "hint", "wait", mode.hint)
-	end
-	if mode.list then
-		local project = box(node, "list", "project", { ["aria-label"] = mode.list, on = press("tab") })
-		txt(project, "name", "accent", "Project: " .. mode.list)
-		txt(project, "how", "dim", "Tab changes it")
-	end
-	if mode.field then
-		text_field(node, mode.field)
-	end
 	if mode.rows then
 		menu_rows(box(node, "rows", "menu-rows" .. (if mode.wide then " wide" else "")), mode.rows)
-	end
-	if mode.choices then
-		local choices = box(node, "choices", "choices")
-		for i, row in mode.choices do
-			local class = "menu-row can choice" .. (if row.at then " at" else "") .. (if row.on then " on" else "")
-			local on = { click = send("choose", tostring(i)) }
-			local line = box(choices, i, class, { ["aria-label"] = row.label, on = on })
-			txt(line, "on", "menu-key", if row.on then "✓" else "")
-			txt(line, "label", "", row.label)
-		end
 	end
 end
 
@@ -375,22 +353,7 @@ local function dock(app: any, m: any)
 		mode_box(app, m.mode)
 	end
 	local foot = box(app, "foot", "foot")
-	if m.typing then
-		txt(foot, "slash", "accent", "/")
-		focused = el(foot, "query", "input", {
-			class = "query",
-			value = m.query,
-			placeholder = "Search the titles",
-			keys = { enter = "enter" },
-			on = {
-				input = function(ui: any, ev: any)
-					tell(ui, "search", ev.value)
-				end,
-				shortcut = send("searched", ""),
-			},
-		}).key
-		txt(foot, "how", "dim", "Enter goes to the first match")
-	elseif m.note and not m.mode then
+	if m.note and not m.mode then
 		el(foot, "note", "span", { class = "accent", text = m.note, role = "status", ["aria-label"] = m.note })
 	else
 		for i, hint in m.hints do
@@ -405,18 +368,100 @@ local function pressed(ui: any, ev: any)
 end
 
 local function keep_focus(ui: any)
-	ui.focus(focused)
+	ui.focus(HOLDER)
 end
 
+-- ── the sheet ──────────────────────────────────────────────────────────────
+
+-- The field for a text of more than one line. It looks like `cx:prompt`, which has only one line.
+local writing: string? = nil -- the text in the field, which the sheet is as high as
+
+local function sheet_key(parent: any, key: string, cap: string, does: string, value: string?)
+	local on = if value then { click = send("press", value) } else nil
+	local node = el(parent, key, "span", { class = "sheet-key" .. (if on then " can" else ""), on = on })
+	txt(node, "cap", "cap", cap)
+	txt(node, "does", "", does)
+end
+
+local function draw_sheet(root: any, m: any)
+	local veil = box(root, "veil", "veil", {
+		on = {
+			pointerdown = function(ui: any, ev: any)
+				if ev.target == ev.key then
+					tell(ui, "leave", "")
+				end
+			end,
+		},
+	})
+	local sheet = box(veil, "sheet", "board-sheet", { role = "dialog", ["aria-label"] = m.title })
+	local top = box(sheet, "top", "sheet-top")
+	el(top, "icon", "span", { class = "sheet-icon", icon = m.icon })
+	local grow = box(top, "grow", "sheet-grow")
+	-- in the same place as the field, and it makes both as high as the text; the space shows an empty last line
+	box(grow, "size", "sheet-size", { text = (writing or m.text) .. " ", ["aria-hidden"] = "true" })
+	kit.field(grow, "text", {
+		class = "sheet-field",
+		value = m.text,
+		placeholder = m.hint,
+		["aria-label"] = m.title,
+		on = {
+			input = function(ui: any, ev: any)
+				writing = ev.value
+				ui.text("veil/sheet/top/grow/size", ev.value .. " ")
+				tell(ui, "text", ev.value, m.sheet)
+			end,
+			-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
+			keydown = function(ui: any, ev: any)
+				if ev.value == "Tab" then
+					tell(ui, "press", "tab")
+				elseif ev.value == "Enter" and ev.alt and m.other then
+					tell(ui, "press", "alt+enter")
+				elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
+					tell(ui, "press", "enter")
+				end
+			end,
+		},
+	}, true)
+	txt(top, "esc", "cap", "esc")
+	local about = box(sheet, "about", "sheet-about")
+	txt(about, "title", "sheet-title", m.title)
+	if m.list then
+		local on = { click = send("press", "tab") }
+		local project = el(about, "list", "span", { class = "sheet-key can", ["aria-label"] = m.list, on = on })
+		txt(project, "name", "accent", m.list)
+		txt(project, "cap", "cap", "tab")
+	end
+	local foot = box(sheet, "foot", "sheet-foot")
+	sheet_key(foot, "enter", "↵", m.action, "enter")
+	if m.other then
+		sheet_key(foot, "other", "alt ↵", m.other, "alt+enter")
+	end
+	sheet_key(foot, "line", "⇧ ↵", "new line")
+	sheet_key(foot, "leave", "esc", "close, the text stays")
+end
+
+local function render_sheet(ui: any, m: any)
+	view.render(ui, "", nil, draw_sheet, m)
+	if m.focus ~= focus then
+		focus = m.focus
+		ui.focus(FIELD)
+	end
+end
+
+-- ── the board ──────────────────────────────────────────────────────────────
+
 local function draw(root: any, m: any)
-	local writes = m.typing or (m.mode ~= nil and m.mode.field ~= nil)
-	focused = HOLDER
 	local app = box(root, "app", "app" .. (if m.inside then " inside" else ""), {
-		keys = if writes then nil else CHORDS,
+		keys = CHORDS,
 		on = {
 			shortcut = pressed,
-			click = if writes then nil else keep_focus,
-			pointerup = if writes then nil else keep_focus, -- a drag ends without a click
+			keydown = function(ui: any, ev: any)
+				if ev.value == "Tab" then -- no node can claim it
+					tell(ui, "press", if ev.shift then "shift+tab" else "tab")
+				end
+			end,
+			click = keep_focus,
+			pointerup = keep_focus, -- a drag ends without a click
 		},
 	})
 	el(app, "keys", "button", { class = "keys", ["aria-label"] = "Board" })
@@ -482,13 +527,38 @@ local FRAMES: { [string]: (ui: any, frame: any) -> () } = {
 	end,
 }
 
+local function paint(ui: any)
+	local m = shown
+	again, fresh = false, 0
+	view.render(ui, "", nil, draw, m)
+	if fresh == PASS then
+		again = true
+		ui.after(0, function(ui: any)
+			if again then
+				paint(ui)
+			end
+		end)
+		return
+	end
+	if #m.banner ~= warned then -- the list got another height
+		warned = #m.banner
+		if m.sel and keys.cards[m.sel] then
+			ui.scroll_into_view(keys.cards[m.sel], "nearest")
+		end
+	end
+	for _, frame in frames do
+		FRAMES[frame.op](ui, frame)
+	end
+	frames = {}
+end
+
 local function render(ui: any, m: any)
 	if m.cols then
-		local was = rows
-		cols, rows, keys.cards = m.cols, {}, {}
+		local was, had = rows, ready
+		cols, rows, ready, keys.cards = m.cols, {}, {}, {}
 		for _, column in cols do
 			for _, id in column.ids do
-				rows[id] = m.rows[id] or was[id]
+				rows[id], ready[id] = m.rows[id] or was[id], had[id]
 			end
 		end
 	end
@@ -502,32 +572,41 @@ local function render(ui: any, m: any)
 		drawn += 1
 		live_at = drawn
 	end
-	local before = focused
-	view.render(ui, "", nil, draw, m)
-	if #m.banner ~= warned then -- the list got another height
-		warned = #m.banner
-		if m.sel and keys.cards[m.sel] then
-			ui.scroll_into_view(keys.cards[m.sel], "nearest")
-		end
-	end
 	for _, frame in m.frames do
 		if frame.version > framed then
 			framed = frame.version
-			FRAMES[frame.op](ui, frame)
+			table.insert(frames, frame)
 		end
 	end
-	if focused ~= before then
-		ui.focus(focused)
+	shown = m
+	paint(ui)
+	if m.focus ~= focus then
+		focus = m.focus
+		ui.focus(HOLDER)
 	end
 	version = m.version
 end
 
 return {
 	mount = function(ui: any, m: any)
-		render(ui, m)
-		ui.after(FOCUS_MS, keep_focus)
+		if m.sheet then
+			writing, holder = nil, FIELD
+			render_sheet(ui, m)
+			ui.after(0, function(ui: any)
+				ui.focus(FIELD)
+			end)
+		else
+			render(ui, m)
+			ui.after(FOCUS_MS, keep_focus)
+		end
 	end,
-	update = render,
+	update = function(ui: any, m: any)
+		if m.sheet then
+			render_sheet(ui, m)
+		else
+			render(ui, m)
+		end
+	end,
 	event = function(ui: any, ev: any)
 		view.event(ui, ev)
 	end,

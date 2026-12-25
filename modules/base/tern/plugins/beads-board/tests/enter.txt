@@ -6,6 +6,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "quiet start"
 key Enter
 expect-node ".card.sel[aria-label='Quiet start after a reboot']"
@@ -55,6 +56,7 @@ key m
 key p
 key b
 key y
+key Shift+y
 key w
 key Shift+a
 wait 300
@@ -62,6 +64,7 @@ expect-node ".app:not(:has(.menu))"
 expect-node ".card.sel[aria-label='Quiet start after a reboot']"
 expect-node ".sub[aria-label*='In review  ·  dotfiles']"
 key /
+expect-node ".tn-pk"
 type "old build results"
 key Enter
 expect-node ".card.sel[aria-label='Clean up old build results every week']"

@@ -22,13 +22,15 @@
   dispatch comment CARD [TEXT]      kept on the card, and its workers read it; never on GitHub
   dispatch edit ID                  the description in $EDITOR
   dispatch todo LIST [TEXT]         a new card in Todo; the first line is its title
+  dispatch mine LIST [TEXT]         the same in Mine, for what only the user can do
   dispatch auto CARD [approve | merge | deploy HOST... | off]
                                     how far the card goes without the user; each step includes the ones before it. approve:
                                     to Open as soon as its plan is ready, once. Without a step: what is set
   dispatch tag CARD [+NAME | -NAME]...
                                     the user's own labels; they change nothing for the dispatcher
-  dispatch quick FINISH [--profile NAME] TEXT...
-                                    one task without a planner (zsh: t, tm, tmd)
+  dispatch quick FINISH [--list NAME] [--profile NAME] [TEXT]
+                                    one task without a planner (zsh: t, tm, tmd). Its project is NAME, else the one the
+                                    text names, else that of this folder
   dispatch profile [LIST | EPIC [NAME | --clear]]
                                     show, set or clear the omp profile of a project (`bd lists` has the names) or of one
                                     feature; a feature without one uses its project's, a project without one `default`
@@ -1225,15 +1227,15 @@ def edit(issue_id):
     return ring_command()
 
 
-def todo(name, words):
+def new_card(status, name, words):
     if name != "personal" and name not in lists():  # `bd` makes the list personal on first use
         sys.exit(f"dispatch: there is no list {name}, only {', '.join(lists(personal=True))}")
-    text = needed_text(words, f"dispatch todo {name}").strip("\n")
+    text = needed_text(words, f"dispatch {status} {name}").strip("\n")
     first, _, rest = text.partition("\n")
     title = first.strip()[:120]
     desc = rest.strip("\n") if title == first.strip() else text
     body = ["--body-file", "-"] if desc else []
-    print(bd(name, "create", f"--title={title}", "--status", "todo", *body, "--silent", stdin=desc or None).strip())
+    print(bd(name, "create", f"--title={title}", "--status", status, *body, "--silent", stdin=desc or None).strip())
     return ring_command()
 
 
@@ -1314,23 +1316,35 @@ The user's words are above. He has no planner on this and is not asked anything:
 - The repo is on GitHub: open a draft PR."""
 
 
-def quick(finish, words):
-    profile = None
-    if words[:1] == ["--profile"]:
-        profile = known_profile(words[1] if len(words) > 1 else "")
+def quick_options(words):
+    """The options before the text, and the text."""
+    options = {}
+    while words[:1] and words[0] in ("--list", "--profile"):
+        options[words[0]] = words[1] if len(words) > 1 else ""
         words = words[2:]
-    text = " ".join(words)
-    if finish not in FINISH or not text:
-        sys.exit("usage: dispatch quick review|merge|deploy [--profile NAME] TEXT")
+    return options, words
+
+
+def quick(finish, words):
+    options, words = quick_options(words)
+    if finish not in FINISH:
+        sys.exit("usage: dispatch quick review|merge|deploy [--list NAME] [--profile NAME] [TEXT]")
+    profile = known_profile(options["--profile"]) if "--profile" in options else None
+    target = options.get("--list")
     known = lists()
-    words = set(re.findall(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]", text.lower()))
-    named = [name for name, row in known.items() if words & {name, row["source"].rsplit("/", 1)[-1].lower()}]
-    if len(named) > 1:
-        sys.exit(f"dispatch: the text names several repos: {', '.join(named)}")
-    target = named[0] if named else None
+    if target is not None and target not in known:
+        sys.exit(f"dispatch: there is no list {target} for this, only {', '.join(known)}")
+    text = needed_text(words, f"dispatch quick {finish}").strip()
+    if target is None:
+        said = set(re.findall(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]", text.lower()))
+        named = [name for name, row in known.items() if said & {name, row["source"].rsplit("/", 1)[-1].lower()}]
+        if len(named) > 1:
+            sys.exit(f"dispatch: the text names several repos: {', '.join(named)}")
+        target = named[0] if named else None
+    title = f"--title={text.partition(chr(10))[0].strip()[:120]}"
     # Without a name in the text `bd` takes the current folder's repo, and refuses outside one.
     try:
-        epic = bd_json(target, "create", text[:120], "--type", "epic", "--labels", "quick", "--status", "planned")
+        epic = bd_json(target, "create", title, "--type", "epic", "--labels", "quick", "--status", "planned")
         target = find_list(epic["id"])
         row = lists()[target]
         source = row["source"]
@@ -1339,7 +1353,7 @@ def quick(finish, words):
             allowed = "review"
         elif finish == "deploy" and source != DEPLOY_REPO:
             allowed = "merge"
-        bd(target, "create", text[:120], "--parent", epic["id"], "--description", f"{text}\n{QUICK_RULES}")
+        bd(target, "create", title, "--parent", epic["id"], "--description", f"{text}\n{QUICK_RULES}")
         if profile:
             epic["metadata"] = {"profile": profile}
         fields = meta(epic) | {"finish": allowed, "go": allowed, "runs_on": known_profile(profile or row["profile"])}
@@ -3022,11 +3036,16 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume", "workers", "adopt")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "mine", "auto", "tag", "pause", "resume", "workers", "adopt")
+
+
+def on_server(argv):
+    # without --list the folder says which project a quick task is for
+    return argv[:1] == ["quick"] and "--list" in quick_options(argv[2:])[0] or argv[:1] and argv[0] in ON_SERVER
 
 
 def main():
-    if sys.argv[1:2] and sys.argv[1] in ON_SERVER and os.uname().nodename != SERVER:
+    if on_server(sys.argv[1:]) and os.uname().nodename != SERVER:
         terminal = "-t" if sys.stdin.isatty() else "-T"  # for the question of `go` and the editor
         os.execvp("ssh", ["ssh", terminal, SERVER, shlex.join(["dispatch", *sys.argv[1:]])])
     try:
@@ -3059,8 +3078,8 @@ def command():
             return comment(card, text)
         case ["edit", issue]:
             return edit(issue)
-        case ["todo", name, *text]:
-            return todo(name, text)
+        case ["todo" | "mine" as status, name, *text]:
+            return new_card(status, name, text)
         case ["auto", card, *words]:
             return auto(card, words)
         case ["tag", card, *changes]:

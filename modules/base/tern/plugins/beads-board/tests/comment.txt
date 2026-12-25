@@ -6,27 +6,35 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "ticket list"
 key Enter
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
 wait 100
 key Space
 key c
-expect-node ".menu[aria-label='Comment on Faster search in the ticket list']"
+expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
 wait 100
 type "please fail"
 plugins run plugin.orders.change
 expect-node ".card[aria-label='New idea 11']"
 type " now"
 key Escape
+expect-node "body:not(:has(.board-sheet))"
+expect-node ".foot [role=status][aria-label*='Space c opens it']"
+key Escape
 expect-node "body:not(:has(.plugin-mount .app))"
 plugins run plugin.beads-board.open
-expect-node ".field:focus"
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 300
+key Space
+key c
+expect-node ".sheet-field:focus"
 wait 300
 shot typing
-key Control+s
+key Enter
 expect-node ".problem[aria-label*='the comment was not taken']"
-expect-node ".field:focus"
+expect-node ".sheet-field:focus"
 wait 300
 shot failed
 key Meta+a

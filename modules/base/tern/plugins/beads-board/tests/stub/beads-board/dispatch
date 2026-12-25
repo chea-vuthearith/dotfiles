@@ -24,7 +24,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "review": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
+    empty = {"red": None, "wait": None, "waits_for": [], "review": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -70,7 +70,7 @@ def pr(number):
 
 
 def agent(name, state="running"):
-    return {"name": name, "state": state, "transcript": None}
+    return {"name": name, "state": state, "active": state in ("running", "together"), "transcript": None}
 
 
 LONG = "## Goal\n\n" + "\n".join(f"- Point {i} of a long plan, with `code` in it" for i in range(1, 60)) + "\n\nThe last line of the plan"
@@ -88,8 +88,9 @@ CARDS = [
              item("tester", "Button should be blue", "Disagree, all buttons are grey", "Reply: this follows our style, keep it"),
              item("reviewer", "Should old forms be deleted?", "Question for you", "Delete them after 30 days")]),
     card("dot-2", "planned", "dotfiles", "Clean up old build results every week", "Frees about 40 GB.", tasks=tasks("planned", "planned", "planned")),
-    card("log-2", "open", "logger", "Warn when the disk is nearly full", "Warning at 90 percent.", tasks=tasks("open", "open")),
-    card("shop-5", "open", "shop", "Sort pinned tickets", wait="waits for: Sort tickets by last reply"),
+    card("log-2", "open", "logger", "Warn when the disk is nearly full", "Warning at 90 percent.", tasks=tasks("open", "open"), wait="waits for Read the new sensor, Renew the domain",
+         waits_for=[{"id": "log-3", "title": "Read the new sensor"}, {"id": "home-1", "title": "Renew the domain"}]),
+    card("shop-5", "open", "shop", "Sort pinned tickets", wait="waits for Sort tickets by last reply", waits_for=[{"id": "shop-8", "title": "Sort tickets by last reply"}]),
     card("log-3", "in_progress", "logger", "Read the new sensor", "First values from the new sensor.", red="A question", agent=agent("worker-1"),
          items=[item("worker-1", "Which port is the sensor on?", None, None)]),
     card("shop.6", "in_progress", "shop", "Faster search in the ticket list", "Search answers in under a second.", agent=agent("worker-2"),
@@ -138,6 +139,11 @@ def apply(board, order):
                 board["cards"] = [c for c in board["cards"] if c["column"] != "in_review"] + REVIEWED
             case "memory":
                 board["workers"]["waits"] = "memory"
+            case "rest" | "work":
+                c = next(c for c in board["cards"] if c["id"] == "shop.6")
+                c["agent"], c["wait"] = agent("worker-2", "waiting" if order == "rest" else "running"), "the answer of a coworker" if order == "rest" else None
+            case "finish":
+                next(c for c in board["cards"] if c["id"] == "shop.6")["agent"] = None
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -188,10 +194,14 @@ def apply(board, order):
             c = find(id)
             c["comments"] = [*c["comments"], {"who": "user", "when": "2026-12-25T10:00:00Z", "text": text}]
             return "kept"
-        case ["todo", name]:
+        case ["todo" | "mine" as place, name]:
             title, _, desc = text.partition("\n")
-            board["cards"] = [card(f"{name}-idea", "todo", name, title, desc), *board["cards"]]
+            board["cards"] = [card(f"{name}-idea", place, name, title, desc, red="Only you can do this" if place == "mine" else None), *board["cards"]]
             return f"{name}-idea"
+        case ["quick", finish, "--list", name]:
+            allowed = finish if name == "dotfiles" else "merge" if finish == "deploy" else finish
+            board["cards"] = [card(f"{name}-quick", "open", name, text.partition("\n")[0], text), *board["cards"]]
+            return f"{name}-quick in user/{name}, then {allowed}" + ("" if allowed == finish else f" (not {finish}: user/{name} is not one of the repos that allows it)")
         case ["auto", id, step, *hosts]:
             steps = ["approve", "merge", "deploy"]
             c = find(id)
@@ -273,7 +283,7 @@ def first():
         "stopped": [],
         "paused": None,
         "workers": {"running": 2, "limit": 3, "most": 10, "waits": None},
-        "lists": [{"name": name, "repo": name} for name in names],
+        "lists": [{"name": name, "repo": name, "works": name != "personal"} for name in names],
     }
 
 

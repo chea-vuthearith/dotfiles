@@ -49,7 +49,12 @@ export type Does = {
 	open: (what: string, card: string, pane: string?) -> string?,
 	url: (url: string) -> (),
 	copy: (text: string) -> (),
+	-- Tern's own menu and field for one line. `done` is not called when the user leaves without an answer.
+	pick: (question: Question, done: (item: any) -> ()) -> (),
+	prompt: (question: Question, done: (text: string) -> ()) -> (),
 }
+-- What `cx:pick` or `cx:prompt` takes.
+type Question = { placeholder: string, icon: string, action: string, items: { any }?, value: string? }
 type Sent = { version: number, rows: { [string]: number }, cols: any?, card: Card?, live: Live? }
 export type State = {
 	does: Does,
@@ -61,7 +66,7 @@ export type State = {
 	workers: { running: number, limit: number, most: number, waits: string? }?,
 	limit: number?, -- the number of workers asked for, until `dispatch workers` answered
 	setting: boolean, -- `dispatch workers` runs
-	lists: { { name: string, repo: string } },
+	lists: { { name: string, repo: string, works: boolean } }, -- `works`: workers take tasks from it
 	here: string, -- the folder of the pane under the popup
 	loaded: boolean,
 	old: boolean, -- the cards are from before the popup was opened
@@ -69,7 +74,6 @@ export type State = {
 
 	repo: string?, -- nil: all
 	show_hidden: boolean,
-	query: string,
 	-- made from the fields above by `arrange`
 	list: { Card },
 	at: number, -- place of the selected card in `list`
@@ -81,7 +85,6 @@ export type State = {
 	sel: string?,
 	inside: boolean,
 	item: number,
-	typing: boolean,
 	help: boolean,
 	pending: string?,
 	note: string?,
@@ -96,6 +99,8 @@ export type State = {
 	texts: { [string]: string }, -- texts that were not sent, by the key of their mode
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
+	trail: { { id: string, repo: string?, show_hidden: boolean } }, -- for ctrl+o, the last one at the end
+	focus: number, -- grows when the bundle must take the focus back
 
 	versions: number, -- the last one given to a row, a line, a frame or a model
 	sent: Sent, -- what the bundle has drawn, so that `model` leaves it out
@@ -120,7 +125,6 @@ function board.new(does: Does): State
 		loaded = false,
 		old = false,
 		show_hidden = false,
-		query = "",
 		list = {},
 		at = 1,
 		cols = {},
@@ -129,7 +133,6 @@ function board.new(does: Does): State
 		need = 0,
 		inside = false,
 		item = 1,
-		typing = false,
 		help = false,
 		presses = 0,
 		moving = {},
@@ -137,6 +140,8 @@ function board.new(does: Does): State
 		drafts = {},
 		texts = {},
 		sending = {},
+		trail = {},
+		focus = 0,
 		versions = 0,
 		sent = nothing_sent(),
 		tried = nothing_sent(),
@@ -173,21 +178,50 @@ function board.reply(s: State, item: any): (string, boolean)
 	return item.answer or "", item.skip == true
 end
 
-local function hit(s: State, card: Card): boolean
-	return s.query ~= "" and string.find(string.lower(card.title), string.lower(s.query), 1, true) ~= nil
-end
-
 local function red(card: Card): boolean
 	return card.red ~= nil
 end
 
 -- ── the rows of the list ───────────────────────────────────────────────────
 
--- { text, class }
-local function tags_of(card: Card): { { string } }
-	local out = { { card.repo, "" } }
-	local function add(text: string, class: string?)
-		table.insert(out, { text, class or "" })
+-- `text` in pieces; the title of a card in `waits_for` has the id of that card.
+type Piece = { text: string, id: string? }
+local function pieces(text: string, waits_for: { { id: string, title: string } }): { Piece }
+	local out: { Piece } = {}
+	local used: { [string]: boolean } = {}
+	-- both texts of `dispatch cards` that name these cards have "waits for" before them
+	local _, from = string.find(string.lower(text), "waits for ", 1, true)
+	local at = 1
+	while from do
+		local first, last, id
+		for _, card in waits_for do
+			local a, b = string.find(text, card.title, from, true)
+			if a and not used[card.id] and (not first or a < first or (a == first and b > last)) then
+				first, last, id = a, b, card.id
+			end
+		end
+		if not first then
+			break
+		end
+		if first > at then
+			table.insert(out, { text = string.sub(text, at, first - 1) })
+		end
+		table.insert(out, { text = string.sub(text, first, last), id = id })
+		used[id] = true
+		at = last + 1
+		from = at
+	end
+	if at <= #text then
+		table.insert(out, { text = string.sub(text, at) })
+	end
+	return out
+end
+
+type Tag = { text: string, class: string, pieces: { Piece }? }
+local function tags_of(card: Card): { Tag }
+	local out: { Tag } = { { text = card.repo, class = "" } }
+	local function add(text: string, class: string?, parts: { Piece }?)
+		table.insert(out, { text = text, class = class or "", pieces = parts })
 	end
 	for _, tag in card.tags do
 		add(tag)
@@ -214,7 +248,7 @@ local function tags_of(card: Card): { { string } }
 		add(plural(#card.items, "question"), "asks")
 	end
 	if card.wait then
-		add(card.wait, "waits")
+		add(card.wait, "waits", if #card.waits_for > 0 then pieces(card.wait, card.waits_for) else nil)
 	end
 	if card.review then
 		add(card.review)
@@ -225,13 +259,15 @@ end
 -- Keeps the row, and its version, of a card that looks the same.
 local function row_of(s: State, card: Card, was: Row?): Row
 	local tags = tags_of(card)
-	local tone = (if card.red then "red" elseif card.wait then "yellow" else "")
-		.. (if hit(s, card) then " hit" else "")
-	local agent = if card.agent then card.agent.name else nil
-	local parts = { card.title, tone, agent or "" }
+	local tone = if card.red then "red" elseif card.wait then "yellow" else ""
+	local agent = if card.agent then { name = card.agent.name, active = card.agent.active } else nil
+	local parts = { card.title, tone, if agent then agent.name else "", tostring(agent and agent.active) }
 	for _, tag in tags do
-		table.insert(parts, tag[1])
-		table.insert(parts, tag[2])
+		table.insert(parts, tag.text)
+		table.insert(parts, tag.class)
+	end
+	for _, other in card.waits_for do
+		table.insert(parts, other.id)
 	end
 	local same = table.concat(parts, "\0")
 	if was and was.same == same then
@@ -345,7 +381,7 @@ function board.opened(s: State)
 end
 
 function board.closed(s: State)
-	s.typing, s.help, s.pending, s.note = false, false, nil, nil
+	s.help, s.pending, s.note = false, nil, nil
 end
 
 function board.got(s: State, now: any)
@@ -444,6 +480,106 @@ local function step(s: State, by: number, half_page: boolean)
 	end
 end
 
+-- Shows a card wherever it is; an open card stays open and is this one then.
+local function show(s: State, id: string): boolean
+	local card = board.card_of(s, id)
+	if not card then
+		return false
+	end
+	if s.repo and s.repo ~= card.repo then
+		s.repo = card.repo
+	end
+	s.show_hidden = s.show_hidden or HIDDEN[card.column] == true
+	s.sel, s.item, s.follow = id, 1, nil
+	arrange(s)
+	reveal(s)
+	return true
+end
+
+-- Like `show`, and ctrl+o comes back.
+function board.jump(s: State, id: string)
+	local from = { id = s.sel, repo = s.repo, show_hidden = s.show_hidden }
+	s.note, s.help = nil, false
+	if not show(s, id) then
+		s.note = "This card is not on the board"
+	elseif from.id and from.id ~= id then
+		table.insert(s.trail, from :: any)
+	end
+end
+
+local function go_back(s: State)
+	while #s.trail > 0 do
+		local from = table.remove(s.trail) :: any
+		if board.card_of(s, from.id) then
+			s.repo, s.show_hidden = from.repo, from.show_hidden
+			show(s, from.id)
+			return
+		end
+	end
+	s.note = "No card to go back to"
+end
+
+local function go_to_blocker(s: State)
+	local card = selected(s)
+	local others = if card then card.waits_for else {}
+	if #others == 0 then
+		s.note = "Waits for no other card"
+	elseif #others == 1 then
+		board.jump(s, others[1].id)
+	else
+		local items = {}
+		for _, other in others do
+			table.insert(items, { label = other.title, detail = other.id, id = other.id })
+		end
+		local question = { placeholder = "The cards it waits for", icon = "link", action = "go to it", items = items }
+		s.does.pick(question, function(item)
+			board.jump(s, item.id)
+		end)
+	end
+end
+
+-- Every card in Tern's menu, which filters on the label only.
+local function search(s: State)
+	local columns: { [string]: { Card } } = {}
+	for _, column in COLUMNS do
+		columns[column[1]] = {}
+	end
+	for _, shown in { true, false } do
+		for _, card in s.cards do
+			if (s.repo == nil or card.repo == s.repo) == shown then
+				table.insert(columns[card.column], card)
+			end
+		end
+	end
+	local items = {}
+	for _, column in COLUMNS do
+		for _, card in columns[column[1]] do
+			local words = { card.title, card.id, card.repo, table.unpack(card.tags) }
+			table.insert(items, {
+				label = table.concat(words, "  "),
+				group = column[2],
+				id = card.id,
+			})
+		end
+	end
+	if #items == 0 then
+		s.note = "No cards yet"
+		return
+	end
+	s.does.pick({ placeholder = "Go to a card", icon = "search", action = "go to it", items = items }, function(item)
+		board.jump(s, item.id)
+	end)
+end
+
+-- Through All and the projects, round and round.
+local function next_project(s: State, by: number)
+	local at = if s.repo then table.find(s.repos, s.repo) or 0 else 0
+	at = (at + by) % (#s.repos + 1)
+	s.repo = if at > 0 then s.repos[at] else nil
+	arrange(s)
+	reveal(s)
+end
+
 local KEYS: { [string]: (s: State) -> () } = {
 	j = function(s)
 		step(s, 1, false)
@@ -488,25 +624,14 @@ local KEYS: { [string]: (s: State) -> () } = {
 	["[r"] = function(s)
 		seek(s, -1, red)
 	end,
-	n = function(s)
-		seek(s, 1, function(card)
-			return hit(s, card)
-		end)
+	["/"] = search,
+	gd = go_to_blocker,
+	["ctrl+o"] = go_back,
+	tab = function(s)
+		next_project(s, 1)
 	end,
-	N = function(s)
-		seek(s, -1, function(card)
-			return hit(s, card)
-		end)
-	end,
-	["/"] = function(s)
-		s.typing, s.query = true, ""
-		arrange(s)
-	end,
-	r = function(s)
-		local card = selected(s)
-		s.repo = if s.repo == nil and card then card.repo else nil
-		arrange(s)
-		reveal(s)
+	["shift+tab"] = function(s)
+		next_project(s, -1)
 	end,
 	["."] = function(s)
 		s.show_hidden = not s.show_hidden
@@ -531,12 +656,14 @@ local HELP = {
 	{ "h", "out of the card" },
 	{ "J K", "down, up in what its worker does" },
 	{ "]r [r", "next, previous card that needs you" },
-	{ "/", "search the titles" },
-	{ "n N", "next, previous match" },
-	{ "r", "only this project, or all" },
+	{ "/", "find a card and go to it" },
+	{ "gd", "the card it waits for" },
+	{ "ctrl+o", "back to the card you came from" },
+	{ "Tab Shift+Tab", "next, previous project" },
 	{ ".", "show or hide Closed and Dropped" },
 	{ "Space", "what you can do with the card" },
-	{ "o", "new idea" },
+	{ "o", "new idea, or a card for yourself" },
+	{ "tt tm td", "quick task that ends in review, merge, deploy" },
 	{ "u", "undo the last move" },
 	{ "!", "stop every worker, or let them go on" },
 	{ "+ -", "more, fewer workers" },
@@ -562,21 +689,6 @@ function board.press(s: State, key: string): boolean
 		KEYS[pressed](s)
 	end
 	return false
-end
-
--- ── the search ─────────────────────────────────────────────────────────────
-
-function board.search(s: State, query: string)
-	s.query = query
-	arrange(s)
-end
-
-function board.searched(s: State)
-	s.typing = false
-	local card = selected(s)
-	if s.query ~= "" and not (card and hit(s, card)) then
-		KEYS.n(s)
-	end
 end
 
 -- ── the mouse ──────────────────────────────────────────────────────────────
@@ -648,10 +760,10 @@ local function card_model(s: State, card: Card): any
 		id = card.id,
 		title = card.title,
 		sub = sub,
-		red = card.red,
-		wait = card.wait,
+		red = card.red and pieces(card.red, card.waits_for),
+		wait = card.wait and pieces(card.wait, card.waits_for),
 		review = card.review,
-		agent = agent and agent.name .. (if agent.state then "  " .. agent.state else ""),
+		agent = agent and { name = agent.name, active = agent.active },
 		desc = (card.desc or "") ~= "",
 		items = items,
 		tasks = tasks,
@@ -697,7 +809,7 @@ local function hints(s: State): { { string } }
 		{ "u", "u undo" },
 		{ "/", "/ search" },
 		{ "", "]r next red" },
-		{ "r", "r project" },
+		{ "tab", "Tab project" },
 		{ "!", if s.paused or s.pausing then "! go on" else "! stop all" },
 		{ "?", "? all keys" },
 	}
@@ -742,13 +854,12 @@ function board.model(s: State): any
 		repo = s.repo,
 		repos = s.repos,
 		need = s.need,
-		query = s.query,
-		typing = s.typing,
 		note = s.note,
 		problem = s.problem,
 		help = if s.help then HELP else nil,
 		hints = hints(s),
 		frames = s.frames,
+		focus = s.focus,
 	}
 	if workers then
 		local limit = s.limit or workers.limit

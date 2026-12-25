@@ -1,4 +1,4 @@
-# Space l: labels in use, a new one, on and off.
+# Space l: a row of Tern's menu turns a label on or off, and it opens again until Escape. The last row asks for a new label.
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
@@ -6,29 +6,34 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
 expect-node ".card.sel[aria-label='Let users pin a dashboard']"
 wait 100
 key Space
 key l
-expect-node ".menu[aria-label='Labels of Let users pin a dashboard']"
-wait 100
+expect-node ".tn-pk input[placeholder='Labels of Let users pin a dashboard']"
+type "new label"
+key Enter
+expect-node ".tn-pk input[placeholder='New label']"
 type "big ship"
-expect-node ".menu-row[aria-label='New label: big ship']"
 key Enter
-expect-node ".choice.on[aria-label='big ship']"
+expect-node ".tn-pk input[placeholder='Labels of Let users pin a dashboard']"
+expect-node ".card.sel .tag:nth-child(2)"
 type "QA"
-expect-node ".choice:last-child:nth-child(1)"
 key Enter
-expect-node ".choice.on[aria-label='QA']"
+expect-node ".card.sel .tag:nth-child(3)"
 wait 300
 shot labels
 type "big"
 key Enter
-expect-node ".app:not(:has(.choice[aria-label='big ship']))"
-key Control+g
-expect-node ".app:not(:has(.menu))"
-expect-node ".card.sel .tag:nth-child(2)"
+expect-node ".card.sel:not(:has(.tag:nth-child(3)))"
+wait 100
+key Escape
+wait 100
+key j
+key k
+expect-node ".card.sel[aria-label='Let users pin a dashboard'] .tag:nth-child(2)"
 wait 300
 shot after

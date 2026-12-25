@@ -6,6 +6,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
 expect-node ".card.sel[aria-label='Let users pin a dashboard']"
@@ -19,6 +20,7 @@ key f
 expect-node ".foot [role=status][aria-label*='is now in Deferred.  u undoes it']"
 expect-node ".sub[aria-label*='Deferred  ·  shop']"
 key /
+expect-node ".tn-pk"
 type "ticket list"
 key Enter
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
@@ -27,13 +29,12 @@ key Space
 key m
 expect-node ".moves .menu-row[aria-label='Blocked']"
 key b
-expect-node ".menu[aria-label='What holds Faster search in the ticket list?']"
-wait 100
+expect-node ".tn-pk input[placeholder='What holds Faster search in the ticket list?']"
 type "fail please"
 key Enter
 expect-node ".problem[aria-label*='the list is locked']"
 expect-node ".sub[aria-label*='In progress  ·  shop']"
-expect-node ".field:focus"
+expect-node ".tn-pk"
 wait 300
 shot failed
 key Meta+a

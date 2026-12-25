@@ -70,7 +70,7 @@ def board():
             "most": MOST_WORKERS,  # the highest limit
             "waits": held_back(),
         },
-        "lists": [{"name": name, "repo": repo_of(row)} for name, row in rows.items()],
+        "lists": [{"name": name, "repo": repo_of(row), "works": name != "personal"} for name, row in rows.items()],  # works: takes tasks for workers
     }
 
 
@@ -129,6 +129,7 @@ def card(name, row, issue, children, known):
     place = column(issue, children)
     red = needs_user(issue, children, place, known)
     wait = waits(issue, children, place, known)
+    holding_it = [*dropped_needs(issue, children, place, known), *needs(issue, children, place, known)]
     profile = wanted_profile(issue, row)
     pr = m.get("pr")
     starts = new_tasks(children) if place == "in_review" else []
@@ -144,6 +145,8 @@ def card(name, row, issue, children, known):
         "from": m.get("from"),
         "red": red,
         "wait": wait,
+        # the other cards that `red` and `wait` name as what holds this one
+        "waits_for": [{"id": key, "title": known[key]["title"]} for key in other_cards(holding_it, issue, known)],
         "review": m.get("review") if place == "in_review" and m.get("review") not in ON_GITHUB else None,
         # to ask before `dispatch go ID --yes QUESTION`
         "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
@@ -248,14 +251,12 @@ def needs_user(issue, children, place, known):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
-    if place not in ("deferred", "closed", "dropped") and (place != "in_review" or "below" in meta(issue)):
-        left = [issue, *still_needed(children, place, known)]
-        gone = []
-        for other in (other for i in left for other in unfinished(i, known)):
-            # dropping a card leaves the status of its tasks as it was
-            gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
-        if gone:
-            return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    if gone := dropped_needs(issue, children, place, known):
+        names = []
+        for other, title in zip(gone, titles(gone, issue, known), strict=True):
+            only_task = title != other["title"] and known[top(other, known)]["status"] != "dropped"
+            names.append(f"{other['title']} ({title})" if only_task else title)
+        return f"Waits for what was dropped: {', '.join(dict.fromkeys(names))}. Drop this too or remove the dependency"
     if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
         return ON_GITHUB[meta(issue)["review"]]
     if place == "in_review" and "review" not in meta(issue):
@@ -264,6 +265,39 @@ def needs_user(issue, children, place, known):
             return f"See why it is not done: {reason(undone) or 'no reason noted'}"
         return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
     return None
+
+
+def other_cards(issues, card, known):
+    """The ids of the cards these issues belong to, without `card`."""
+    return [key for key in dict.fromkeys(top(i, known) for i in issues) if key != card["id"]]
+
+
+def titles(issues, card, known):
+    """How `card` names what holds it: its own tasks, and of others the card."""
+    return [i["title"] if top(i, known) == card["id"] else known[top(i, known)]["title"] for i in issues]
+
+
+def dropped_needs(issue, children, place, known):
+    """What the card needs and will not get, as it was dropped."""
+    if place in ("deferred", "closed", "dropped") or (place == "in_review" and "below" not in meta(issue)):
+        return []
+    left = [issue, *still_needed(children, place, known)]
+    # dropping a card leaves the status of its tasks as it was
+    return [other for i in left for other in unfinished(i, known) if "dropped" in (other["status"], known[top(other, known)]["status"])]
+
+
+def needs(issue, children, place, known):
+    """What holds the card, without the normal order of its own tasks."""
+    if place in ("in_review", "closed", "dropped"):
+        return []
+    own = {issue["id"], *(c["id"] for c in children)}
+    left = still_needed(children, place, known)
+    # what a task needs inside the card is the normal order of the tasks or a question, which is red
+    needed = unfinished(issue, known) + [other for task in left for other in unfinished(task, known) if other["id"] not in own]
+    below = known.get(meta(issue).get("below"))
+    if below and place in WORKING and not needed and ending(issue) != "review" and children and not left:
+        needed.append(below)  # it is merged after that one
+    return needed
 
 
 def waits(issue, children, place, known):
@@ -276,19 +310,12 @@ def waits(issue, children, place, known):
         reasons.append("you were working on this")
     if issue["status"] == "blocked" and (why := reason(issue)):
         reasons.append(why)
-    own = {issue["id"], *(c["id"] for c in children)}
-    needed = unfinished(issue, known)
     told = bool(reasons)  # the reason on a blocked card is also that of its tasks
     for task in still_needed(children, place, known):
-        # what it needs inside the card is the normal order of the tasks or a question, which is red
-        needed += [other for other in unfinished(task, known) if other["id"] not in own]
         if task["status"] == "blocked" and not told and not unfinished(task, known):
             reasons.append(f"{task['title']}: {reason(task) or 'blocked, no reason noted'}")
-    below = known.get(meta(issue).get("below"))
-    if below and place in WORKING and not needed and ending(issue) != "review" and children and not still_needed(children, place, known):
-        needed.append(below)  # it is merged after that one
-    if needed:
-        reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))
+    if needed := needs(issue, children, place, known):
+        reasons.append("waits for " + ", ".join(dict.fromkeys(titles(needed, issue, known))))
     return "; ".join(reasons) or ("blocked, no reason noted" if place == "blocked" else None)
 
 
@@ -320,15 +347,16 @@ def working(issues):
 
 
 def agent(issues):
+    """The worker of the card; `active` while it works, or the user does with it."""
     issue = working(issues)
     if issue is None:
         return None
     m = meta(issue)
     if m.get("state") == "together":
         transcript = pair_session(issue)
-        return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
+        return {"name": "you + worker", "state": "together", "active": pair_lock(issue["id"]).held(), "transcript": transcript and str(transcript)}
     transcript = next(STATES.glob(f"*/sessions/*/{m['worker']}.jsonl"), None)
-    return {"name": m["worker"], "state": m.get("state"), "transcript": transcript and str(transcript)}
+    return {"name": m["worker"], "state": m.get("state"), "active": m.get("state") == "running", "transcript": transcript and str(transcript)}
 
 
 def moves(card):

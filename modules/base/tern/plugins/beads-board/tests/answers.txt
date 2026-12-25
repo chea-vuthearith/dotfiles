@@ -6,13 +6,14 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
+expect-node ".tn-pk"
 type "feedback from testing"
 key Enter
 expect-node ".card.sel[aria-label='Offline mode: feedback from testing']"
 wait 100
 key Space
 key a
-expect-node ".menu[aria-label='Form is lost when the phone restarts']"
+expect-node ".board-sheet[aria-label='Form is lost when the phone restarts']"
 wait 100
 type ", every time"
 key Enter
@@ -34,6 +35,7 @@ expect-node ".foot [role=status][aria-label*='is now in Open']"
 wait 300
 shot sent
 key /
+expect-node ".tn-pk"
 type "new sensor"
 key Enter
 expect-node ".card.sel[aria-label='Read the new sensor']"
@@ -43,7 +45,7 @@ key g
 expect-node ".foot [role=status][aria-label*='This question has no answer yet']"
 key Space
 key a
-expect-node ".menu[aria-label='Which port is the sensor on?']"
+expect-node ".board-sheet[aria-label='Which port is the sensor on?']"
 wait 100
 type "Port 3"
 key Enter

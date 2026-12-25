@@ -6,9 +6,13 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 key /
-type "sort"
+expect-node ".tn-pk"
+type "pinned tickets"
 key Enter
-key r
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+wait 100
+key Shift+Tab
+expect-node ".tab.on:nth-child(5)"
 expect-node ".card.sel[aria-label='Sort pinned tickets']"
 key Alt+w
 key b
@@ -20,7 +24,6 @@ plugins run plugin.beads-board.open
 wait 100
 expect-node ".card.sel[aria-label='Sort pinned tickets']"
 expect-node ".tab.on:nth-child(5)"
-expect-node ".card.hit"
 key j
 expect-node ".card:not(.sel)[aria-label='Sort pinned tickets']"
 key Escape

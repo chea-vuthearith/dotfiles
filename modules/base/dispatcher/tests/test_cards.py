@@ -104,6 +104,40 @@ class Table(unittest.TestCase):
         self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["o"]), other | {"status": "closed"}), (None, None))
         self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["b"]), issue("b", "open", "e")), (None, None))
 
+    def test_the_cards_it_waits_for(self):
+        other, held = issue("o", "open", type="epic"), issue("n", "planned", "o")
+        links = [{"id": "o", "title": "O"}]
+
+        def shown(*issues):
+            card = made(*issues)["e"]
+            return card["red"] or card["wait"], card["waits_for"]
+
+        for needing in (
+            [epic("open", GO, dependencies=[{"type": "blocks", "depends_on_id": "o"}])],
+            [epic("open", GO), issue("a", "open", "e", needs=["n"])],
+            [epic("open", GO), issue("a", "open", "e", needs=["n", "o"]), issue("b", "open", "e", needs=["o"])],
+        ):
+            self.assertEqual(shown(*needing, other, held), ("waits for O", links))
+        two = issue("a", "open", "e", needs=["n", "p"]), issue("p", "open")
+        self.assertEqual(shown(epic("open", GO), *two, other, held), ("waits for O, P", [*links, {"id": "p", "title": "P"}]))
+        inside = issue("a", "open", "e", needs=["b"]), issue("b", "open", "e")
+        self.assertEqual(shown(epic("open", GO), *inside), (None, []))
+        dropped = "Waits for what was dropped: {}. Drop this too or remove the dependency".format
+        needing = epic("open", GO), issue("a", "open", "e", needs=["n"])
+        self.assertEqual(shown(*needing, other | {"status": "dropped"}, held), (dropped("O"), links))
+        self.assertEqual(shown(*needing, other, held | {"status": "dropped"}), (dropped("N (O)"), links))
+        own = issue("a", "open", "e", needs=["b"]), issue("b", "dropped", "e")
+        self.assertEqual(shown(epic("open", GO), *own), (dropped("B"), []))
+
+    def test_the_worker_is_active_only_while_something_works(self):
+        def active(state):
+            metadata = {"worker": "a-1", "since": 1} | ({"state": state} if state else {})
+            return made(epic("open", GO), issue("a", "in_progress", "e", metadata=metadata))["e"]["agent"]["active"]
+
+        self.assertTrue(active("running"))
+        for state in ("waiting", "parked", "paused", None):
+            self.assertFalse(active(state), state)
+
     def test_red_when_what_it_needs_was_dropped(self):
         def red(*names):
             return f"Waits for what was dropped: {', '.join(names)}. Drop this too or remove the dependency"
@@ -193,7 +227,7 @@ class Table(unittest.TestCase):
         self.assertEqual(card["tags"], ["nice"])
         self.assertEqual({t["id"]: t["state"] for t in card["tasks"]}, {"a": "in_progress", "deep": "open", "q": "mine"})
         self.assertEqual([(i["id"], i["from"], i["says"], i["verdict"]) for i in card["items"]], [("q", None, "Q\n\n1 or 2?", None), ("f", "tester", "F", "fix")])
-        self.assertEqual(card["agent"], {"name": "a-1", "state": "running", "transcript": None})
+        self.assertEqual(card["agent"], {"name": "a-1", "state": "running", "active": True, "transcript": None})
         self.assertEqual(card["comments"], [{"who": "user", "when": "now", "text": "a\nb"}])
 
     def test_which_questions_take_an_answer(self):
