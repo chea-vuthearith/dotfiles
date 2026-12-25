@@ -319,7 +319,7 @@ def paused():
 def own_pull_request(issue, row):
     """The open or merged pull request of the card, if it is the user's."""
     m = meta(issue)
-    fields = ("-R", row["source"], "--json", "number,state,isDraft,author")
+    fields = ("-R", row["source"], "--json", "number,state,isDraft,author,headRefOid")
     if not on_github(row):
         return None
     if "branch" in m:
@@ -329,6 +329,13 @@ def own_pull_request(issue, row):
     else:
         return None
     return next((pr for pr in found if pr["author"]["login"] == OWNER and pr["state"] != "CLOSED"), None)
+
+
+def holds(pr, folder):
+    """Whether the pull request has the last commit of the branch."""
+    # GitHub may have updated the branch before the merge and deleted it after; this ref stays
+    git(folder, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
+    return not git(folder, "rev-list", "--max-count=1", f"{pr['headRefOid']}..HEAD")
 
 
 def released(epic):
@@ -2197,11 +2204,14 @@ class Dispatcher:
         goal = meta(epic)["go"]
         branch = meta(epic)["branch"]
         base = meta(epic)["base"]
-        if not on_github(epic["repo"]) or not git(folder, "log", "--oneline", f"origin/{base}..HEAD"):
+        if not on_github(epic["repo"]):
             return self.to_review(epic)
 
         if "merged" not in meta(epic):
             pr = own_pull_request(epic, epic["repo"])
+            merged = pr is not None and pr["state"] == "MERGED"
+            if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder)):
+                return self.to_review(epic)
             if pr is None:
                 git(folder, "push", "--set-upstream", "origin", branch)
                 return self.add_fix(epic, "Open the draft PR", f"The branch {branch} is pushed but has no PR.")
@@ -2212,6 +2222,9 @@ class Dispatcher:
                     return self.to_review(epic)
                 if not self.merge(epic, folder, children, branch, base):
                     return None
+                pr = own_pull_request(epic, epic["repo"]) or pr  # somebody may have merged an older commit during the checks
+            if pr["state"] == "MERGED" and not holds(pr, folder):
+                return self.add_fix(epic, "Open a draft PR for the new commits", f"#{pr['number']} of the branch {branch} is merged already, without the last commits of the branch. Fetch, merge origin/{branch} if it still exists and then origin/{base} into the branch, push it, and open a new draft PR from it into {base} that describes only what #{pr['number']} did not have. {KEEP_BOTH}")
             self.update(epic, merged=1)
 
         if goal == "deploy":

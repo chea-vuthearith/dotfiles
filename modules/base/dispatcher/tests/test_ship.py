@@ -30,7 +30,7 @@ STUBS = {
     "gh": """
 echo "gh $*" >>"$CALLS"
 if [[ "$1 $2" == "pr list" ]]; then
-  echo '[{"number": 12, "state": "OPEN", "isDraft": true, "author": {"login": "chea-vuthearith"}}]'
+  cat "$THROWAWAY/prs.json"
 fi""",
     "hostname": "echo server",
     "deploy-main": """
@@ -119,12 +119,71 @@ class Ship(unittest.TestCase):
             path.unlink(missing_ok=True)
         CALLS.write_text("")
         (THROWAWAY / "telegram-send.log").write_text("")
+        self.pull_requests((12, "OPEN", ""))
         self.project()
         self.epic = self.reviewable()
 
     def project(self, source=dispatcher.DEPLOY_REPO, ending="merge"):
         (LIST / "source").write_text(f"{source}\n")
         (LIST / "settings.json").write_text(json.dumps({"ending": ending}))
+
+    def pull_requests(self, *found):
+        (THROWAWAY / "prs.json").write_text(json.dumps([
+            {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head} for number, state, head in found
+        ]))
+
+    def merged_on_github(self, updated=False, squash=True):
+        """Somebody merges #12 there. `updated`: after a commit on the branch that this machine does not have."""
+        folder = show(self.epic)["metadata"]["worktree"]
+        branch = show(self.epic)["metadata"]["branch"]
+        dispatcher.git(folder, "push", "-q", "origin", branch)
+        clone = THROWAWAY / f"clone-{self.epic}"
+        dispatcher.sh("git", "clone", "-q", str(THROWAWAY / "remote.git"), str(clone))
+        self.addCleanup(shutil.rmtree, clone)
+        dispatcher.git(clone, "switch", "-q", branch)
+        if updated:
+            dispatcher.git(clone, "commit", "-q", "--allow-empty", "-m", "updated on GitHub")
+        head = dispatcher.git(clone, "rev-parse", "HEAD")
+        dispatcher.git(clone, "push", "-q", "--force", "origin", "HEAD:refs/pull/12/head", f":{branch}")
+        dispatcher.git(clone, "switch", "-q", "main")
+        if squash:
+            dispatcher.git(clone, "merge", "-q", "--squash", head)
+            dispatcher.git(clone, "commit", "-q", "-m", "squashed")
+        else:
+            dispatcher.git(clone, "merge", "-q", "--no-ff", "--no-edit", head)
+        dispatcher.git(clone, "push", "-q", "origin", "main")
+        dispatcher.git(REPO, "fetch", "-q", "origin", "main")
+        self.pull_requests((12, "MERGED", head))
+        return head
+
+    def change(self, finish):
+        """The user plans a change on the card, and it is built and reviewed."""
+        self.dispatch("plan", self.epic, "-")
+        task = bd("create", "change", "--parent", self.epic, "-s", "planned", "--silent")
+        bd("update", self.epic, "-s", "planned")
+        self.assertIn("released", self.dispatch("go", self.epic, finish))
+        self.commit("change")
+        bd("update", task, "-s", "closed")
+        bd("update", self.epic, "--set-metadata", "reviewed=" + self.head())
+
+    def commit(self, name):
+        folder = Path(show(self.epic)["metadata"]["worktree"])
+        (folder / f"{self.epic}-{name}.txt").write_text(name)
+        dispatcher.git(folder, "add", ".")
+        dispatcher.git(folder, "commit", "-q", "-m", name)
+
+    def new_pull_request_task(self):
+        return [i for i in dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all", "--limit", "0") if i["title"] == "Open a draft PR for the new commits"]
+
+    def assert_waits_for_a_new_pull_request(self):
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"].get("merged")), ("open", None))
+        self.assertTrue(Path(issue["metadata"]["worktree"]).is_dir())
+        [task] = self.new_pull_request_task()
+        self.assertEqual(task["status"], "open")
+        self.assertIn("#12", task["description"])
+        self.assertEqual(self.calls("start"), [])
+        return task["id"]
 
     def reviewable(self):
         """A finished feature in review, with a commit on its branch."""
@@ -290,6 +349,59 @@ class Ship(unittest.TestCase):
         self.look()
         self.assertEqual((show(self.epic)["status"], folder.exists()), ("closed", False))
         self.assertEqual((len(self.comments()), self.calls("start")), (1, ["start"]))
+
+    # ------------------------------------------------ merged on GitHub
+
+    def test_new_commits_on_a_merged_card_get_their_own_pull_request(self):
+        for finish, end in (("review", "in_review"), ("merge", "closed"), ("deploy", "closed")):
+            for updated in (False, True):
+                with self.subTest(finish=finish, updated=updated):
+                    CALLS.write_text("")
+                    self.epic = self.reviewable()
+                    old = self.merged_on_github(updated)
+                    self.change(finish)
+                    self.look()
+                    task = self.assert_waits_for_a_new_pull_request()
+                    folder = show(self.epic)["metadata"]["worktree"]
+                    dispatcher.git(folder, "fetch", "-q", "origin")
+                    dispatcher.git(folder, "merge", "-q", "--no-edit", "origin/main")
+                    self.pull_requests((13, "OPEN", self.head()), (12, "MERGED", old))
+                    bd("update", task, "-s", "closed")
+                    bd("update", self.epic, "--set-metadata", "reviewed=" + self.head())
+                    self.look()
+                    issue = show(self.epic)
+                    self.assertEqual((issue["status"], issue["metadata"]["pr"]), (end, 13))
+                    self.assertEqual(len(self.new_pull_request_task()), 1)
+                    self.assertEqual(len(self.calls("gh pr merge")), finish != "review")
+
+    def test_a_merged_card_with_everything_closes(self):
+        for finish in dispatcher.FINISH:
+            for squash in (True, False):
+                for updated in (False, True):
+                    with self.subTest(finish=finish, squash=squash, updated=updated):
+                        self.epic = self.reviewable()
+                        self.merged_on_github(updated, squash)
+                        bd("update", self.epic, "-s", "open", "--set-metadata", f"go={finish}", "--set-metadata", "reviewed=" + self.head())
+                        self.look()
+                        self.assertEqual((show(self.epic)["status"], show(self.epic)["metadata"].get("merged")), ("closed", 1))
+                        self.assertEqual(self.new_pull_request_task(), [])
+
+    def test_an_older_commit_merged_during_the_checks_does_not_close_the_card(self):
+        self.merged_on_github()
+        merged = (THROWAWAY / "prs.json").read_text()
+        self.pull_requests((12, "OPEN", ""))
+        self.commit("late")
+        bd("update", self.epic, "-s", "open", "--set-metadata", "go=merge", "--set-metadata", "reviewed=" + self.head())
+        real = dispatcher.sh
+
+        def sh(*argv, **options):
+            if argv[:3] == ("gh", "pr", "merge"):  # gh only warns that it is merged already
+                (THROWAWAY / "prs.json").write_text(merged)
+            return real(*argv, **options)
+
+        with patch.object(dispatcher, "sh", sh):
+            self.look()
+        self.assert_waits_for_a_new_pull_request()
 
     # ------------------------------------------------ merge conflicts
 
