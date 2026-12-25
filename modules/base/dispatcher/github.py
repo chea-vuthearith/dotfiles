@@ -1,9 +1,9 @@
-"""What GitHub says about the user's own pull requests whose cards are in In review."""
+"""What GitHub says about the user's own pull requests: what those of cards in In review wait for, and which have no card."""
 
 import json
 from typing import NamedTuple
 
-from dispatcher import OWNER, CommandError, merges, meta, settings_of, sh
+from dispatcher import OWNER, CommandError, bd, bd_json, closed_by_drop, merges, meta, metadata, settings_of, sh, stack_of
 
 PULL_REQUEST = """
   number state isDraft reviewDecision headRefOid
@@ -13,6 +13,17 @@ PULL_REQUEST = """
   reviews(last: 20) { nodes { submittedAt author { login __typename } } }
   comments(last: 20) { nodes { createdAt author { login __typename } } }
   timelineItems(last: 20, itemTypes: LABELED_EVENT) { nodes { ... on LabeledEvent { createdAt actor { login __typename } label { name } } } }
+"""
+OPEN_ONES = f"""
+  query($search: String!, $after: String) {{
+    search(type: ISSUE, first: 50, query: $search, after: $after) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ ... on PullRequest {{
+        title url baseRefName headRefName isCrossRepository author {{ login }}
+        repository {{ nameWithOwner defaultBranchRef {{ name }} }} {PULL_REQUEST}
+      }} }}
+    }}
+  }}
 """
 
 
@@ -60,7 +71,7 @@ def read(card, pr):
         state = "merged" if passed else "open"
     elif state == "closed":
         # `dispatch go` opens one again that only a drop closed
-        by_drop = str(meta(card).get("closed_pr")) == str(pr["number"])
+        by_drop = str(pr["number"]) in closed_by_drop(card)
         state, label = ("open", None) if by_drop else ("closed", "closed")
     else:
         label = waits_for(card, pr, people, passed, failed)
@@ -97,3 +108,99 @@ def newest(card, pr, people, fail):
 
 def by_other(who, people):
     return who is not None and who["login"] != OWNER and (who["__typename"] != "Bot" or who["login"] in people)
+
+
+# ---------------------------------------------------- pull requests without a card
+
+
+class Adopted(NamedTuple):
+    list: str
+    card: dict | None  # the one that gets them; None: a new one
+    prs: list  # those without a card, the lowest of the stack first
+    fields: dict  # metadata
+
+    def column(self):
+        return "deferred" if all(pr["isDraft"] for pr in self.prs) else "in_review"
+
+    def text(self):
+        what = f"added to {self.card['id']}" if self.card else f"new card in {self.column().replace('_', ' ').capitalize()}"
+        return "\n".join([f"{self.list}: {what}", *(f"  #{pr['number']}{' (draft)' if pr['isDraft'] else ''} {pr['title']}" for pr in self.prs)])
+
+    def save(self):
+        if self.card:
+            bd(self.list, "update", self.card["id"], *metadata(self.card, self.fields))
+            return
+        column = self.column()
+        fields = {key: value for key, value in self.fields.items() if value is not None}
+        if column == "deferred":
+            fields["from"] = "in_review"  # where it goes when he takes it up again
+        elif label := read({"list": self.list}, self.prs[0]).label:
+            fields["review"] = label
+        many = f" (stack of {len(self.prs)})" if len(self.prs) > 1 else ""
+        desc = "\n".join(f"- {pr['title']}: {pr['url']}" for pr in self.prs)
+        bd(
+            self.list, "create", f"--title={self.prs[0]['title']}{many}", "--type", "epic", "--status", column,
+            "--metadata", json.dumps(fields), "--body-file", "-", "--silent", stdin=desc,
+        )
+
+
+def without_card(rows):
+    """The user's open pull requests in the repos of these lists that have no card. A stack is one card."""
+    prs = open_ones(rows)  # before the cards: a worker's card knows its branch before the pull request exists
+    return [new for name in rows if prs[name] for new in missing(name, prs[name])]
+
+
+def open_ones(rows):
+    names = {row["source"].lower(): name for name, row in rows.items()}
+    found = {name: [] for name in rows}
+    search = " ".join(["is:pr is:open", f"author:{OWNER}", *(f"repo:{source}" for source in names)])
+    after = []
+    while True:
+        page = json.loads(sh("gh", "api", "graphql", "-f", f"query={OPEN_ONES}", "-f", f"search={search}", *after, timeout=60))["data"]["search"]
+        for pr in page["nodes"]:
+            name = names.get(pr["repository"]["nameWithOwner"].lower())
+            if name and pr["author"] and pr["author"]["login"] == OWNER:
+                found[name].append(pr)
+        if not page["pageInfo"]["hasNextPage"]:
+            return found
+        after = ["-f", f"after={page['pageInfo']['endCursor']}"]
+
+
+def missing(name, prs):
+    numbers, branches, joinable = set(), set(), {}
+    for issue in bd_json(name, "list", "--all", "--limit", "0"):
+        m = meta(issue)
+        own = [str(m["pr"]), *stack_of(issue)] if "pr" in m else []
+        numbers.update(own)
+        if "branch" in m:
+            if issue["status"] != "closed":
+                branches.add(m["branch"])
+        elif issue["status"] not in ("closed", "dropped"):
+            joinable |= dict.fromkeys(own, issue)
+    new = {str(pr["number"]) for pr in prs if str(pr["number"]) not in numbers and (pr["isCrossRepository"] or pr["headRefName"] not in branches)}
+    # one that the dispatcher built is a card of its own and splits the stack
+    found = []
+    for stack in stacks([pr for pr in prs if str(pr["number"]) in new | joinable.keys()]):
+        fresh = [pr for pr, _ in stack if str(pr["number"]) in new]
+        if not fresh:
+            continue
+        card = next((joinable[key] for pr, _ in stack if (key := str(pr["number"])) in joinable), None)
+        order = [str(meta(card)["pr"]), *stack_of(card)] if card else []
+        for pr, below in stack:
+            if (key := str(pr["number"])) in new:
+                there = [order.index(str(other["number"])) for other, _ in stack if str(other["number"]) in order]
+                order.insert(order.index(below) + 1 if below in order else min(there, default=0), key)
+        found.append(Adopted(name, card, fresh, {"pr": int(order[0]), "stack": " ".join(order[1:]) or None}))
+    return found
+
+
+def stacks(prs):
+    """The pull requests that are built on each other, each with the number of the one below it, the lowest first."""
+    heads = {pr["headRefName"]: pr for pr in prs if not pr["isCrossRepository"] and pr["headRefName"] != (pr["repository"]["defaultBranchRef"] or {}).get("name")}
+    found = {}
+    for pr in sorted(prs, key=lambda pr: pr["number"]):
+        down = [pr]
+        while (below := heads.get(down[-1]["baseRefName"])) and below not in down:
+            down.append(below)
+        found.setdefault(down[-1]["number"], []).append((len(down), pr, str(down[1]["number"]) if len(down) > 1 else None))
+    return [[(pr, below) for _, pr, below in sorted(stack, key=lambda one: one[0])] for stack in found.values()]

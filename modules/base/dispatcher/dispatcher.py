@@ -32,6 +32,8 @@
   dispatch profile [LIST | EPIC [NAME | --clear]]
                                     show, set or clear the omp profile of a project (`bd lists` has the names) or of one
                                     feature; a feature without one uses its project's, a project without one `default`
+  dispatch adopt LIST... [--yes]    the user's own open pull requests in these projects that have no card: what would be made for
+                                    them. With --yes it is made, and from then on each new pull request gets a card by itself
   dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
                                     restart; a merge or deploy that runs is finished. `plan` and `pair` go on
   dispatch resume                   ends the pause: the stopped workers go on first, in their old order
@@ -72,6 +74,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
   card          review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
                 look = 1: he has to look although the pull request is no draft any more;
+                stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
+                merged, the next one takes its place;
+                closed_pr = the pull requests that a drop closed;
                 seen = the number of the pull request and the time of the newest thing somebody else did there;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
@@ -254,6 +259,17 @@ def settings_of(name):
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def change_settings(name, **fields):
+    """None removes one."""
+    folder = list_folder(name)
+    with (folder.parent / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        settings = {key: value for key, value in {**settings_of(name), **fields}.items() if value is not None}
+        new = folder / "settings.json.new"
+        new.write_text(json.dumps(settings, indent=2) + "\n")
+        new.replace(folder / "settings.json")
+
+
 def merges(name):
     """Whether the user's go on a card in review merges its pull request."""
     return settings_of(name).get("ending") == "merge"
@@ -399,6 +415,15 @@ def own(found):
 
 def own_pull_request(issue, row):
     return own(pull_requests(issue, row))
+
+
+def stack_of(issue):
+    """The numbers of the pull requests that come after its own."""
+    return str(meta(issue).get("stack", "")).split()
+
+
+def closed_by_drop(issue):
+    return str(meta(issue).get("closed_pr", "")).split()
 
 
 def closed_pull_request(issue, found):
@@ -610,16 +635,7 @@ def profile_command(args):
 
 def project_profile(name, change):
     if change:
-        folder = list_folder(name)
-        with (folder.parent / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            settings = settings_of(name)
-            settings.pop("profile", None)
-            if change != "--clear":
-                settings["profile"] = known_profile(change)
-            new = folder / "settings.json.new"
-            new.write_text(json.dumps(settings, indent=2) + "\n")
-            new.replace(folder / "settings.json")
+        change_settings(name, profile=None if change == "--clear" else known_profile(change))
     print(f"{name}  {lists()[name]['profile']}")
     return ring_command() if change else 0
 
@@ -774,7 +790,7 @@ def approve(found, yes, hosts=()):
     merge = merges(name)
     other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request."
     # only what a drop closed; somebody who closed it by hand meant it
-    if closed and (closed["author"]["login"] != OWNER or str(closed["number"]) != str(meta(epic).get("closed_pr"))):
+    if closed and (closed["author"]["login"] != OWNER or str(closed["number"]) not in closed_by_drop(epic)):
         sys.exit(f"dispatch: the pull request of {key}, #{closed['number']}, is closed, so nothing is done. Open it again on GitHub and approve the card again. {other_way}")
     if pr is None or (pr["state"] == "MERGED" and not merge):
         sys.exit(f"dispatch: {key} has no open pull request of yours; when nothing is left to do, close it with: bd @{name} close {key}")
@@ -797,7 +813,8 @@ def approve(found, yes, hosts=()):
             sh("gh", "pr", "reopen", str(pr["number"]), "-R", row["source"])
         except CommandError as error:
             sys.exit(f"dispatch: the pull request of {key}, #{pr['number']}, is closed and could not be opened again, so nothing is done. Open it again on GitHub and approve the card again. {other_way}\n{error}")
-    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "look", "closed_pr")) | {"pr": pr["number"]}
+    still_closed = [number for number in closed_by_drop(epic) if number in stack_of(epic)]
+    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "look")) | {"pr": pr["number"], "closed_pr": " ".join(still_closed) or None}
     if not merge:
         if pr["isDraft"]:
             sh("gh", "pr", "ready", str(pr["number"]), "-R", row["source"])
@@ -1321,6 +1338,36 @@ def quick(finish, words):
     return ring_command()
 
 
+def adopt(words):
+    import github  # it imports this module
+
+    names = [word for word in words if word != "--yes"]
+    known = lists()
+    if not names:
+        sys.exit("usage: dispatch adopt LIST... [--yes]")
+    for name in names:
+        if name not in known or not on_github(known[name]):
+            sys.exit(f"dispatch: there is no list {name} with a repo on GitHub, only {', '.join(key for key, row in known.items() if on_github(row))}")
+    yes = "--yes" in words
+    lock = Lock("adopt")
+    lock.take(wait=True)
+    try:
+        found = github.without_card({name: known[name] for name in names})
+        for new in found:
+            print(new.text())
+            if yes:
+                new.save()
+    finally:
+        lock.free()
+    if not yes:
+        print(("Nothing is made yet. To make it" if found else "Every open pull request of yours has a card. To keep it so") + f": dispatch adopt {' '.join(names)} --yes")
+        return 0
+    for name in names:
+        change_settings(name, adopt=True)
+    print(f"{len(found)} saved. From now on new pull requests in {', '.join(names)} get a card by themselves.")
+    return ring_command()
+
+
 def status():
     if since := paused():
         print(since)
@@ -1516,6 +1563,7 @@ class Dispatcher:
         self.ended = {}  # worker -> its last text, not handled yet
         self.refused = {}  # issue id -> (starts that failed in a row, the last error)
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
+        self.adopting = {}  # this service's lists where every pull request of the user gets a card
         self.in_review = []  # this service's cards in review that have a pull request
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
@@ -1659,10 +1707,13 @@ class Dispatcher:
             return self.look_again(time.time() + 5)
         waiting = []
         self.in_review = []
+        self.adopting = {}
         for name, row in lists().items():
             if paused():
                 return None
             try:
+                if on_github(row) and owner({}, row) == PROFILE and self.adopts(name):
+                    self.adopting[name] = row
                 waiting += self.read(name, row)
             except CommandError as error:
                 log(f"{name}: {error}")
@@ -1672,14 +1723,39 @@ class Dispatcher:
         if not waiting and not self.busy:
             self.rest()
 
+    def adopts(self, name):
+        try:
+            return settings_of(name).get("adopt")
+        except ValueError as error:
+            log(f"{name}: settings.json: {error}")
+            return False
+
+    def adopt(self):
+        """Gives the user's new pull requests a card."""
+        import github  # it imports this module
+
+        lock = Lock("adopt")
+        if not lock.take():
+            return
+        try:
+            for new in github.without_card(self.adopting):
+                log(new.text())
+                new.save()
+        except (CommandError, ValueError, KeyError) as error:
+            log(f"new pull requests not read: {error!r}")
+        finally:
+            lock.free()
+
     def follow_pull_requests(self):
         """Brings the cards in review up to date with GitHub."""
         import github  # it imports this module
 
-        if not self.in_review:
+        if not self.in_review and not self.adopting:
             return
         if time.time() >= self.poll_at:
             self.poll_at = time.time() + POLL
+            if self.adopting:
+                self.adopt()
             try:
                 found = github.poll(self.in_review)
             except (CommandError, ValueError, KeyError) as error:  # the last two: a broken settings.json
@@ -1698,12 +1774,17 @@ class Dispatcher:
         if now["status"] != "in_review" or meta(now) != meta(card):  # the user did something meanwhile
             return
         label = found.label
+        if found.state != "open" and (rest := stack_of(card)):
+            log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
+            self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, look=None)
+            self.poll_at = time.time()
+            return
         if found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
             if self.close_merged(card, found.pr):
                 return
             label = "unmerged"
         fields = {"review": label, "seen": found.seen}
-        if found.pr["state"] == "MERGED" and "merged" not in meta(card):
+        if found.pr["state"] == "MERGED" and "merged" not in meta(card) and not stack_of(card):
             fields["merged"] = 1  # what is built on it does not wait for QA
         if changed := {key: value for key, value in fields.items() if meta(card).get(key) != value}:
             log(f"{card['id']}: #{found.pr['number']} on GitHub: {changed}")
@@ -1893,13 +1974,16 @@ class Dispatcher:
             return self.look_again(at)
         if issue["status"] != "dropped":  # its merge or deploy ended after the drop and closed it
             return self.update(issue, close_pr_at=None)
-        pr = own_pull_request(issue, row)
+        found = [own_pull_request(issue, row), *(own_pull_request({"metadata": {"pr": number}}, row) for number in stack_of(issue))]
         if self.fresh(issue)["status"] != "dropped":  # he took it back meanwhile
             return None
-        if pr and pr["state"] == "OPEN":
-            log(f"{issue['id']}: closes #{pr['number']}")
-            self.update(issue, closed_pr=pr["number"])  # approve() opens only this one again
-            sh("gh", "pr", "close", str(pr["number"]), "-R", row["source"])
+        numbers = [str(pr["number"]) for pr in found if pr and pr["state"] == "OPEN"]
+        if numbers:
+            log(f"{issue['id']}: closes {', '.join(f'#{number}' for number in numbers)}")
+            # approve() opens only these again
+            self.update(issue, closed_pr=" ".join(dict.fromkeys([*closed_by_drop(issue), *numbers])))
+        for number in numbers:
+            sh("gh", "pr", "close", number, "-R", row["source"])
         self.update(issue, close_pr_at=None)
 
     # ------------------------------------------------ stuck features
@@ -2923,7 +3007,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume", "workers")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume", "workers", "adopt")
 
 
 def main():
@@ -2970,6 +3054,8 @@ def command():
             return quick(finish, text)
         case ["profile", *args] if len(args) < 3:
             return profile_command(args)
+        case ["adopt", *words]:
+            return adopt(words)
         case ["pause"]:
             return pause_command()
         case ["resume"]:

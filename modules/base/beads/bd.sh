@@ -7,7 +7,8 @@
 # checkout's path without one), `checkout` (the main checkout on the server, if it has one) and `settings.json` (`profile`:
 # the omp profile its work runs on, set with `dispatch profile`; `ending`: `merge` when the user's go on a card in review merges;
 # `qa`: the labels of its QA on GitHub, `{"pass": ..., "fail": ...}`, without them a merged card is closed at once;
-# `people`: the bots whose reviews and comments count like a coworker's).
+# `people`: the bots whose reviews and comments count like a coworker's; `adopt`: every open pull request of the user gets a
+# card, set with `dispatch adopt`).
 
 die() {
   echo "bd: $*" >&2
