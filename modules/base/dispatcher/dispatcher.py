@@ -2026,7 +2026,7 @@ class Dispatcher:
 
     def stop_quick(self, epic, issue):
         self.update(issue, "--status", "blocked", **self.forget())
-        self.to_review(epic)
+        self.to_review(epic, unfinished=True)
 
     # ------------------------------------------------ starting
 
@@ -2274,8 +2274,8 @@ class Dispatcher:
         return bd_json(epic["list"], "list", "--parent", epic["id"], "--all", "--limit", "0")
 
     def finish_steps(self, epic, folder):
-        """A task can be added at any time, also during the checks, the merge and the deploy. Then this stops, and the next
-        round starts the task."""
+        """A task can be added at any time, also during the push, the checks, the merge and the deploy. Then this stops, and
+        the next round starts the task."""
         children = self.tasks(epic)
         if not released(epic) or not finished(children):
             return None
@@ -2318,10 +2318,11 @@ class Dispatcher:
         force = ["--force"] if finished(self.tasks(epic)) else []
         return self.update(epic, "--status", "closed", *force, worktree=None, auto=None, deploy=None)
 
-    def to_review(self, epic):
-        """Unless the user took the card back or changed how it ends meanwhile."""
+    def to_review(self, epic, unfinished=False):
+        """Unless the user took the card back, changed how it ends or added a task meanwhile. `unfinished`: also with tasks
+        that are left."""
         now = self.fresh(epic)
-        if released(now) and meta(now)["go"] == meta(epic)["go"]:
+        if released(now) and meta(now)["go"] == meta(epic)["go"] and (unfinished or finished(self.tasks(epic))):
             self.update(epic, "--status", "in_review")
 
     def merge(self, epic, folder, children, branch, base):

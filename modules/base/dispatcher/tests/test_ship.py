@@ -643,6 +643,86 @@ class Ship(unittest.TestCase):
         self.assertEqual(task["status"], "open")
         return task["id"]
 
+    def assert_late_is_started(self):
+        self.assertEqual(show(self.epic)["status"], "open")
+        with patch.object(self.loop, "fill") as fill:
+            self.look()
+        self.assertEqual([start["issue"]["id"] for start in fill.call_args.args[0]], [self.late])
+
+    def late_goes_to_review(self):
+        self.assert_late_is_started()
+        self.work_on_late()
+        self.look_until_review()
+        self.assertEqual(show(self.epic)["status"], "open")
+        self.look()
+        self.assertEqual(show(self.epic)["status"], "in_review")
+
+    def test_a_task_added_during_the_push_is_started(self):
+        for release in (None, "review"):
+            with self.subTest(release=release):
+                self.epic = self.reviewable()
+                self.pull_requests((12, "OPEN", self.head()))
+                self.release("review")
+                self.during(("git", "push"), lambda: self.add_late(release))
+                self.late_goes_to_review()
+
+    def test_a_task_added_to_a_feature_without_commits_is_started(self):
+        for release in (None, "merge"):
+            with self.subTest(release=release):
+                self.epic = self.reviewable()
+                dispatcher.git(show(self.epic)["metadata"]["worktree"], "reset", "-q", "--hard", "origin/main")
+                self.pull_requests()
+                self.release("merge")
+                self.during(("gh", "pr", "list"), lambda: self.add_late(release))
+                self.assert_late_is_started()
+                bd("update", self.late, "-s", "closed")
+                if release:  # without it nothing new is there to review
+                    self.look_until_review()
+                self.look()
+                self.assertEqual(show(self.epic)["status"], "in_review")
+
+    def test_a_task_added_to_a_feature_that_is_not_on_github_is_started(self):
+        self.project(source="repo")
+        for release in (None, "review"):
+            with self.subTest(release=release):
+                self.epic = self.reviewable()
+                self.release("review")
+                real, left = self.loop.tasks, [release]
+
+                def tasks(epic):
+                    found = real(epic)
+                    if left:
+                        self.add_late(left.pop())
+                    return found
+
+                with patch.object(self.loop, "tasks", tasks):
+                    self.look()
+                self.assertEqual(left, [])
+                self.late_goes_to_review()
+
+    def test_a_finished_feature_goes_to_review_after_one_push(self):
+        self.pull_requests((12, "OPEN", self.head()))
+        self.release("review")
+        pushes, real = [], dispatcher.sh
+
+        def sh(*argv, **options):
+            if argv[:2] == ("git", "push"):
+                pushes.append(argv)
+            return real(*argv, **options)
+
+        with patch.object(dispatcher, "sh", sh):
+            self.look()
+            self.look()
+        self.assertEqual((show(self.epic)["status"], len(pushes)), ("in_review", 1))
+
+    def test_a_blocked_quick_task_goes_to_review(self):
+        bd("update", self.epic, "--add-label", "quick")
+        self.release("review")
+        self.add_late()
+        task = show(self.late) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        self.loop.settle(task, f"blocked {self.late}", None)
+        self.assertEqual((show(self.epic)["status"], show(self.late)["status"]), ("in_review", "blocked"))
+
     def test_a_task_added_during_the_checks_is_in_the_same_merge(self):
         for finish in ("merge", "deploy"):
             with self.subTest(finish):
