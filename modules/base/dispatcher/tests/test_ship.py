@@ -39,6 +39,9 @@ elif [[ "$1 $2" == "pr close" || "$1 $2" == "pr reopen" ]]; then
   echo "$prs" >"$THROWAWAY/prs.json"
 fi""",
     "hostname": "echo server",
+    "run-test": """
+echo "check-$*" >>"$CALLS"
+[[ $1 != broken ]]""",
     "deploy-main": """
 host=${1:-server}
 echo "deploy-main $host" >>"$CALLS"
@@ -135,7 +138,7 @@ class Ship(unittest.TestCase):
 
     def pull_requests(self, *found):
         (THROWAWAY / "prs.json").write_text(json.dumps([
-            {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head} for number, state, head in found
+            {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head, "baseRefName": "main"} for number, state, head in found
         ]))
 
     def merged_on_github(self, updated=False, how="squash"):
@@ -520,6 +523,26 @@ class Ship(unittest.TestCase):
         self.assertEqual((show(self.epic)["status"], folder.exists()), ("closed", False))
         self.assertEqual((len(self.comments()), self.calls("start")), (1, ["start"]))
 
+    def test_a_merged_card_waits_for_qa(self):
+        (LIST / "settings.json").write_text(json.dumps({"ending": "merge", "qa": {"pass": "good", "fail": "bad"}}))
+        self.merged_on_github()
+        self.release("merge")
+        self.look()
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"]["review"]), ("in_review", "QA"))
+        self.assertTrue(Path(issue["metadata"]["worktree"]).is_dir())
+
+    def test_changes_to_one_that_is_no_draft_wait_for_the_user(self):
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.pull_requests((12, "OPEN", ""))
+                path = THROWAWAY / "prs.json"
+                path.write_text(json.dumps([pr | {"isDraft": draft} for pr in json.loads(path.read_text())]))
+                self.release("review")
+                self.look()
+                issue = show(self.epic)
+                self.assertEqual((issue["status"], issue["metadata"].get("look")), ("in_review", None if draft else 1))
+
     # ------------------------------------------------ merged on GitHub
 
     def test_new_commits_on_a_merged_card_get_their_own_pull_request(self):
@@ -682,6 +705,38 @@ class Ship(unittest.TestCase):
                 self.assertEqual(len(self.calls("gh pr merge")), 1)
                 self.assertEqual(len(dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all")), 2)
                 self.assertEqual(show(self.epic)["status"], "closed")
+
+    def add_closed(self, check):
+        task = bd("create", "another", "--parent", self.epic, "--metadata", json.dumps({"check": check}), "--silent")
+        bd("update", task, "-s", "closed")
+
+    def test_a_command_that_two_checks_share_runs_once(self):
+        self.set_check("run-test 'a b' && run-test slow")
+        self.add_closed("run-test slow && run-test c")
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        self.assertCountEqual(self.calls("check-"), ["check-a b", "check-slow", "check-c"])
+        self.assertEqual(len(self.calls("gh pr merge")), 1)
+
+    def test_a_failing_part_of_a_check_stops_the_merge_and_is_named(self):
+        self.set_check("run-test a && run-test broken && run-test c")
+        self.dispatch("go", self.epic, "--yes")
+        self.look()
+        self.assertEqual(self.calls("check-"), ["check-a", "check-broken"])
+        self.assertEqual(self.calls("gh pr merge"), [])
+        [fix] = [i for i in dispatcher.bd_json("repo", "list", "--parent", self.epic, "--all") if i["title"] == "Check fails after the update to main"]
+        self.assertIn("run-test broken", fix["description"])
+        self.assertNotIn("run-test a", fix["description"])
+
+    def test_only_checks_whose_parts_stand_alone_are_split(self):
+        self.assertEqual(dispatcher.commands_of("a -p 'x && y' && ./b \"c d\"&&e"), ["a -p 'x && y'", './b "c d"', "e"])
+        for check in (
+            "cd sub && make test", "X=1 && a", "a && b $X", 'a && b "$X"', "export X=1 && a", "a || b && c", "(a && b)",
+            "{ a && b; }", "bash -c 'a && b'", "a && b | c", "a >f && b", "a; b && c", "a && b `c`", "a &&", "a\n&& b",
+            "a && b 'c", "a && b # c && d", "if a && b; then c; fi", ". ./env && a", "! a && b", "a && b \\&& c",
+        ):  # fmt: skip
+            with self.subTest(check):
+                self.assertEqual(dispatcher.commands_of(check), [check])
 
     # ------------------------------------------------ a task added while the feature is finished
 
