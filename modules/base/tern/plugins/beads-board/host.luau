@@ -67,6 +67,7 @@ type State = {
 	cards: { Card },
 	errors: { any },
 	stopped: { string },
+	limits: { { profile: string, text: string } },
 	paused: string?,
 	pausing: boolean, -- asked for, and `dispatch watch` does not say it yet
 	workers: { running: number, limit: number, most: number, waits: string? }?,
@@ -337,7 +338,8 @@ local function watch(s: State, cx: BlockCx)
 			if s.closed or not read or type(board) ~= "table" or not board.cards then
 				return
 			end
-			s.cards, s.errors, s.stopped = board.cards, board.errors, board.stopped
+			s.cards, s.errors = board.cards, board.errors
+			s.stopped, s.limits = board.stopped, board.limits
 			s.paused, s.workers, s.lists = board.paused, board.workers, board.lists
 			s.pausing = s.pausing and not s.paused
 			for _, card in s.cards do
@@ -2076,6 +2078,9 @@ local function view(s: State, cx: BlockCx): BlockView
 	if says then
 		table.insert(app, says)
 	end
+	for _, limit in s.limits do
+		table.insert(app, el("wait limit", "limit:" .. limit.profile, { txt("", limit.text) }))
+	end
 	if s.loaded or not s.lost then
 		table.insert(
 			app,
@@ -2217,6 +2222,7 @@ tern.block.define("board", {
 			cards = {},
 			errors = {},
 			stopped = {},
+			limits = {},
 			lists = {},
 			pausing = false,
 			setting = false,

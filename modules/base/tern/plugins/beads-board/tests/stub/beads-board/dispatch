@@ -138,6 +138,15 @@ def apply(board, order):
                 board["cards"] = [c for c in board["cards"] if c["column"] != "in_review"] + REVIEWED
             case "memory":
                 board["workers"]["waits"] = "memory"
+            case "limit" | "unlimit":
+                until = "personal, until 29 December 23:00" if order == "limit" else None
+                board["limits"] = [{"profile": "personal", "text": "personal is at its limit until 29 December 23:00"}] if until else []
+                for c in board["cards"]:
+                    if c["id"] in ("log-2", "shop.6"):
+                        c["profile"] = {"name": "personal", "override": True}
+                        c["wait"] = until and f"waits for the limit of the profile {until}"
+                        if c["agent"]:
+                            c["agent"]["state"] = "parked" if until else "running"
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -270,6 +279,7 @@ def first():
         "cards": many if "many" in orders() else json.loads(json.dumps(CARDS)),
         "errors": [],
         "stopped": [],
+        "limits": [],
         "paused": None,
         "workers": {"running": 2, "limit": 3, "most": 10, "waits": None},
         "lists": [{"name": name, "repo": name} for name in names],

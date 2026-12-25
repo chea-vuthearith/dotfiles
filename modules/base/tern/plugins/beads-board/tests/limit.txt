@@ -1,0 +1,30 @@
+# A profile at its usage limit: a line until it ends, and the reason on the cards that wait for it.
+size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "4 need you"
+expect-node ".app:not(:has(.limit))"
+wait 300
+shot before
+plugins run plugin.orders.limit
+plugins expect "personal is at its limit until 29 December 23:00"
+plugins expect "waits for the limit of the profile personal, until 29 December 23:00"
+key /
+type "disk"
+key Enter
+plugins expect "Warning at 90 percent."
+wait 300
+shot open
+key /
+type "faster search"
+key Enter
+plugins expect "Search answers in under a second."
+wait 300
+shot in-progress
+size 700 900
+wait 300
+shot narrow
+plugins run plugin.orders.unlimit
+expect-node ".app:not(:has(.limit))"
+wait 300
+shot gone
