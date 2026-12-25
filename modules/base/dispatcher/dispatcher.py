@@ -136,6 +136,12 @@ PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take u
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
+# a command without variables, pipes, redirects or brackets, whose first word is a bare name or path
+PLAIN_WORD = r"""(?:[\w./:=,@%+*?~-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
+PLAIN_COMMAND = re.compile(rf"[\w./~+-]+(?: +{PLAIN_WORD})*")
+PLAIN_CHECK = re.compile(rf"\s*{PLAIN_COMMAND.pattern}(?: *&&\s*{PLAIN_COMMAND.pattern})*\s*")
+# commands that change the shell for the ones after them
+SHELL_STATE = {".", "alias", "builtin", "cd", "command", "declare", "enable", "eval", "exec", "exit", "export", "hash", "popd", "pushd", "read", "set", "shopt", "source", "trap", "typeset", "ulimit", "umask", "unalias", "unset"}
 MOST_WORKERS = 10
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))  # nothing starts below it
 MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500")) // len(PROFILES)
@@ -478,6 +484,14 @@ def released(epic):
 def finished(children):
     """Nothing is left to do."""
     return bool(children) and all(c["status"] in NOT_NEEDED and "worker" not in meta(c) for c in children)
+
+
+def commands_of(check):
+    """The commands of a check that is only plain commands joined with &&. Any other check stays whole."""
+    if not PLAIN_CHECK.fullmatch(check):
+        return [check]
+    commands = PLAIN_COMMAND.findall(check)
+    return [check] if any(command.split()[0] in SHELL_STATE for command in commands) else commands
 
 
 def taken_back(issue):
@@ -2792,7 +2806,8 @@ class Dispatcher:
             return False
         head = git(folder, "rev-parse", "HEAD")
         self.update(epic, reviewed=head)
-        for check in dict.fromkeys(meta(c)["check"] for c in children if c["status"] == "closed" and meta(c).get("check")):
+        checks = (meta(c)["check"] for c in children if c["status"] == "closed" and meta(c).get("check"))
+        for check in dict.fromkeys(command for check in checks for command in commands_of(check)):
             try:
                 sh("bash", "-c", check, cwd=folder, timeout=3600)
             except CommandError as error:
