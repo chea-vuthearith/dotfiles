@@ -435,7 +435,7 @@ def limit_until(report):
     for account in report["reports"]:
         if account["provider"] != "anthropic":
             continue
-        ends = [limit["window"].get("resetsAt") for limit in account["limits"] if limit["status"] == "exhausted" and limit["scope"].get("shared")]
+        ends = [limit.get("window", {}).get("resetsAt") for limit in account["limits"] if limit.get("status") == "exhausted" and limit["scope"].get("shared")]
         if None in ends:
             return None
         accounts.append(max(ends, default=0))

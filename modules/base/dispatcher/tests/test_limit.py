@@ -25,6 +25,7 @@ from test_pause import alive, bd, card, field, show  # noqa: E402
 DAY = 24 * 3600
 REFUSED = {"type": "message", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429, "errorMessage": "429 retry-after-ms=351391000"}}
 WORKED = {"type": "message", "message": {"role": "assistant", "stopReason": "stop"}}
+EXTRA = {"id": "anthropic:extra", "label": "Claude Extra Usage", "scope": {"provider": "anthropic", "windowId": "extra"}, "amount": {"used": 646.81, "unit": "usd"}}
 
 
 class FakeWorkers(test_pause.FakeWorkers):
@@ -36,7 +37,7 @@ def account(*limits, provider="anthropic"):
     """`limits`: the seconds until each used-up one resets; None: it has no time."""
     windows = [{} if left is None else {"resetsAt": int((time.time() + left) * 1000)} for left in limits]
     used = [{"status": "exhausted", "scope": {"shared": True}, "window": window} for window in windows]
-    return {"provider": provider, "limits": [{"status": "ok", "scope": {"shared": True}, "window": {}}, *used]}
+    return {"provider": provider, "limits": [EXTRA, {"status": "ok", "scope": {"shared": True}, "window": {}}, *used]}
 
 
 def report(*accounts):
@@ -331,6 +332,10 @@ class Limit(unittest.TestCase):
         own = account(DAY)
         own["limits"][-1]["scope"] = {}  # of one model only
         self.assertIsNone(dispatcher.limit_until(report(own)))
+
+    def test_10_a_used_up_limit_without_a_window(self):
+        limits = [{"status": "exhausted", "scope": {"shared": True}}]
+        self.assertIsNone(dispatcher.limit_until(report({"provider": "anthropic", "limits": limits})))
 
     def test_19_a_new_login(self):
         _, task, loop = self.limited()
