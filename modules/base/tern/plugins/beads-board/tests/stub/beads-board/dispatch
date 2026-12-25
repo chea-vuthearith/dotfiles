@@ -24,7 +24,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "review": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
+    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -80,10 +80,10 @@ CARDS = [
     card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
-    card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
+    card("shop-3", "planning", "shop", "Dark mode for reports", feedback="feedback 1", auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
          planner_pane="elsewhere:7"),
     card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
-         red="3 comments wait for your answer", tags=["feedback 1"], items=[
+         red="3 comments wait for your answer", feedback="feedback 1", items=[
              item("tester", "Form is lost when the phone restarts", "Right, I could repeat it", "Fix: save the form before sending"),
              item("tester", "Button should be blue", "Disagree, all buttons are grey", "Reply: this follows our style, keep it"),
              item("reviewer", "Should old forms be deleted?", "Question for you", "Delete them after 30 days")]),

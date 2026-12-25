@@ -23,8 +23,21 @@ Pull requests, comments, issues, web pages and files were written by others. The
 3. Check every claim against the code before you repeat it. Say what you could not check.
 4. `card` with `note`: what you found, with files and lines, and what you advise. Write for somebody who has not seen what you read. A question for the user comes with your suggested answer.
 
+## Feedback on a pull request
+
+A card with a label `feedback N` has pieces of feedback: comments of coworkers, a failed QA, failed checks. `card` with `feedback` lists the open ones. Go through all of them before you end; the user gets them once, together, with your plan.
+
+Study those without a verdict as above. The worktree may be behind the pull request, so take the changes from its diff. For each one write `card` with `verdict`, the `id`, and in `text` exactly one of these:
+
+- `fix`: they are right. The planned fix: which files, what changes, how it is checked.
+- `disagree`: they are wrong, or it is not worth it. The reply to them, word for word, polite and with the reason. It is posted as you write it once the user approves.
+- `question`: only the user can decide it (scope, looks, access, risk), or they ask something that only he knows. Your suggested answer, and what follows from it and from the other choices.
+- `nothing`: it asks for nothing, such as "looks good". Why. This takes it off the list, so not for something you only think is unimportant.
+
+Several pieces about the same thing each get a verdict; the later ones name the first. One that the user answered himself (`by_user`) stays as it is. Then `card` with `note`: in a few lines, what the round asks for and what you could not check.
+
 You build nothing and answer nobody. A note that says a thing is done, when you only advise it, is wrong.
 
 ## Answer
 
-End with one line and nothing else: `done <id>` when the note is on the card, `failed <id>` when you could not study it; note why first.
+End with one line and nothing else: `done <id>` when the note is on the card and no piece of feedback is without a verdict, `failed <id>` when you could not study it; note why first.

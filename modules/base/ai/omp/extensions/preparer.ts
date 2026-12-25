@@ -17,6 +17,8 @@ const ALLOWED: Record<string, boolean> = {
   new_context: true,
 };
 
+type Piece = { id: string; title: string; description?: string; metadata?: Record<string, unknown> };
+
 // The card and its folder, from the dispatcher's prompt: the first message, before anything the agent read.
 function assignment(ctx: ExtensionContext) {
   for (const entry of ctx.sessionManager.getBranch()) {
@@ -39,9 +41,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   const parameters = z.object({
-    action: z.enum(["show", "note"]),
-    id: z.string().optional().describe("Default: your card"),
-    text: z.string().optional().describe("note: what to add"),
+    action: z.enum(["show", "note", "feedback", "verdict"]),
+    id: z.string().optional().describe("Default: your card. verdict: the piece of feedback"),
+    text: z.string().optional().describe("note: what to add. verdict: the planned fix, the drafted reply or the suggested answer"),
+    verdict: z.enum(["fix", "disagree", "question", "nothing"]).optional(),
   });
   pi.registerTool({
     name: "card",
@@ -49,23 +52,38 @@ export default function (pi: ExtensionAPI) {
     hidden: true, // only for the agent that lists it
     loadMode: "essential",
     approval: "write",
-    description: "Your card in Beads. `show`: a card or task with its notes, yours without `id`. `note`: adds `text` to the notes of your card, or of its task `id`.",
+    description: "Your card in Beads. `show`: a card or task with its notes, yours without `id`. `note`: adds `text` to the notes of your card, or of its task `id`. `feedback`: every piece of feedback on your card that is still open, as JSON. `verdict`: writes `verdict` and `text` on the piece `id`.",
     parameters,
     async execute(_id, params: Zod.infer<typeof parameters>, signal, _onUpdate, ctx) {
       const { folder, card } = assignment(ctx);
       const id = params.id ?? card;
       if (!/^[a-z0-9][a-z0-9.-]*$/.test(id)) throw new Error(`not an id: ${id}`);
-      let args = ["show", id];
+      const bd = async (...args: string[]) => {
+        const done = await pi.exec("bd", args, { signal, cwd: folder });
+        if (done.killed) throw new Error("cancelled");
+        if (done.code !== 0) throw new Error(`bd ${args[0]} failed:\n${(done.stderr || done.stdout).trim()}`);
+        return done.stdout.trim();
+      };
+      const answer = (text: string) => ({ content: [{ type: "text" as const, text }] });
       if (params.action === "note") {
         // a note on another card would reach a worker that may write
         if (id !== card && !id.startsWith(`${card}.`)) throw new Error(`${id} is not your card ${card} or one of its tasks`);
         if (!params.text?.trim()) throw new Error("note needs `text`");
-        args = ["note", id, "--", params.text];
+        return answer(await bd("note", id, "--", params.text));
       }
-      const done = await pi.exec("bd", args, { signal, cwd: folder });
-      if (done.killed) throw new Error("cancelled");
-      if (done.code !== 0) throw new Error(`bd ${params.action} failed:\n${(done.stderr || done.stdout).trim()}`);
-      return { content: [{ type: "text", text: done.stdout.trim() }] };
+      if (params.action === "show") return answer(await bd("show", id));
+      const pieces: Piece[] = JSON.parse(await bd("list", "--limit", "0", "--parent", card, "--label", "feedback", "--status", "planned", "--json"));
+      if (params.action === "feedback") {
+        const shown = pieces.map(({ id, title, description, metadata }) => ({ id, from: metadata?.from, says: `${title}\n\n${description ?? ""}`, verdict: metadata?.verdict, answer: metadata?.answer, by_user: "answered" in (metadata ?? {}) }));
+        return answer(JSON.stringify(shown, null, 1));
+      }
+      const piece = pieces.find((one) => one.id === id);
+      if (!piece) throw new Error(`${id} is not an open piece of feedback on your card ${card}`);
+      if ("answered" in (piece.metadata ?? {})) throw new Error(`the user answered ${id} himself`);
+      if (!params.verdict) throw new Error("verdict needs `verdict`");
+      if (!params.text?.trim()) throw new Error("verdict needs `text`");
+      const close = params.verdict === "nothing" ? ["--status", "closed"] : [];
+      return answer(await bd("update", id, "--set-metadata", `verdict=${params.verdict}`, "--set-metadata", `answer=${params.text}`, ...close));
     },
   });
 }

@@ -67,7 +67,7 @@ def pull_request(number, base="main", draft=False, author=dispatcher.OWNER, repo
         "number": number, "state": state, "isDraft": draft, "reviewDecision": None, "headRefOid": "", "title": f"Change {number}",
         "url": f"https://github.com/{repo}/pull/{number}", "baseRefName": base, "headRefName": head or f"b{number}",
         "isCrossRepository": fork, "author": {"login": author}, "repository": {"nameWithOwner": repo, "defaultBranchRef": {"name": "main"}},
-        **{key: {"nodes": []} for key in ("labels", "latestOpinionatedReviews", "reviewRequests", "reviews", "comments", "timelineItems")},
+        **{key: {"nodes": []} for key in ("labels", "latestOpinionatedReviews", "reviewRequests", "reviews", "comments", "timelineItems", "commits")},
     }
 
 

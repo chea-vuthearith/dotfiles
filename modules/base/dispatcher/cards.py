@@ -152,6 +152,7 @@ def card(name, row, issue, children, known):
         "steps": steps(name, row, issue, place) or (["off"] if can_stop else []),
         "machines": machines(name, row, issue, place),
         "tags": [label for label in labels(issue) if is_tag(label)],
+        "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its round
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
         "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
@@ -242,9 +243,10 @@ def still_needed(children, place, known):
 
 
 def needs_user(issue, children, place, known):
-    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
+    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))) and not may_approve_itself(issue):
         return "Approve the plan for the feedback"
-    if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
+    asks = ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue))
+    if asks or (place == "planning" and "round" in meta(issue)):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)

@@ -1310,6 +1310,9 @@ local function labels(card: Card): { Node }
 	for _, tag in card.tags do
 		table.insert(out, txt("tag", tag))
 	end
+	if card.feedback then
+		table.insert(out, txt("tag", card.feedback))
+	end
 	if card.auto then
 		table.insert(out, txt("tag", "auto: " .. (card.auto.steps[#card.auto.steps] or "")))
 	end

@@ -56,13 +56,16 @@ def who(login, kind="User"):
     return {"login": login, "__typename": kind}
 
 
-def review(state, login="coworker", kind="User", at="2026-12-25T10:00:00Z"):
-    return {"state": state, "submittedAt": at, "author": who(login, kind)}
+def review(state, login="coworker", kind="User", at="2026-12-25T10:00:00Z", body="", inside=()):
+    """`inside`: the texts of its comments on lines."""
+    lines = [{"id": f"line {at} {text}", "url": "https://line", "body": text, "path": "a.py", "line": 3, "originalLine": 3} for text in inside]
+    return {"id": f"review {at}", "url": "https://review", "state": state, "body": body, "submittedAt": at, "author": who(login, kind), "comments": {"nodes": lines}}
 
 
-def pull_request(number=12, state="OPEN", draft=False, decision=None, labels=(), reviews=(), comments=(), again=(), head=""):
+def pull_request(number=12, state="OPEN", draft=False, decision=None, labels=(), reviews=(), comments=(), again=(), head="", checks=(), labeled="2026-12-25T12:00:00Z"):
     return {
         "number": number,
+        "url": f"https://github.com/made-up/repo/pull/{number}",
         "state": state,
         "isDraft": draft,
         "reviewDecision": decision,
@@ -71,8 +74,9 @@ def pull_request(number=12, state="OPEN", draft=False, decision=None, labels=(),
         "latestOpinionatedReviews": {"nodes": [r for r in reviews if r["state"] != "COMMENTED"]},
         "reviewRequests": {"nodes": [{"requestedReviewer": {"login": login}} for login in again]},
         "reviews": {"nodes": list(reviews)},
-        "comments": {"nodes": [{"createdAt": at, "author": author} for author, at in comments]},
-        "timelineItems": {"nodes": [{"createdAt": "2026-12-25T12:00:00Z", "actor": who("tester"), "label": {"name": name}} for name in labels]},
+        "comments": {"nodes": [{"id": f"comment {at}", "url": "https://comment", "body": f"said {at}", "createdAt": at, "author": author} for author, at in comments]},
+        "timelineItems": {"nodes": [{"id": f"label {labeled}", "createdAt": labeled, "actor": who("tester"), "label": {"name": name}} for name in labels]},
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": list(checks)}} if checks else None}}]},
     }
 
 
@@ -125,9 +129,6 @@ class GitHub(unittest.TestCase):
 
     def asked(self):
         return ASKED.read_text().splitlines()
-
-    def seen(self, card):
-        return show(card)["metadata"].get("seen")
 
     # ------------------------------------------------ what a card waits for
 
@@ -276,36 +277,12 @@ class GitHub(unittest.TestCase):
     def test_a_card_the_user_moved_meanwhile(self):
         card = self.card()
         self.look(pull_request())
-        old = self.loop.in_review[0] | {"metadata": {"pr": 12}}
+        old = self.loop.followed[0] | {"metadata": {"pr": 12}}
         import github
 
         bd("update", card, "--status", "deferred")
         self.loop.follow_pull_request(old, github.Found("merged", None, None, pull_request(state="MERGED")))
         self.assertEqual(show(card)["status"], "deferred")
-
-    # ------------------------------------------------ what was seen
-
-    def test_only_news_from_somebody_else_counts(self):
-        self.settings(people=["helper"])
-        card = self.card()
-        own = (who(dispatcher.OWNER), "2026-12-25T11:00:00Z")
-        bot = (who("robot", "Bot"), "2026-12-25T11:30:00Z")
-        self.look(pull_request(comments=[own, bot]))
-        self.assertIsNone(self.seen(card))
-        self.look(pull_request(comments=[own, bot], reviews=[review("COMMENTED")]))
-        self.assertEqual(self.seen(card), "12 2026-12-25T10:00:00Z")
-        self.look(pull_request(comments=[(who("helper", "Bot"), "2026-12-25T12:00:00Z")]))
-        self.assertEqual(self.seen(card), "12 2026-12-25T12:00:00Z")
-        self.look(pull_request(comments=[own]))  # the newest was deleted
-        self.assertEqual(self.seen(card), "12 2026-12-25T12:00:00Z")
-
-    def test_a_failed_qa_is_news(self):
-        self.settings(qa=QA)
-        card = self.card()
-        self.look(pull_request(labels=["other"]))
-        self.assertIsNone(self.seen(card))
-        self.look(pull_request(labels=[QA["fail"]]))
-        self.assertEqual(self.seen(card), "12 2026-12-25T12:00:00Z")
 
 
 if __name__ == "__main__":
