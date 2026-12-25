@@ -2992,7 +2992,7 @@ class Workers:
 
 
 def serve(agent, wait, write, tool):
-    """The loop. Called once by the model of the session, in a cell that never ends."""
+    """The loop. Called once by the session (./loop-model.ts), in a cell that never ends."""
     global heartbeat
     os.environ["DISPATCHER"] = PROFILE  # the bd hooks ring only the other dispatchers for its own changes
     workers = Workers(agent, wait, write, tool)
