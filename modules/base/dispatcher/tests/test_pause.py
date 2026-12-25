@@ -137,7 +137,7 @@ class Pause(unittest.TestCase):
         gh.write_text(f"""#!{shutil.which('bash')}
 echo "$*" >>"$THROWAWAY/gh.log"
 if [[ "$1 $2" == "pr list" ]]; then
-  echo '[{{"number": 12, "state": "OPEN", "isDraft": true, "author": {{"login": "chea-vuthearith"}}}}]'
+  echo '[{{"number": 12, "state": "OPEN", "isDraft": true, "baseRefName": "main", "author": {{"login": "chea-vuthearith"}}}}]'
 elif [[ "$1 $2" == "pr checks" && -e $THROWAWAY/pause-in-checks ]]; then
   touch "$DISPATCHER_STATE/paused"
 elif [[ "$1 $2" == "pr merge" && -e $THROWAWAY/pause-in-merge ]]; then

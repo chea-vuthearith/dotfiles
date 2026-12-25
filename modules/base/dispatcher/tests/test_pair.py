@@ -125,7 +125,7 @@ class Pair(unittest.TestCase):
                 os.close(terminal)
 
     def pull_request(self, state):
-        (THROWAWAY / "prs.json").write_text(json.dumps([{"number": 12, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}}]))
+        (THROWAWAY / "prs.json").write_text(json.dumps([{"number": 12, "state": state, "isDraft": True, "baseRefName": "main", "author": {"login": dispatcher.OWNER}}]))
 
     def in_review(self, finish="review"):
         """The feature as the dispatcher leaves it, with its worktree."""

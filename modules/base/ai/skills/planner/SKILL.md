@@ -73,6 +73,8 @@ Each task is for a worker who has seen nothing else and gets it in one sitting:
 
 Tasks run one after another in one worktree. Label a task `parallel` only if it shares no files with the others; it gets its own worktree. Something only the user can do is a task with the status `mine` instead of `planned`; only tasks that depend on it wait.
 
+A card that needs the work of another card depends on it: `bd dep add <epic> <other epic>`. It starts when that one is in review, on top of its branch, and is merged after it. When the two are in different repos, it starts when the other one is closed.
+
 3. List what must exist before or during the work: merged PRs, repos, accounts, devices, access. Look up what is already there. Workers create and set up the rest as tasks. Ask the user for every permission this needs in one round, before "go", and write each answer on the epic in his words with the date. Only what no agent can do becomes a `mine` task, with everything prepared up to that step.
 4. Whatever the work creates for tests or a demo gets cleaned up: by the task that made it, or by a last task after the proof. Name exactly what may be deleted.
 5. Read the plan once more: is every wish covered by a task, do names match between tasks, is any check missing? Then the plan is ready: `bd update <epic> -s planned`. Show the user a short summary with the epic's id, then ask how far it may go.
@@ -123,7 +125,7 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.
 - He asks to see a finished feature: launch it as its proof task says.
 - He would rather change a feature in review live than have it planned: `pair <card>`, which he starts himself in a terminal.
-- Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it never starts and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
+- Not now, maybe later: `dispatch move <card> deferred`. Never: `dispatch move <card> dropped`, which also closes its pull request after 10 seconds; what depends on it stops and turns red, so remove that dependency or drop it too. Both save and stop its workers. `dispatch undo <card>` takes the last move back.
 - Stop all agents at once: `dispatch pause`. It saves and stops every worker of all profiles, and nothing starts, merges or deploys until `dispatch resume`; then they go on where they stopped.
 - Something outside holds a card in progress: `dispatch move <card> blocked <reason>`; `dispatch move <card> in_progress` lets it go on.
 - He answered a `mine` task: `bd note` his answer on it, then `bd close` it. That wakes the work that waited.

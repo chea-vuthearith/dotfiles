@@ -135,7 +135,7 @@ class Ship(unittest.TestCase):
 
     def pull_requests(self, *found):
         (THROWAWAY / "prs.json").write_text(json.dumps([
-            {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head} for number, state, head in found
+            {"number": number, "state": state, "isDraft": True, "author": {"login": dispatcher.OWNER}, "headRefOid": head, "baseRefName": "main"} for number, state, head in found
         ]))
 
     def merged_on_github(self, updated=False, how="squash"):

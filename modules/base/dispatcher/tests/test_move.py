@@ -112,7 +112,7 @@ class Move(unittest.TestCase):
             bd("update", key, "-s", "closed", "--force", "--unset-metadata", "close_pr_at")
 
     def pull_requests(self, state="OPEN", author=dispatcher.OWNER):
-        found = [{"number": 12, "state": state, "isDraft": True, "author": {"login": author}}]
+        found = [{"number": 12, "state": state, "isDraft": True, "baseRefName": "main", "author": {"login": author}}]
         (THROWAWAY / "prs.json").write_text(json.dumps(found))
 
     def gh(self, words):
@@ -515,6 +515,9 @@ class Move(unittest.TestCase):
         self.loop.round()
         self.assertEqual(self.workers.started, [needed.replace(".", "-")])
         self.answer(needed, "done")
+        self.answer(gone, "pass")
+        self.finish()
+        bd("update", gone, "-s", "closed", "--force")
         self.loop.round()
         self.assertEqual(show(task)["metadata"]["state"], "running")
 

@@ -21,6 +21,7 @@ from dispatcher import (
     Lock,
     auto_of,
     blockers,
+    ending,
     go_question,
     held_back,
     labels,
@@ -37,6 +38,7 @@ from dispatcher import (
     start_question,
     steps,
     wanted_profile,
+    with_others,
 )
 
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
@@ -48,6 +50,7 @@ ON_GITHUB = {  # values of `review` that the user has to act on
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
 }
 WORKING = ("open", "in_progress", "blocked")
+PUT_AWAY = ("deferred", "dropped")
 
 
 def board():
@@ -100,12 +103,12 @@ def top(issue, known):
 
 
 def cards(name, row, issues):
-    known = {issue["id"]: issue for issue in issues}
-    home = {key: top(issue, known) for key, issue in known.items()}
+    known = with_others(name, {issue["id"]: issue for issue in issues})
+    home = {issue["id"]: top(issue, known) for issue in issues}
     children = defaultdict(list)
-    for key, issue in known.items():
+    for key in home:
         if home[key] != key:
-            children[home[key]].append(issue)
+            children[home[key]].append(known[key])
     order = lambda issue: (issue["priority"], issue["created_at"])  # noqa: E731
     found = [card(name, row, known[key], sorted(children[key], key=order), known) for key in home if home[key] == key]
     return [c for _, c in sorted(found, key=lambda pair: pair[0])]
@@ -187,9 +190,41 @@ def started(task):
     return task["status"] in ("in_progress", "blocked", "in_review") or "started_at" in task or "state" in meta(task)
 
 
+def underneath(card, known):
+    """The ids of the cards it is built on, the nearest first."""
+    found = []
+    while (key := meta(card).get("below")) in known and key not in found:
+        found.append(key)
+        card = known[key]
+    return found
+
+
+def cards_needed(issues, known):
+    """The ids of the other cards that these issues of one card depend on."""
+    return {top(known[key], known) for issue in issues for key in blockers(issue) if key in known} - {top(issues[0], known)}
+
+
+def holding(key, home, known):
+    """What an issue of the card `home` that depends on `key` waits for: that, or its card while its work is only on the
+    branch of that card. None when it is done, or when `home` has a branch already and can't be built on that card any more."""
+    issue = known[key]
+    card = known[top(issue, known)]
+    if issue["status"] != "closed":
+        waits_for_qa = issue is card and card["status"] == "in_review" and "merged" in meta(card)
+        return None if waits_for_qa else issue
+    on_branch = card["status"] != "closed" and "branch" in meta(card) and "merged" not in meta(card)
+    started = home in known and "branch" in meta(known[home])
+    return card if on_branch and not started and card["id"] != home else None
+
+
 def unfinished(issue, known):
-    """What the issue depends on and is not closed."""
-    return [known[key] for key in blockers(issue) if key in known and known[key]["status"] != "closed"]
+    """What the issue waits for. The card that its own is built on is that only while it is put away."""
+    home = top(issue, known)
+    under = underneath(known.get(home, issue), known)
+    found = [need for key in blockers(issue) if key in known and (need := holding(key, home, known)) and need["id"] not in under]
+    if issue["id"] == home and under and known[under[0]]["status"] in PUT_AWAY:
+        found.append(known[under[0]])
+    return found
 
 
 def still_needed(children, place, known):
@@ -213,14 +248,7 @@ def needs_user(issue, children, place, known):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
-    if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
-        return ON_GITHUB[meta(issue)["review"]]
-    if place == "in_review" and "review" not in meta(issue):
-        undone = next((c for c in children if c["status"] == "blocked"), None)
-        if undone:
-            return f"See why it is not done: {reason(undone) or 'no reason noted'}"
-        return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
-    if place not in ("deferred", "in_review", "closed", "dropped"):
+    if place not in ("deferred", "closed", "dropped") and (place != "in_review" or "below" in meta(issue)):
         left = [issue, *still_needed(children, place, known)]
         gone = []
         for other in (other for i in left for other in unfinished(i, known)):
@@ -228,6 +256,13 @@ def needs_user(issue, children, place, known):
             gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
         if gone:
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
+        return ON_GITHUB[meta(issue)["review"]]
+    if place == "in_review" and "review" not in meta(issue):
+        undone = next((c for c in children if c["status"] == "blocked"), None)
+        if undone:
+            return f"See why it is not done: {reason(undone) or 'no reason noted'}"
+        return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
     return None
 
 
@@ -249,6 +284,9 @@ def waits(issue, children, place, known):
         needed += [other for other in unfinished(task, known) if other["id"] not in own]
         if task["status"] == "blocked" and not told and not unfinished(task, known):
             reasons.append(f"{task['title']}: {reason(task) or 'blocked, no reason noted'}")
+    below = known.get(meta(issue).get("below"))
+    if below and place in WORKING and not needed and ending(issue) != "review" and children and not still_needed(children, place, known):
+        needed.append(below)  # it is merged after that one
     if needed:
         reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))
     return "; ".join(reasons) or ("blocked, no reason noted" if place == "blocked" else None)
