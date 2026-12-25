@@ -25,10 +25,12 @@ from dispatcher import (
     may_approve_itself,
     merges,
     meta,
+    new_tasks,
     pair_lock,
     pair_session,
     paused,
     sh,
+    start_question,
     steps,
     wanted_profile,
 )
@@ -109,6 +111,7 @@ def card(name, row, issue, children, known):
     wait = waits(issue, children, place, known)
     profile = wanted_profile(issue, row)
     pr = m.get("pr")
+    starts = new_tasks(children) if place == "in_review" else []
     made = {
         "id": issue["id"],
         "list": name,
@@ -120,7 +123,9 @@ def card(name, row, issue, children, known):
         "red": red,
         "wait": wait,
         "review": m.get("review") if place == "in_review" else None,
-        "go": go_question(name, issue) if place == "in_review" else None,  # to ask before `dispatch go ID --yes`
+        # to ask before `dispatch go ID --yes QUESTION`
+        "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
+        "starts": len(starts),  # new tasks that this go starts, instead of ending the card
         "steps": steps(name, row, issue, place),
         "machines": machines(name, row, issue, place),
         "tags": [label for label in labels(issue) if is_tag(label)],

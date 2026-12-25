@@ -41,10 +41,12 @@ def derive(card):
     merge = ["merge", "deploy"] if ends else []
     card["steps"] = {"planning": ["approve", *merge], "planned": ["approve", *merge], "open": merge, "in_progress": merge}.get(place, [])
     card["machines"] = HOSTS if ends and (card["steps"] or place == "in_review") else []
-    card["go"] = None
+    card["go"], card["starts"] = None, 0
     if place == "in_review":
         number = card["pr"]["number"]
         card["go"] = f"Merge #{number} into main and close the card?" if ends else f"Take #{number} out of draft for your coworkers?"
+        if new := [t["title"] for t in card["tasks"] if t["state"] == "planned"]:
+            card["go"], card["starts"] = f"Start 1 new task: {new[0]}? Then the card comes back to In review.", 1
     return card
 
 
@@ -109,6 +111,10 @@ def apply(board, order):
         match order:
             case "change":
                 board["cards"] = [card(f"new-{i}", "todo", "shop", f"New idea {i}") for i in range(12)] + board["cards"]
+            case "task":
+                c = next(c for c in board["cards"] if c["id"] == "shop-8")
+                c["tasks"] = tasks("planned")
+                derive(c)
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -130,8 +136,15 @@ def apply(board, order):
             c.update({"column": c["from"], "wait": None})
             derive(c)
             return f"{id}: undone"
-        case ["go", id, "--yes"]:
-            find(id).update({"column": "open", "red": None, "desc": "Being merged"})
+        case ["go", id, "--yes", asked]:
+            c = find(id)
+            if asked != c["go"]:
+                raise Refused(f"{id} changed after the question, so nothing is done. Now it is: {c['go']}")
+            if c["starts"]:
+                c.update({"column": "open", "wait": None})
+                derive(c)
+                return f"{id} released: 1 tasks, then review"
+            c.update({"column": "open", "red": None, "desc": "Being merged"})
             return f"{id}: is being merged\nmore"
         case ["ship", id, *hosts, "--yes"]:
             find(id).update({"column": "open", "red": None, "desc": f"Shipped to {' and '.join(hosts)}"})

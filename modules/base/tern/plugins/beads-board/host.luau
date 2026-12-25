@@ -626,9 +626,10 @@ local function go(s: State, cx: BlockCx, card: Card)
 		end
 	end
 	if card.go then
-		confirm(s, cx, card.id, card.go, function()
+		local asked = card.go
+		confirm(s, cx, card.id, asked, function()
 			send_answers(s, cx, card, function()
-				run(s, cx, { "go", card.id, "--yes" }, nil, function(out)
+				run(s, cx, { "go", card.id, "--yes", asked }, nil, function(out)
 					s.note = string.match(out, "[^\r\n]+")
 				end)
 			end)
@@ -741,7 +742,9 @@ local ACTIONS: { Action } = {
 		key = "g",
 		name = function(card)
 			local answers = if #card.items > 0 then "Send the answers" else nil
-			if card.go then
+			if card.go and card.starts > 0 then
+				return (if answers then answers .. " and start" else "Start") .. " the new tasks"
+			elseif card.go then
 				return (if answers then answers .. " and approve" else "Approve") .. " the result"
 			elseif card.column == "planned" then
 				return (if answers then answers .. " and go" else "Go") .. ": a worker may start"

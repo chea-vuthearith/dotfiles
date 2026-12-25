@@ -8,6 +8,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 if "THROWAWAY" not in os.environ:
@@ -464,6 +465,60 @@ class Move(unittest.TestCase):
         self.ok("go", epic)
         self.assertEqual(status(epic), "open")
         self.assertNotIn("review", show(epic)["metadata"])
+
+    def test_the_question_of_go_is_about_what_go_does(self):
+        for ending, end in (("merge", "Merge #12 into main and close the card?"), ("ready", "Take #12 out of draft for coworker review? It is not merged.")):
+            for place in ("open", "planned", "in_progress"):
+                with self.subTest(ending=ending, place=place):
+                    self.close_all()
+                    (THROWAWAY / "gh.log").write_text("")
+                    (LIST / "settings.json").write_text(json.dumps({"ending": ending}))
+                    epic, _, _ = self.reviewable()
+                    self.assertEqual((card(epic)["go"], card(epic)["starts"]), (end, 0))
+                    change = bd("create", "Bigger map", "--parent", epic, "-s", place, "--silent")
+                    ask = "Start 1 new task: Bigger map? Then the card comes back to In review."
+                    self.assertEqual((card(epic)["go"], card(epic)["starts"]), (ask, 1))
+                    self.assertIn("released", self.ok("go", epic, "--yes", ask))
+                    self.assertEqual((status(epic), show(epic)["metadata"]["go"]), ("open", "review"))
+                    self.assertEqual(status(change), "in_progress" if place == "in_progress" else "open")
+                    self.assertEqual((self.gh("pr ready"), self.gh("pr merge")), ([], []))
+
+    def test_the_question_says_when_new_tasks_are_merged_after(self):
+        epic, _, _ = self.reviewable()
+        bd("update", epic, "--set-metadata", "finish=merge")
+        for title in ("one", "two"):
+            bd("create", title, "--parent", epic, "-s", "planned", "--silent")
+        self.assertRegex(card(epic)["go"], "^Start 2 new tasks: (one, two|two, one)[?] After them the feature is merged without")
+
+    def test_a_yes_to_another_question_does_nothing(self):
+        for ending in ("merge", "ready"):
+            with self.subTest(ending):
+                self.close_all()
+                (THROWAWAY / "gh.log").write_text("")
+                (LIST / "settings.json").write_text(json.dumps({"ending": ending}))
+                epic, _, _ = self.reviewable()
+                end = card(epic)["go"]
+                change = bd("create", "change", "--parent", epic, "-s", "planned", "--silent")
+                start = card(epic)["go"]
+                self.assertIn(start, self.refused("go", epic, "--yes", end))
+                self.assertEqual((status(epic), status(change)), ("in_review", "planned"))
+                bd("update", change, "-s", "dropped")
+                self.assertIn(end, self.refused("go", epic, "--yes", start))
+                self.assertEqual((status(epic), self.gh("pr ready"), self.gh("pr merge")), ("in_review", [], []))
+                self.ok("go", epic, "--yes", end)
+                self.assertIn("changed", self.refused("go", epic, "--yes", start))
+
+    def test_a_task_added_while_the_terminal_asks(self):
+        epic, _, _ = self.reviewable()
+
+        def answer(_):
+            bd("create", "change", "--parent", epic, "-s", "planned", "--silent")
+            return "y"
+
+        with mock.patch("builtins.input", answer), mock.patch("sys.stdin", mock.Mock(isatty=lambda: True)):
+            with self.assertRaisesRegex(SystemExit, "changed after the question.*Start 1 new task"):
+                dispatcher.go(epic, None)
+        self.assertEqual((status(epic), self.gh("pr ready")), ("in_review", []))
 
     # ------------------------------------------------ a task taken back while its worker does not run
 

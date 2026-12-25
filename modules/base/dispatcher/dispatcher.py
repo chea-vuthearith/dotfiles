@@ -1,8 +1,11 @@
 """Gives the tasks the user released in Beads (`bd`) to workers. A script: no model decides anything here.
 
   dispatch go EPIC [FINISH]         release a planned feature; FINISH: review (default), merge or deploy
-  dispatch go CARD [--yes]          for one in review: the user looked and it is good. Merges its pull request where the
-                                    project's settings.json has `"ending": "merge"`, else only takes it out of draft. Asks first
+  dispatch go CARD [--yes [QUESTION]]
+                                    for one in review: the user looked and it is good. Merges its pull request where the
+                                    project's settings.json has `"ending": "merge"`, else only takes it out of draft. Asks first.
+                                    One with new tasks is released again instead. QUESTION is what he said yes to, from `go`
+                                    of `dispatch cards`: when it is another one by now, nothing is done
   dispatch ship CARD HOST... [--yes]
                                     the same, then deploys main to exactly these machines, or `all`. Only for this repo
   dispatch move CARD COLUMN [REASON]
@@ -490,11 +493,13 @@ def profile_of(epic, row):
     return text
 
 
-def go(epic_id, finish, note=None, yes=False):
-    """`note`: the user's permission, when he moved the card to Open."""
+def go(epic_id, finish, note=None, yes=False, asked=None):
+    """`note`: the user's permission, when he moved the card to Open. `asked`: the question he said yes to."""
     if finish is None and note is None:
         found = find_card(epic_id, up=True)
-        if found.card["id"] == epic_id and found.card["column"] == "in_review" and all(c["status"] not in ("open", "planned", "in_progress") for c in found.children):
+        if asked is not None:
+            still_asks(found, asked)
+        if found.card["id"] == epic_id and found.card["column"] == "in_review" and not new_tasks(found.children):
             return approve(found, yes)
     name, epic = find_epic(epic_id)
     known_profile(meta(epic).get("profile") or lists()[name]["profile"])
@@ -515,6 +520,16 @@ def go(epic_id, finish, note=None, yes=False):
     print(f"{epic_id} released: {len(children)} tasks, then {finish}")
     tell_paused()
     return ring_command()
+
+
+def new_tasks(children):
+    """The tasks that the user's go on a card in review starts; without any it ends the card."""
+    return [c for c in children if c["status"] in ("open", "planned", "in_progress")]
+
+
+def still_asks(found, asked):
+    if (now := found.card["go"]) != asked:
+        sys.exit(f"dispatch: {found.card['id']} changed after the question, so nothing is done. " + (f"Now it is: {now}" if now else "It is not in In review any more"))
 
 
 def to_release(name, epic_id):
@@ -613,7 +628,10 @@ def approve(found, yes, hosts=()):
         if there and git(folder, "status", "--porcelain"):
             sys.exit(f"dispatch: {folder} has changes that are not committed, so they would not be merged")
         head = git(folder, "rev-parse", "HEAD") if there else git(row["checkout"], "rev-parse", m["branch"])
-    confirm(go_question(name, epic, hosts), yes)
+    if not yes:
+        again = "with --yes" if hosts else f"as: dispatch go {key} --yes {shlex.quote(found.card['go'])}"
+        confirm(go_question(name, epic, hosts), again)
+        still_asks(find_card(key), found.card["go"])
     fields = dict.fromkeys(("from", "to", "back")) | {"pr": pr["number"]}
     if not merge:
         if pr["isDraft"]:
@@ -644,11 +662,20 @@ def go_question(name, issue, hosts=()):
     return f"Take {pr} out of draft for coworker review? It is not merged."
 
 
-def confirm(question, yes):
-    if yes:
-        return
+def start_question(issue, tasks):
+    """The same for a card that got new tasks."""
+    many = "1 new task" if len(tasks) == 1 else f"{len(tasks)} new tasks"
+    after = {
+        "review": "Then the card comes back to In review.",
+        "merge": "After them the feature is merged without asking you again.",
+        "deploy": "After them the feature is merged and deployed without asking you again.",
+    }[meta(issue).get("finish", "review")]
+    return f"Start {many}: {', '.join(t['title'] for t in tasks)}? {after}"
+
+
+def confirm(question, again):
     if not sys.stdin.isatty():
-        sys.exit(f"dispatch: {question} If yes, run this again with --yes")
+        sys.exit(f"dispatch: {question} If yes, run this again {again}")
     if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
         sys.exit("dispatch: nothing done")
 
@@ -2418,8 +2445,8 @@ def main():
 
 def command():
     match sys.argv[1:]:
-        case ["go", card, "--yes"]:
-            return go(card, None, yes=True)
+        case ["go", card, "--yes", *asked] if len(asked) < 2:
+            return go(card, None, yes=True, asked=asked[0] if asked else None)
         case ["go", epic, *finish] if len(finish) < 2:
             return go(epic, finish[0] if finish else None)
         case ["ship", card, *words]:
