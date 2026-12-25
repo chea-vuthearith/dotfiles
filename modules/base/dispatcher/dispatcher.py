@@ -1749,8 +1749,9 @@ class Dispatcher:
 
     def report_stuck(self, epics, issues, unclosed, ready):
         """A released feature that nothing moves becomes a question for the user, which is then what it waits for. One in
-        progress that waits only for something outside goes to Blocked instead."""
-        from cards import column  # it imports this module
+        progress of which a task is blocked by something outside goes to Blocked instead. One that only another card
+        holds stays where it is: nothing would take it out of Blocked when that card goes on."""
+        from cards import unfinished  # it imports this module
 
         known = {i["id"]: i for i in issues}
         children = defaultdict(list)
@@ -1761,7 +1762,8 @@ class Dispatcher:
             if self.moves(epic, known, children, unclosed, ready):
                 self.still.pop(key, None)
                 continue
-            block = self.held(epic, known, children, ("blocked",)) and column(epic, children[key]) == "in_progress"
+            outside = [c for c in children[key] if c["status"] == "blocked" and not unfinished(c, known)]
+            block = outside and self.held(epic, known, children, ("blocked",))
             if not block and self.held(epic, known, children, ("blocked", "deferred")):  # it waits for another card
                 self.still.pop(key, None)
                 continue
@@ -1774,7 +1776,7 @@ class Dispatcher:
                 self.look_again(since + 60)
                 continue
             if block:
-                self.block(epic, children[key], known)
+                self.block(epic, outside)
                 continue
             errors = "".join(f"\n{i['id']} does not start: {self.refused[i['id']][1]}" for i in [epic, *children[key]] if self.keeps_failing(i))
             log(f"{key}: stuck\n{facts}{errors}")
@@ -1801,16 +1803,15 @@ class Dispatcher:
             return True
         for need in needs:
             card = known.get(need.get("parent"), need)
-            if need["status"] in by or card["status"] in by or self.held(need, known, children, by, seen):
+            if need["status"] in by or card["status"] in by or any(self.held(i, known, children, by, seen) for i in (need, card)):
                 return True
         left = [c for c in children[issue["id"]] if c["status"] not in NOT_NEEDED] if issue["issue_type"] == "epic" else []
         return bool(left) and all(self.held(c, known, children, by, seen) for c in left)
 
-    def block(self, epic, children, known):
-        from cards import reason, unfinished  # it imports this module
+    def block(self, epic, tasks):
+        from cards import reason  # it imports this module
 
-        why = "; ".join(f"{c['title']}: {reason(c) or 'no reason noted'}" for c in children if c["status"] == "blocked" and not unfinished(c, known))
-        why = why or "What it depends on is blocked"
+        why = "; ".join(f"{c['title']}: {reason(c) or 'no reason noted'}" for c in tasks)
         log(f"{epic['id']}: blocked: {why}")
         self.update(epic, "--status", "blocked", "--append-notes", why, **{"from": "in_progress", "to": "blocked"})
         epic["status"] = "blocked"

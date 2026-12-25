@@ -355,6 +355,82 @@ class Move(unittest.TestCase):
         self.loop.round()
         self.assertEqual(self.workers.woken, [task.replace(".", "-")])
 
+    def blocked_card(self):
+        """A card the user moved to Blocked while its task ran."""
+        epic, task = self.running()
+        self.ok("move", epic, "blocked", "no device")
+        self.loop.round()
+        return epic, task
+
+    def minute_later(self):
+        self.loop.round()
+        for key, (facts, _) in list(self.loop.still.items()):
+            self.loop.still[key] = (facts, 0)
+        self.loop.round()
+
+    def assert_waits(self, epic, names):
+        made = card(epic)
+        self.assertEqual((made["column"], made["wait"], made["red"]), ("in_progress", names and f"waits for {names}", None))
+        self.assertEqual(self.messages(), 0)
+
+    def test_a_card_held_by_a_blocked_card_goes_on_by_itself(self):
+        other, needed = self.blocked_card()
+        epic, first, second = self.running("planned")
+        bd("dep", "add", second, needed)
+        self.answer(first, "done")
+        self.minute_later()
+        self.assert_waits(epic, "task 0")
+        self.ok("move", other, "in_progress")
+        self.minute_later()
+        self.assert_waits(epic, "task 0")
+        self.answer(needed, "done")
+        self.loop.round()
+        self.assert_waits(epic, None)
+        self.assertEqual(show(second)["metadata"]["state"], "running")
+
+    def test_cards_held_one_after_the_other_go_on_by_themselves(self):
+        first, needed = self.blocked_card()
+        middle, done, middle_task = self.running("planned")
+        bd("dep", "add", middle, first)
+        self.answer(done, "done")
+        last, done, last_task = self.running("planned")
+        bd("dep", "add", last_task, middle_task)
+        self.answer(done, "done")
+        self.minute_later()
+        self.assert_waits(middle, show(first)["title"])
+        self.assert_waits(last, "task 1")
+        self.ok("move", first, "in_progress")
+        self.loop.round()
+        self.answer(needed, "done")
+        self.answer(first, "pass")
+        self.finish()
+        bd("update", first, "-s", "closed", "--force")
+        self.minute_later()
+        self.assertEqual(show(middle_task)["metadata"]["state"], "running")
+        self.answer(middle_task, "done")
+        self.minute_later()
+        self.assertEqual(show(last_task)["metadata"]["state"], "running")
+
+    def test_a_card_held_from_outside_stays_blocked_when_another_card_goes_on(self):
+        for by_user in (True, False):
+            with self.subTest(by_user=by_user):
+                self.close_all()
+                other, needed = self.blocked_card()
+                epic, task, after = self.running("planned")
+                bd("dep", "add", after, needed)
+                bd("note", task, "no power")
+                self.answer(task, "blocked")
+                if by_user:
+                    self.ok("move", epic, "blocked", "no power")
+                self.minute_later()
+                self.assertEqual(status(epic), "blocked")
+                self.assertIn("no power", card(epic)["wait"])
+                self.ok("move", other, "in_progress")
+                self.loop.round()
+                self.answer(needed, "done")
+                self.minute_later()
+                self.assertEqual((status(epic), status(after)), ("blocked", "open"))
+
     def test_dependency_dropped_is_red_and_deferred_waits(self):
         other = self.new("todo")
         epic, task = self.epic("planned")
