@@ -12,7 +12,7 @@
                                     the moves the user may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
-                                    --check: only prints where its repo is, or why not (../beads/plan.sh)
+                                    --check: only prints its repo and omp profile, or why not (../beads/plan.sh)
   dispatch pair CARD PANE           opens a worker to talk to, in the worktree of a card in review, or goes on with the
                                     one that was closed; runs until it ends (../beads/pair.sh)
   dispatch pair CARD --done         run by that worker, with what changed on stdin: pushes the branch, closes the session
@@ -1073,7 +1073,8 @@ def plan(card_id, pane, check):
     if now and now != pane and has_planner(now):
         sys.exit(f"dispatch: {card_id} already has a planner, in the pane {now}")
     if check:
-        print(json.dumps({"list": name, "source": row["source"], "checkout": row["checkout"], "column": cards.NAMES[place]}))
+        where = {"list": name, "source": row["source"], "checkout": row["checkout"]}
+        print(json.dumps(where | {"column": cards.NAMES[place], "profile": wanted_profile(issue, row)}))
         return
     fields = metadata(issue, {"planner_pane": None if pane == "-" else pane})
     if issue["issue_type"] != "epic":  # the changes become tasks under it
