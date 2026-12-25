@@ -520,6 +520,26 @@ class Ship(unittest.TestCase):
         self.assertEqual((show(self.epic)["status"], folder.exists()), ("closed", False))
         self.assertEqual((len(self.comments()), self.calls("start")), (1, ["start"]))
 
+    def test_a_merged_card_waits_for_qa(self):
+        (LIST / "settings.json").write_text(json.dumps({"ending": "merge", "qa": {"pass": "good", "fail": "bad"}}))
+        self.merged_on_github()
+        self.release("merge")
+        self.look()
+        issue = show(self.epic)
+        self.assertEqual((issue["status"], issue["metadata"]["review"]), ("in_review", "QA"))
+        self.assertTrue(Path(issue["metadata"]["worktree"]).is_dir())
+
+    def test_changes_to_one_that_is_no_draft_wait_for_the_user(self):
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.pull_requests((12, "OPEN", ""))
+                path = THROWAWAY / "prs.json"
+                path.write_text(json.dumps([pr | {"isDraft": draft} for pr in json.loads(path.read_text())]))
+                self.release("review")
+                self.look()
+                issue = show(self.epic)
+                self.assertEqual((issue["status"], issue["metadata"].get("look")), ("in_review", None if draft else 1))
+
     # ------------------------------------------------ merged on GitHub
 
     def test_new_commits_on_a_merged_card_get_their_own_pull_request(self):

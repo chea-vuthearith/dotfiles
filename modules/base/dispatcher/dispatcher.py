@@ -66,7 +66,11 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
-  card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
+  card          review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
+                request was closed without a merge; `unmerged`: it was merged without some of the work;
+                look = 1: he has to look although the pull request is no draft any more;
+                seen = the number of the pull request and the time of the newest thing somebody else did there;
+                from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
@@ -122,6 +126,7 @@ HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree o
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
+POLL = 300  # seconds between two looks at GitHub
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 MOST_WORKERS = 10
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))  # nothing starts below it
@@ -129,7 +134,7 @@ MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500")) // len
 
 
 class CommandError(Exception):
-    pass
+    out = ""  # what the command printed before it failed
 
 
 def sh(*argv, cwd=None, timeout=300, stdin=None):
@@ -150,7 +155,9 @@ def sh(*argv, cwd=None, timeout=300, stdin=None):
                 child.communicate()
                 raise CommandError(f"{shlex.join(argv)}: no end after {timeout} s") from error
     if child.returncode:
-        raise CommandError(f"{shlex.join(argv)}: exit {child.returncode}\n{(err or out).strip()[-3000:]}")
+        error = CommandError(f"{shlex.join(argv)}: exit {child.returncode}\n{(err or out).strip()[-3000:]}")
+        error.out = out
+        raise error
     return out
 
 
@@ -656,7 +663,7 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "from", "to", "back", "closed_pr"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if note:
         fields |= {"from": "planned", "to": "open"}
@@ -758,7 +765,7 @@ def approve(found, yes, hosts=()):
             sh("gh", "pr", "reopen", str(pr["number"]), "-R", row["source"])
         except CommandError as error:
             sys.exit(f"dispatch: the pull request of {key}, #{pr['number']}, is closed and could not be opened again, so nothing is done. Open it again on GitHub and approve the card again. {other_way}\n{error}")
-    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "closed_pr")) | {"pr": pr["number"]}
+    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "look", "closed_pr")) | {"pr": pr["number"]}
     if not merge:
         if pr["isDraft"]:
             sh("gh", "pr", "ready", str(pr["number"]), "-R", row["source"])
@@ -1474,6 +1481,8 @@ class Dispatcher:
         self.ended = {}  # worker -> its last text, not handled yet
         self.refused = {}  # issue id -> (starts that failed in a row, the last error)
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
+        self.in_review = []  # this service's cards in review that have a pull request
+        self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
         self.halting = False  # workers were stopped for a pause and may not all be put away yet
 
@@ -1614,6 +1623,7 @@ class Dispatcher:
         if (paused() or self.halting) and self.halt():
             return self.look_again(time.time() + 5)
         waiting = []
+        self.in_review = []
         for name, row in lists().items():
             if paused():
                 return None
@@ -1623,8 +1633,61 @@ class Dispatcher:
                 log(f"{name}: {error}")
                 self.look_again(time.time() + 60)
         self.fill(waiting)
+        self.follow_pull_requests()
         if not waiting and not self.busy:
             self.rest()
+
+    def follow_pull_requests(self):
+        """Brings the cards in review up to date with GitHub."""
+        import github  # it imports this module
+
+        if not self.in_review:
+            return
+        if time.time() >= self.poll_at:
+            self.poll_at = time.time() + POLL
+            try:
+                found = github.poll(self.in_review)
+            except (CommandError, ValueError, KeyError) as error:  # the last two: a broken settings.json
+                log(f"pull requests not read: {error!r}")
+                found = {}
+            for card in self.in_review:
+                if card["id"] in found:
+                    try:
+                        self.follow_pull_request(card, found[card["id"]])
+                    except CommandError as error:
+                        log(f"{card['id']}: {error}")
+        self.look_again(self.poll_at)
+
+    def follow_pull_request(self, card, found):
+        now = self.fresh(card)
+        if now["status"] != "in_review" or meta(now) != meta(card):  # the user did something meanwhile
+            return
+        label = found.label
+        if found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+            if self.close_merged(card, found.pr):
+                return
+            label = "unmerged"
+        fields = {"review": label, "seen": found.seen}
+        if changed := {key: value for key, value in fields.items() if meta(card).get(key) != value}:
+            log(f"{card['id']}: #{found.pr['number']} on GitHub: {changed}")
+            self.update(card, **changed)
+
+    def close_merged(self, card, pr):
+        """Closes the card, unless its worktree has work that was not merged."""
+        folder = meta(card).get("worktree")
+        if folder and Path(folder).is_dir():
+            if git(folder, "status", "--porcelain") or not holds(pr, folder, meta(card)["base"]):
+                return False
+            sh("wt", "-C", folder, "remove", "--foreground")
+        log(f"{card['id']}: #{pr['number']} is merged")
+        # `bd` counts dropped and todo tasks as open
+        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look")))
+        self.tell_finished(card)
+        return True
+
+    def tell_finished(self, card):
+        if "notify" in labels(card):
+            telegram(f"🟢 {card['id']} is finished: {card['title']}")
 
     def halt(self):
         """Puts every running worker away for a pause and returns what went wrong. A worker whose turn has just ended is
@@ -1698,6 +1761,10 @@ class Dispatcher:
         known = {i["id"]: i for i in query("list", "--all")}
         self.put_away(known, row)
         self.approve_plans(known)
+        self.in_review += [
+            i for i in known.values()
+            if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
+        ]
         unclosed = {key: i for key, i in known.items() if i["status"] != "closed"}
         ready = {i["id"] for i in query("ready")}
         waiting = []
@@ -2315,7 +2382,7 @@ class Dispatcher:
             self.finish_steps(self.fresh(epic), folder)  # the user may have changed `go` meanwhile
             self.failed.pop(epic["id"], None)
             if "notify" in labels(epic) and bd_json(epic["list"], "show", epic["id"])[0]["status"] == "closed":  # one in review is red
-                telegram(f"🟢 {epic['id']} is finished: {epic['title']}")
+                self.tell_finished(epic)
         except Exception as error:
             tries = self.failed.get(epic["id"], (0, 0))[0] + 1
             self.failed[epic["id"]] = (tries, time.time() + 60 * tries)
@@ -2355,7 +2422,7 @@ class Dispatcher:
             if pr["state"] == "OPEN":
                 if goal == "review":
                     git(folder, "push", "origin", branch)
-                    return self.to_review(epic)
+                    return self.to_review(epic, look=None if pr["isDraft"] else 1)
                 if not self.merge(epic, folder, children, branch, base):
                     return None
                 pr = own_pull_request(epic, epic["repo"]) or pr  # somebody may have merged an older commit during the checks
@@ -2371,6 +2438,8 @@ class Dispatcher:
             return None
         if git(folder, "log", "--oneline", f"{meta(epic)['reviewed']}..HEAD", f"^origin/{base}"):
             return self.update(epic, merged=None)  # work of a task added since the merge: it gets its own review and pull request
+        if settings_of(epic["list"]).get("qa"):  # follow_pull_request() closes it when QA passed
+            return self.to_review(epic, review="QA")
         sh("wt", "-C", folder, "remove", "--foreground")
         # `bd` counts dropped and todo tasks as open; a task added during the removal must still stop this
         force = ["--force"] if finished(self.tasks(epic)) else []

@@ -5,7 +5,9 @@
 #   bd lists                  every list: name, repo, its main checkout on the server and its omp profile, tab-separated
 # A list is ~/.local/share/beads/lists/<name>/: `.beads/` (BEADS_DIR), `source` (owner/repo of the remote, or the main
 # checkout's path without one), `checkout` (the main checkout on the server, if it has one) and `settings.json` (`profile`:
-# the omp profile its work runs on, set with `dispatch profile`; `ending`: `merge` when the user's go on a card in review merges).
+# the omp profile its work runs on, set with `dispatch profile`; `ending`: `merge` when the user's go on a card in review merges;
+# `qa`: the labels of its QA on GitHub, `{"pass": ..., "fail": ...}`, without them a merged card is closed at once;
+# `people`: the bots whose reviews and comments count like a coworker's).
 
 die() {
   echo "bd: $*" >&2

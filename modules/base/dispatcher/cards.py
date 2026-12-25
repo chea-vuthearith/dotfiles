@@ -1,7 +1,7 @@
 """The cards of the board, made from the lists in Beads. A card is an epic with the tasks below it, or a task without a
 parent. moves() has every move the user may make. Metadata read here and written elsewhere:
   from      the column before the last move
-  review    what a card in review waits for, such as `coworker review` or `QA`; without it, for the user's look
+  review    what a card in review waits for, see ./github.py; without it, for the user's look
   pr        number of its pull request
 """
 
@@ -43,6 +43,10 @@ COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocke
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
 OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not the user's tags
 FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this round of comments
+ON_GITHUB = {  # values of `review` that the user has to act on
+    "closed": "Closed on GitHub, drop it?",
+    "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
+}
 WORKING = ("open", "in_progress", "blocked")
 
 
@@ -137,7 +141,7 @@ def card(name, row, issue, children, known):
         "from": m.get("from"),
         "red": red,
         "wait": wait,
-        "review": m.get("review") if place == "in_review" else None,
+        "review": m.get("review") if place == "in_review" and m.get("review") not in ON_GITHUB else None,
         # to ask before `dispatch go ID --yes QUESTION`
         "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
         "starts": len(starts),  # new tasks that this go starts, instead of ending the card
@@ -209,6 +213,8 @@ def needs_user(issue, children, place, known):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
+    if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
+        return ON_GITHUB[meta(issue)["review"]]
     if place == "in_review" and "review" not in meta(issue):
         undone = next((c for c in children if c["status"] == "blocked"), None)
         if undone:
