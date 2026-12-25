@@ -114,7 +114,7 @@ function cut(text: string, length: number): string {
 
 const titleOf = ({ card, step }: Mention) => (step?.title ?? card.title).replace(/\s+/g, " ").trim();
 
-/** Drawn as it stands, not read as Markdown. The marks must be the same text as in the reply, so it cannot be escaped. */
+/** Drawn as it stands: no Markdown, no links. The marks must be the same text as in the reply, so it cannot be escaped. */
 function plain(title: string): string {
   return title
     .replaceAll("`", "")
@@ -124,7 +124,7 @@ function plain(title: string): string {
     .replaceAll("[", "(")
     .replaceAll("]", ")")
     .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "ˍ")
-    .replace(/[<\\&~]|:(?=\/\/)/g, "$&\u2060");
+    .replace(/[<\\&~@]|:(?=\/\/|\d)|\bwww(?=\.)/gi, "$&\u2060");
 }
 
 /** An invisible number. Tern draws a mark on every place that has its text, so each card needs a text of its own. */

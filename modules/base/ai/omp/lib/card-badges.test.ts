@@ -77,6 +77,21 @@ shows("**The basket as a drawer, open on every page of the shop** (`shop-k7m`)",
 shows(`| shop-k7m | ${card.title} |`, `| ${ID} | ${card.title} |`);
 shows("The basket is shop-k7m", `The basket is ${CARD}`);
 
+// a link in a title would split its badge
+for (const [title, link] of [
+  ["Fix src/foo.ts:10 now", /\.ts:\d/],
+  ["README.md:3 is old", /\.md:\d/],
+  ["See http://www.example.com now", /:\/\/|www\./],
+  ["See WWW.example.com now", /www\./i],
+  ["mail me@example.com now", /me@example/],
+  ["me@example.com", /me@example/],
+] as const) {
+  const { text, marks } = badges("See shop-k7m now", () => ({ card: { ...card, title } }), false, 40);
+  assert.equal(text.replace(/[\u200b\u200c\u2060]/g, ""), `See ●\u00a0${title} now`);
+  assert.doesNotMatch(text, link);
+  assert.equal(marks.length, 2);
+}
+
 // the end of a stream
 for (const text of ["See shop-k7m", "See shop-k7m.", "See `shop-k7m", "See [shop-k7m", "See [shop-k7m]", "See [shop-k7m](http"]) {
   untouched(text, true);
