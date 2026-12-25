@@ -5,18 +5,18 @@ remote loopback kuro@other
 plugins run plugin.beads-board.open
 plugins expect "4 need you"
 key /
-type "Bigger map"
+type "Quiet start"
 key Enter
+key Space
+plugins expect "Work on it together with a worker"
+key w
+expect "This is the pair of dot-4"
+plugins run previous_tab
+plugins run plugin.beads-board.open
 key Space
 plugins expect "Go on working on it together"
 key w
-expect "This is the pair of shop-11"
-plugins run previous_tab
-plugins run plugin.beads-board.open
-plugins expect "Bigger map"
-key Space
-key w
-expect "This is the pair of shop-11"
+expect "This is the pair of dot-4"
 plugins run plugin.beads-board.open
 key /
 type "by last reply"
