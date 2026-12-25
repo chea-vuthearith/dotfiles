@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs a test with a throwaway HOME, an own Beads server and this checkout's `bd`, and removes all of it after.
 #   ./throwaway.sh COMMAND...
-# `gh` and `telegram-send` are stubs that write their arguments to $THROWAWAY/<name>.log; a test may replace them in
-# $THROWAWAY/bin.
+# `gh` and `telegram-send` are stubs that write their arguments to $THROWAWAY/<name>.log, and `omp` one without any account;
+# a test may replace them in $THROWAWAY/bin.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +48,7 @@ fill() { sed "s|@server@|$DISPATCHER_HOST|g; s|@port@|$port|g" "$@"; }
 for stub in gh telegram-send; do
   printf '#!%s\necho "$*" >>"%s/%s.log"\n' "$BASH" "$THROWAWAY" "$stub" >"$THROWAWAY/bin/$stub"
 done
+printf '#!%s\ncase " $* " in *" usage -j "*) echo %s ;; esac\n' "$BASH" "'{\"reports\":[]}'" >"$THROWAWAY/bin/omp"
 chmod +x "$THROWAWAY"/bin/*
 
 # without it a dolt child outlives the server and writes to the removed HOME

@@ -55,7 +55,7 @@ in {
       name = "dispatcher-session";
       runtimeInputs = [omp.package];
       text =
-        builtins.replaceStrings ["@config@" "@model@" "@dir@"] ["${overlay}" omp.settings.modelRoles.smol "${./dispatcher}"]
+        builtins.replaceStrings ["@config@" "@dir@"] ["${overlay}" "${./dispatcher}"]
         (builtins.readFile ./dispatcher/session.sh);
     };
     path = "PATH=/run/wrappers/bin:/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin";
