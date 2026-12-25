@@ -104,6 +104,22 @@ class Table(unittest.TestCase):
         self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["o"]), other | {"status": "closed"}), (None, None))
         self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["b"]), issue("b", "open", "e")), (None, None))
 
+    def test_red_when_what_it_needs_was_dropped(self):
+        def red(*names):
+            return f"Waits for what was dropped: {', '.join(names)}. Drop this too or remove the dependency"
+
+        plan = {"planned": {}, "open": GO, "in_progress": GO}
+        for place, metadata in plan.items():
+            for other in ("dropped", "deferred"):
+                with self.subTest(place=place, other=other):
+                    other_card = issue("o", other, type="epic")
+                    tasks = issue("n", "planned", "o"), issue("m", "planned", "o"), issue("deep", "planned", "n")
+                    needing = issue("a", "planned", "e", needs=["n", "m"]), issue("b", "planned", "e", needs=["deep"])
+                    self.assertEqual(self.colour(epic(place, metadata), *needing, other_card, *tasks)[0], red("O") if other == "dropped" else None)
+        self.assertEqual(self.colour(epic("open", GO), issue("a", "open", "e", needs=["d"]), issue("d", "dropped", "e"))[0], red("D"))
+        done = issue("n", "closed", "o")
+        self.assertIsNone(self.colour(epic("open", GO), issue("a", "open", "e", needs=["n"]), done, issue("o", "dropped", type="epic"))[0])
+
     def test_yellow_blocked(self):
         self.assertEqual(self.colour(issue("t", "blocked", notes="tried\nthe sensor is not here")), (None, "the sensor is not here"))
         self.assertEqual(self.colour(epic("open", GO), issue("a", "blocked", "e", notes="no device")), (None, "A: no device"))

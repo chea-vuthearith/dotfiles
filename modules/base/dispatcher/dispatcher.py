@@ -1750,7 +1750,7 @@ class Dispatcher:
     def report_stuck(self, epics, issues, unclosed, ready):
         """A released feature that nothing moves becomes a question for the user, which is then what it waits for. One in
         progress of which a task is blocked by something outside goes to Blocked instead. One that only another card
-        holds stays where it is: nothing would take it out of Blocked when that card goes on."""
+        holds stays where it is: nothing would take it out of Blocked when that card goes on or its drop is undone."""
         from cards import unfinished  # it imports this module
 
         known = {i["id"]: i for i in issues}
@@ -1764,7 +1764,8 @@ class Dispatcher:
                 continue
             outside = [c for c in children[key] if c["status"] == "blocked" and not unfinished(c, known)]
             block = outside and self.held(epic, known, children, ("blocked",))
-            if not block and self.held(epic, known, children, ("blocked", "deferred")):  # it waits for another card
+            # it waits for another card; what waits for something dropped is red without a question, see needs_user()
+            if not block and self.held(epic, known, children, ("blocked", "deferred", "dropped")):
                 self.still.pop(key, None)
                 continue
             facts = "\n".join(self.facts(i, known) for i in [epic, *children[key]] if i["status"] != "closed")
@@ -1793,7 +1794,7 @@ class Dispatcher:
     def held(self, issue, known, children, by, seen=frozenset()):
         """Whether it is blocked by something outside `bd`, or depends on an issue or card with a status in `by`. A
         feature is when all that is left of it is."""
-        from cards import unfinished  # it imports this module
+        from cards import top, unfinished  # it imports this module
 
         if issue["id"] in seen:
             return False
@@ -1802,7 +1803,7 @@ class Dispatcher:
         if issue["status"] == "blocked" and not needs:
             return True
         for need in needs:
-            card = known.get(need.get("parent"), need)
+            card = known[top(need, known)]
             if need["status"] in by or card["status"] in by or any(self.held(i, known, children, by, seen) for i in (need, card)):
                 return True
         left = [c for c in children[issue["id"]] if c["status"] not in NOT_NEEDED] if issue["issue_type"] == "epic" else []

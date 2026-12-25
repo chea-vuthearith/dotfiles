@@ -201,7 +201,10 @@ def needs_user(issue, children, place, known):
         return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
     if place not in ("deferred", "in_review", "closed", "dropped"):
         left = [issue, *(c for c in children if c["status"] not in ("closed", "dropped"))]
-        gone = [other["title"] for i in left for other in unfinished(i, known) if other["status"] == "dropped"]
+        gone = []
+        for other in (other for i in left for other in unfinished(i, known)):
+            # dropping a card leaves the status of its tasks as it was
+            gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
         if gone:
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
     return None

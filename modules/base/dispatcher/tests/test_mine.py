@@ -122,7 +122,7 @@ class Mine(unittest.TestCase):
         self.assertIn("needs all tasks closed", json.loads(bd("show", self.epic, "--json"))[0]["metadata"]["question"])
 
     def test_a_stuck_feature_asks_the_user_once(self):
-        self.task("after", "planned", "--deps", self.task("blocker", "dropped"))
+        self.task("after", "planned", "--deps", self.task("blocker", "todo"))
         self.go()
         self.loop.round()
         facts, _ = self.loop.still[self.epic]

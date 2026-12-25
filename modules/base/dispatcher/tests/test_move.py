@@ -446,6 +446,76 @@ class Move(unittest.TestCase):
         self.ok("move", other, "dropped")
         self.assertIn("dropped", card(epic)["red"])
 
+    def assert_red(self, epic, *names):
+        self.assertEqual(card(epic)["red"], f"Waits for what was dropped: {', '.join(names)}. Drop this too or remove the dependency")
+
+    def questions(self, epic):
+        return [i["says"] for i in card(epic)["items"]]
+
+    def three_cards(self):
+        """`by_task` waits for a task of the dropped card, `by_card` for the card itself, `after` for `by_task`."""
+        gone, needed = self.epic("planned")
+        by_task, task, later = self.epic("planned", "planned")
+        by_card, other = self.epic("planned")
+        after, last = self.epic("planned")
+        bd("update", gone, "--title", "Gone")
+        bd("dep", "add", later, task)
+        bd("dep", "add", task, needed)
+        bd("dep", "add", by_card, gone)
+        bd("dep", "add", last, by_task)
+        return gone, needed, by_task, task, by_card, other, after
+
+    def test_a_card_held_by_a_dropped_card_is_red_only_while_that_is_true(self):
+        gone, needed, by_task, task, by_card, other, after = self.three_cards()
+        self.ok("move", gone, "dropped")
+        for key in (by_task, by_card):
+            self.assert_red(key, "Gone")
+        for key in (by_task, by_card, after):
+            self.ok("move", key, "open")
+        for _ in range(2):
+            self.minute_later()
+            for key in (by_task, by_card, after):
+                self.assertEqual(self.questions(key), [])
+            for key in (by_task, by_card):
+                self.assert_red(key, "Gone")
+        made = card(after)
+        self.assertEqual((made["red"], made["wait"]), (None, f"waits for {show(by_task)['title']}"))
+        self.assertEqual((self.workers.started, self.messages()), ([], 0))
+
+        self.ok("undo", gone)
+        for key in (by_task, by_card):
+            self.assertIsNone(card(key)["red"])
+        dispatcher.go(gone, "review")
+        self.loop.round()
+        self.assertEqual(self.workers.started, [needed.replace(".", "-")])
+        self.answer(needed, "done")
+        self.loop.round()
+        self.assertEqual(show(task)["metadata"]["state"], "running")
+
+    def test_a_card_goes_on_when_its_dependency_on_a_dropped_one_is_removed(self):
+        gone, needed, by_task, task, by_card, other, _ = self.three_cards()
+        self.ok("move", gone, "dropped")
+        for key in (by_task, by_card):
+            self.ok("move", key, "open")
+        self.minute_later()
+        bd("dep", "remove", task, needed)
+        bd("dep", "remove", by_card, gone)
+        for key in (by_task, by_card):
+            self.assertIsNone(card(key)["red"])
+        self.loop.round()
+        self.assertEqual({show(key)["metadata"]["state"] for key in (task, other)}, {"running"})
+
+    def test_a_card_held_by_something_dropped_and_something_else_gets_the_question(self):
+        gone, needed = self.epic("planned")
+        idea = self.new("todo")
+        epic, first, second = self.epic("planned", "planned")
+        bd("dep", "add", first, needed)
+        bd("dep", "add", second, idea)
+        self.ok("move", gone, "dropped")
+        self.ok("move", epic, "open")
+        self.minute_later()
+        self.assertEqual(card(epic)["red"], f"Nothing moves: {show(epic)['title']}")
+
     # ------------------------------------------------ pull requests
 
     def dropped(self):

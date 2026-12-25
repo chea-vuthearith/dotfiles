@@ -116,6 +116,20 @@ class Notify(unittest.TestCase):
         self.pass_a_minute()
         self.assertEqual(len(self.sent()), 1)
 
+    def test_once_for_something_dropped(self):
+        gone = self.card("Gone", "planned", "-t", "epic")
+        needed = bd("create", "needed", "--parent", gone, "-s", "planned", "--silent")
+        epic = self.card("Waits", "planned", "-t", "epic")
+        bd("create", "task", "--parent", epic, "-s", "planned", "--deps", needed, "--silent")
+        self.move(gone, "dropped")
+        self.pass_a_minute()
+        must = "Waits for what was dropped: Gone. Drop this too or remove the dependency"
+        self.assertEqual(self.sent(), [told(("Waits", must))])
+        dispatcher.go(epic, "review")
+        self.pass_a_minute()
+        self.pass_a_minute()
+        self.assertEqual(len(self.sent()), 1)
+
     def test_again_after_it_was_not_red(self):
         key = self.card("Back")
         self.pass_a_minute()
