@@ -1,17 +1,21 @@
 # A long text scrolls inside the open card, j by a line and ctrl+d by a page. The harness swaps Control and Meta.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key }
 key }
 key l
-plugins expect "The last line of the plan"
+expect-node ".inside .panel[aria-label='Export recordings as CSV']"
 wait 300
 shot start
 key Control+d
 key j
-key Space
-plugins expect "Move it"
 wait 300
 shot page
+key Control+u
+key k
+wait 300
+shot back

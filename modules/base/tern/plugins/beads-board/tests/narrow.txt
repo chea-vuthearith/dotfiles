@@ -1,8 +1,9 @@
-size 1300 900
+# A narrow window shows either the list or the open card.
+size 700 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
-palette "New Board"
-key Enter
-plugins expect "4 need you"
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
 wait 300
 shot list
 key ]
@@ -10,11 +11,9 @@ key r
 key ]
 key r
 key l
-plugins expect "j k question"
+expect-node ".inside .item.on"
 wait 300
 shot card
 key h
-key ?
-plugins expect "half a page down, up"
 wait 300
-shot help
+shot back

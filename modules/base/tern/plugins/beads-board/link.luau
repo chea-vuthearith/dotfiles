@@ -105,10 +105,14 @@ function link.run(
 	end)
 end
 
-type Got = (entry: any, cx: WindowCx) -> ()
 type Lost = (why: string, cx: WindowCx) -> ()
 
-local function listen(cx: WindowCx, message: { [string]: any }, got: Got, lost: Lost): () -> ()
+local function listen(
+	cx: WindowCx,
+	message: { [string]: any },
+	got: (entries: { any }, cx: WindowCx) -> (),
+	lost: Lost
+): () -> ()
 	local stopped = false
 	message.seen = 0
 	local function ask(cx: WindowCx)
@@ -149,11 +153,15 @@ local function listen(cx: WindowCx, message: { [string]: any }, got: Got, lost: 
 				end
 				message.seen = answer.seen
 				ask(cx) -- first, as `got` may fail
+				local entries = {}
 				for _, line in answer.lines do
 					local read, entry = pcall(tern.json.decode, line)
-					if read and type(entry) == "table" and not stopped then
-						got(entry, cx)
+					if read and type(entry) == "table" then
+						table.insert(entries, entry)
 					end
+				end
+				if #entries > 0 then
+					got(entries, cx)
 				end
 			end)
 		end)
@@ -165,13 +173,15 @@ local function listen(cx: WindowCx, message: { [string]: any }, got: Got, lost: 
 end
 
 -- Every board that `dispatch watch` prints, until the returned function is called.
-function link.watch(cx: WindowCx, got: Got, lost: Lost): () -> ()
-	return listen(cx, { op = "watch" }, got, lost)
+function link.watch(cx: WindowCx, got: (board: any, cx: WindowCx) -> (), lost: Lost): () -> ()
+	return listen(cx, { op = "watch" }, function(boards, cx)
+		got(boards[#boards], cx)
+	end, lost)
 end
 
--- What `dispatch follow` prints about the worker of `card`, until the returned function is called. An entry with `new`
--- starts it again from the beginning.
-function link.follow(cx: WindowCx, card: string, got: Got, lost: Lost): () -> ()
+-- What `dispatch follow` prints about the worker of `card`, all that is new at once, until the returned function is
+-- called. An entry with `new` starts it again from the beginning.
+function link.follow(cx: WindowCx, card: string, got: (entries: { any }, cx: WindowCx) -> (), lost: Lost): () -> ()
 	return listen(cx, { op = "follow", card = card }, got, lost)
 end
 

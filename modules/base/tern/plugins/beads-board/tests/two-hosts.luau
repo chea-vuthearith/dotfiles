@@ -48,8 +48,10 @@ end)
 command("follow", function(cx)
 	table.insert(
 		stops,
-		link.follow(cx, "shop.6", function(entry)
-			say("follow", if entry.who then `{entry.who}: {entry.text}` else `head new={entry.new}`)
+		link.follow(cx, "shop.6", function(entries)
+			for _, entry in entries do
+				say("follow", if entry.who then `{entry.who}: {entry.text}` else `head new={entry.new}`)
+			end
 		end, function(why)
 			say("follow lost", why)
 		end)

@@ -1,18 +1,30 @@
-# Closing the board ends its watch; opening it twice gives one board.
+# The key that opened it closes it, as does Escape; the terminal behind it is as it was. It opens where it was.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "Show battery of my headphones in the bar"
-plugins run previous_tab
-plugins run plugin.beads-board.open
-plugins expect "Show battery of my headphones in the bar"
-session new other
-plugins run plugin.beads-board.open
-plugins expect "Show battery of my headphones in the bar"
-plugins run close_pane
-plugins run plugin.beads-board.open
-plugins expect "The old watch ended"
+expect-node ".card.sel"
+wait 300
 key /
-type "ticket list"
+type "sort"
 key Enter
-plugins expect "followers before, all ended"
+key r
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+key Alt+w
+key b
+expect-node "body:not(:has(.plugin-mount .app))"
+type "echo typed"
+expect "echo typed"
+shot closed
+plugins run plugin.beads-board.open
+wait 100
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+expect-node ".tab.on:nth-child(5)"
+expect-node ".card.hit"
+key j
+expect-node ".card:not(.sel)[aria-label='Sort pinned tickets']"
+key Escape
+expect-node "body:not(:has(.plugin-mount .app))"
+plugins run plugin.beads-board.open
+plugins run plugin.beads-board.open
+expect-node "body:not(:has(.plugin-mount .app))"

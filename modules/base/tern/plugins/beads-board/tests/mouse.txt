@@ -1,27 +1,21 @@
-# The same with the mouse: the texts at the bottom and the rows of the menus are buttons.
+# The same with the mouse: cards, questions, projects and the texts at the bottom are buttons.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
-click 200 221
-plugins expect "Asked twice this month."
-click .hint:nth-child(1)
-plugins expect "Move it"
-click .menu-row:nth-child(1)
-plugins expect "not wanted any more"
-click .move:nth-child(1)
-plugins expect "is now in Deferred"
-key Escape
-plugins expect "u undo"
-click .hint:nth-child(4)
-plugins expect "Undone"
-click .tag.asks
-plugins expect "Should old forms be deleted?"
-click .item
-plugins expect "x skip"
-click .hint:nth-child(3)
-plugins expect "Skipped"
-click .hint:nth-child(2)
-plugins expect "Enter or ctrl+s save"
-click .hint:nth-child(2)
-plugins expect "x skip"
+expect-node ".card.sel"
+wait 300
+click ".card[aria-label='Offline mode: feedback from testing']"
+expect-node ".card.sel[aria-label='Offline mode: feedback from testing']"
+click .card.sel
+expect-node ".inside"
+click .item:nth-child(7)
+expect-node ".item:nth-child(7).on"
+click .hint.can:nth-child(3)
+expect-node ".app:not(.inside)"
+click .tab:nth-child(5)
+expect-node ".tab.on:nth-child(5)"
+# the keys still work after clicks
+click .status
+key j
+expect-node ".card.sel[aria-label='Sort pinned tickets']"

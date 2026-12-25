@@ -1,61 +1,36 @@
-# What the worker of the open card does: new lines, the end kept in view, writing to it, another worker, its end.
+# What the worker of the open card does: the end kept in view, K and J, new lines, another worker, its end.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
 type "ticket list"
 key Enter
-plugins expect "step 30 of the tests"
-plugins expect "is the search box."
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
 wait 300
-shot follow
-plugins run plugin.orders.says
-plugins expect "This is what I found at 1"
+expect-node ".live-log .text"
 wait 300
-shot end
-key K
-key K
+shot worker
+key Shift+k
 wait 300
 plugins run plugin.orders.says
-plugins expect "This is what I found at 2"
+expect-node ".live-log .text:last-child:nth-child(33)"
 wait 300
 shot scrolled
-key J
-key J
+key Shift+j
+key Shift+j
+wait 300
 plugins run plugin.orders.says
-plugins expect "This is what I found at 3"
+expect-node ".live-log .text:last-child:nth-child(34)"
 wait 300
 shot again
-key Space
-key c
-type "Use the small icon"
-key Enter
-plugins expect "Comment kept on the card"
-plugins expect "I read it: Use the small icon"
-wait 300
-shot wrote
 plugins run plugin.orders.replace
-plugins expect "I took over"
-plugins expect "worker-9"
+expect-node ".live-log .text:first-child"
+wait 300
+shot replaced
 plugins run plugin.orders.finish
-plugins expect "finished"
-plugins expect "I took over"
+expect-node ".live-head .dim:first-child"
 wait 300
 shot finished
-key /
-type "dark mode"
-key Enter
-plugins expect "followers before, all ended"
-key Space
-key c
-type "Black, not grey"
-key Enter
-plugins expect "waits for the worker to wake"
-wait 300
-shot waits
-plugins run plugin.orders.wake
-plugins expect "running"
-plugins expect "Black, not grey"
-wait 300
-shot woken

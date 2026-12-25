@@ -1,21 +1,22 @@
 # New cards, a list that cannot be read, a stopped dispatcher, a lost connection and its return.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
-key G
+expect-node ".card.sel"
+wait 300
+key Shift+g
 key k
-plugins expect "Look at the result"
 plugins run plugin.orders.change
-plugins expect "New idea 11"
+expect-node ".card[aria-label='New idea 11']"
 wait 300
 shot changed
 plugins run plugin.orders.error
-plugins expect "The list logger cannot be read: its database is locked"
-plugins expect "The dispatcher personal is stopped"
+expect-node ".banner-line:nth-child(2)"
 plugins run plugin.orders.gone
-plugins expect "these cards may be old. Trying again. ssh: connect to host server port 22: No route to host"
-plugins expect "Quiet start after a reboot"
+expect-node ".banner-line:nth-child(3)"
+expect-node ".card.sel"
 wait 300
 shot gone
-plugins expect "The old watch ended"
+wait 6000
+expect-node ".app:not(:has(.banner-line:nth-child(3)))"

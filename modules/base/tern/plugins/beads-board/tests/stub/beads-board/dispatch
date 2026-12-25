@@ -276,21 +276,19 @@ def first():
     }
 
 
+def alive():
+    """Tern leaves its programs running when a test ends, and removes the folder."""
+    return DATA.parents[2].exists()
+
+
 def watch():
-    mine = DATA / "pid"
-    if mine.exists():
-        old, until = Path("/proc", mine.read_text()), time.monotonic() + 2
-        while (alive := old.exists()) and time.monotonic() < until:
-            time.sleep(0.05)
-        CARDS[0]["title"] = "The old watch still runs" if alive else "The old watch ended"
-    mine.write_text(str(os.getpid()))
     board = first()
     seen = len(orders())
     for order in orders():
         if order != "gone":
             apply(board, order)
     print(json.dumps(board), flush=True)
-    while True:
+    while alive():
         time.sleep(0.05)
         for order in orders()[seen:]:
             if order == "gone":
@@ -301,14 +299,6 @@ def watch():
 
 
 def follow(id):
-    """Its last line says whether one of the followers before it still runs."""
-    mine = DATA / "followers"
-    olds = [Path("/proc", pid) for pid in mine.read_text().split()] if mine.exists() else []
-    until = time.monotonic() + 2
-    while (alive := any(old.exists() for old in olds)) and time.monotonic() < until:
-        time.sleep(0.05)
-    with mine.open("a") as file:
-        print(os.getpid(), file=file)
     agent = next(c for c in CARDS if c["id"] == id)["agent"]
     head = {"worker": agent and agent["name"], "state": agent and agent["state"], "waiting": []}
     show = lambda line: print(json.dumps(line), flush=True)  # noqa: E731
@@ -317,9 +307,9 @@ def follow(id):
         for i in range(1, 31):
             show({"who": "tool", "text": f"bash  step {i} of the tests, " + "with a long command " * 12})
         show({"who": "worker", "text": "The index works. **Next** is the search box."})
-        show({"who": "tool", "text": f"{len(olds)} followers before, " + ("one still runs" if alive else "all ended")})
+        show({"who": "tool", "text": "edit  the search box"})
     seen = len(orders())
-    while agent:
+    while alive():
         time.sleep(0.05)
         for order in orders()[seen:]:
             seen += 1
@@ -344,7 +334,6 @@ def follow(id):
                 case {"words": ["comment", to], "text": text} if to == id:
                     head["waiting"].append(text)
                     show(head | {"new": False})
-    time.sleep(3600)
 
 
 match sys.argv[1:]:

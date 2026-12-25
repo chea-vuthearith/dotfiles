@@ -293,7 +293,7 @@ in {
           h = "switch_host";
           # agents in a filterable picker; enter jumps, esc closes (base/tern/plugins/agent-list)
           a = "plugin.agent-list.open";
-          # the board of all Beads cards, or a jump to it (base/tern/plugins/beads-board)
+          # opens or closes the board of all Beads cards (base/tern/plugins/beads-board)
           b = "plugin.beads-board.open";
           "shift+a" = "inbox";
           # second key after tab (tabs), w (panes); new/close/rename session via the palette

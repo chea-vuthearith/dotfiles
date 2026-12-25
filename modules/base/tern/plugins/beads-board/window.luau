@@ -1,102 +1,135 @@
 --!strict
--- Opens the board in a tab, or jumps to it when it is open, also in another session (alt+w>b in base/tern.nix), and
--- opens panes for the board, which only a window can do.
-local programs = require("./dispatch")
+-- The board as a popup over whatever is shown (alt+w>b in base/tern.nix). Its state stays here while it is closed.
+local board = require("./board")
 local link = require("./link")
 
-local BLOCK = "beads-board.board"
-local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
+local MOUNT = "board"
+local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
 
-local editors: { [number]: number } = {} -- pane of an editor -> pane of its board
+local s = board.new()
+local open = false
+local stop_watch: (() -> ())? = nil
+local stop_follow: (() -> ())? = nil
+local wait_follow: TimerHandle? = nil
 
-local function show(cx: WindowCx, pane: PaneInfo)
-	for _, tab in cx.session:tabs() do
-		if tab.id == pane.tab and tab.session ~= cx.sessions:current().id then
-			cx.sessions:switch(tab.session)
-		end
+local function draw()
+	tern.ui.update(MOUNT, board.model(s))
+end
+
+local function end_follow()
+	if wait_follow then
+		wait_follow:cancel()
 	end
-	cx.layout:focus(pane.pane)
+	if stop_follow then
+		stop_follow()
+	end
+	wait_follow, stop_follow = nil, nil
+	board.follow(s, nil)
+end
+
+-- Follows the worker of the selected card and no other. Called after everything that may select another one.
+local function follow()
+	local card = board.selected(s)
+	local id = if card then card.id else nil
+	if (if s.live then s.live.id else nil) == id then
+		return
+	end
+	end_follow()
+	board.follow(s, id)
+	if id then
+		wait_follow = tern.timer(FOLLOW_MS, function(cx)
+			wait_follow = nil
+			stop_follow = link.follow(cx :: WindowCx, id, function(entries)
+				board.said(s, entries)
+				draw()
+			end, function(why)
+				board.unheard(s, why)
+				draw()
+			end)
+		end)
+	end
+end
+
+local function closed()
+	open = false
+	if stop_watch then
+		stop_watch()
+		stop_watch = nil
+	end
+	end_follow()
+end
+
+local function hide()
+	tern.ui.unmount(MOUNT)
+	closed()
+end
+
+local DOES: { [string]: (value: string) -> () } = {
+	press = function(key)
+		if board.press(s, key) then
+			hide()
+		end
+	end,
+	search = function(query)
+		board.search(s, query)
+	end,
+	searched = function()
+		board.searched(s)
+	end,
+	pick = function(id)
+		board.pick(s, id)
+	end,
+	item = function(at)
+		board.pick_item(s, tonumber(at) :: number)
+	end,
+	repo = function(repo)
+		board.pick_repo(s, repo)
+	end,
+}
+
+local function show(cx: WindowCx)
+	open = true
+	board.opened(s)
+	tern.ui.mount(MOUNT, {
+		ui = "board",
+		slot = "overlay.modal",
+		model = board.model(s),
+		event = function(ev)
+			local does = DOES[ev.ev]
+			if does then
+				does(ev.value)
+				if open then
+					follow()
+					draw()
+				end
+			end
+		end,
+		closed = function(reason, why, cx)
+			closed()
+			if reason == "failed" then
+				cx:toast("error", "The board stopped", why)
+			end
+		end,
+	})
+	follow()
+	stop_watch = link.watch(cx, function(now)
+		board.got(s, now)
+		follow()
+		draw()
+	end, function(why)
+		board.lose(s, why)
+		draw()
+	end)
 end
 
 tern.command({
 	id = "open",
-	title = "Open the board",
+	title = "Open or close the board",
 	run = function(cx)
-		local from = cx.session:pane(cx.session:focused() or 0)
-		local open = false
-		for _, pane in cx.session:panes() do
-			if pane.block == BLOCK and not pane.parked and not open then
-				show(cx, pane)
-				open = true
-			end
-		end
-		if not open and not cx:new_block(BLOCK, nil, "tab") then
-			cx:toast("error", "This machine has no board")
-			return
-		end
-		if from and from.block ~= BLOCK then
-			-- for a new idea; a host without an answer changes nothing
-			cx.hosts:send(nil, { here = from.cwd }):next(function() end)
+		if open then
+			hide()
+		else
+			show(cx)
 		end
 	end,
 })
-
-local function quoted(word: string): string
-	return "'" .. string.gsub(word, "'", "'\\''") .. "'"
-end
-
--- Stays open when the program failed, so that its reason can be read.
-local function command(argv: { string }): string
-	local words = { "sh", "-c", quoted('"$@" || { printf "\\nEnter closes this pane. "; read -r _; }'), "sh" }
-	for _, word in argv do
-		table.insert(words, quoted(word))
-	end
-	return table.concat(words, " ")
-end
-
--- `where`: HOST:PANE, with `here` for the host of the board.
-local function find_pane(cx: WindowCx, board: number, where: string): PaneInfo?
-	local name, id = string.match(where, "^(.*):(%d+)$")
-	for _, host in cx.hosts:list() do
-		if host.name == name or (name == "here" and table.find(host.panes, board)) then
-			for _, pane in host.panes do
-				if pane % HOST_IDS == tonumber(id) then
-					return cx.session:pane(pane)
-				end
-			end
-		end
-	end
-	return nil
-end
-
-tern.route.link(function(link, cx)
-	local what, card, where = string.match(link.url, "^beads%-board:(%l+)/([%w._-]+)/?(.*)$")
-	local board = cx.session:pane(link.pane)
-	if not what or not card or not where or not board or board.block ~= BLOCK then -- also refuses such a link in a terminal
-		return nil
-	end
-	local open = if where ~= "" then find_pane(cx, link.pane, where) else nil
-	if open then
-		show(cx, open)
-	elseif what == "planner" then
-		cx:toast("info", "Its planner is in a pane this window does not have", where)
-	elseif what == "edit" then
-		local pane = cx.layout:split(link.pane, "right", { command = command({ programs.dispatch, "edit", card }) })
-		if pane then
-			editors[pane] = link.pane
-		end
-	elseif what == "plan" or what == "pair" then
-		local argv = table.clone(programs[what])
-		table.insert(argv, card)
-		cx.layout:split(link.pane, "right", { command = command(argv) })
-	end
-	return { handled = true }
-end)
-
-tern.on("pane_closed", function(ev, cx)
-	local board = editors[ev.pane]
-	editors[ev.pane] = nil
-	if board and cx.session:pane(board) then
-		cx.layout:focus(board)
-	end
-end)
