@@ -458,6 +458,57 @@ class Write(unittest.TestCase):
         self.ok("go", epic, "review")
         self.assertEqual((field(epic, "auto"), field(epic, "go")), (None, "review"))
 
+    def test_auto_shows_how_a_released_card_ends(self):
+        for ending, hosts in (("merge", []), ("deploy", ["server", "laptop"])):
+            with self.subTest(ending):
+                epic, _ = self.epic("planned")
+                dispatcher.go(epic, ending)
+                allowed = {"steps": ["merge", "deploy"][: 1 + bool(hosts)], "hosts": hosts}
+                self.assertEqual((card(epic)["auto"], card(epic)["steps"]), (allowed, ["merge", "deploy"]))
+                self.assertEqual(self.ok("auto", epic), " ".join([*allowed["steps"], *hosts]) + "\n")
+                self.ok("auto", epic, "off")
+                self.assertEqual((card(epic)["auto"], field(epic, "go")), (None, "review"))
+
+    def test_auto_shows_how_a_planned_card_will_end(self):
+        for project in ({}, {"ending": "review"}):
+            with self.subTest(project):
+                self.project(**project)
+                epic, _ = self.epic("planned")
+                bd("update", epic, "--set-metadata", "finish=merge")
+                self.assertEqual(card(epic)["auto"], {"steps": ["merge"], "hosts": []})
+                self.assertEqual(card(epic)["steps"][:2], ["approve", "merge"])
+                self.loop.approve_plans(self.known())
+                self.assertEqual(card(epic)["column"], "planned")
+                self.ok("go", epic)
+                self.assertEqual(card(epic)["auto"], {"steps": ["merge"], "hosts": []})
+                self.ok("auto", epic, "off")
+                self.assertEqual((card(epic)["auto"], field(epic, "go")), (None, "review"))
+
+    def test_auto_follows_a_finish_that_was_changed_later(self):
+        epic, _ = self.epic("planned")
+        self.ok("auto", epic, "deploy", "server")
+        bd("update", epic, "--set-metadata", "finish=review")
+        self.assertEqual(card(epic)["auto"], {"steps": ["approve"], "hosts": []})
+
+    def test_auto_can_only_be_turned_off_where_nothing_can_be_allowed(self):
+        for place in ("blocked", "deferred", "in_review"):
+            with self.subTest(place):
+                epic, _ = self.epic("planned")
+                dispatcher.go(epic, "merge")
+                bd("update", epic, "-s", place)
+                self.assertEqual((card(epic)["auto"], card(epic)["steps"]), ({"steps": ["merge"], "hosts": []}, ["off"]))
+                self.assertIn("is in", self.refused("auto", epic, "merge"))
+                self.ok("auto", epic, "off")
+                self.assertEqual((card(epic)["auto"], card(epic)["steps"], field(epic, "go")), (None, [], "review"))
+
+    def test_auto_is_not_offered_on_a_card_that_ended(self):
+        epic, _ = self.epic("planned")
+        dispatcher.go(epic, "merge")
+        bd("update", epic, "--set-metadata", "merged=1")
+        self.assertEqual(card(epic)["steps"], [])
+        bd("update", epic, "-s", "dropped", "--unset-metadata", "merged")
+        self.assertEqual((card(epic)["auto"], card(epic)["steps"]), (None, []))
+
     def test_auto_refused(self):
         epic, _ = self.epic("planned")
         self.assertIn("machines", self.refused("auto", epic, "deploy"))

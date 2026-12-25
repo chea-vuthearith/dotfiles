@@ -43,7 +43,7 @@ plugins expect "Merge #279 and deploy to server?"
 wait 300
 shot question
 key Escape
-# Space a: the machine of before is ticked, Enter keeps it
+# Space a: the machine of before is ticked when deploy is chosen again, Enter keeps it
 key /
 type "old build results"
 key Enter
@@ -60,6 +60,10 @@ key Enter
 plugins expect "auto: deploy server"
 key Space
 key a
+plugins expect "☑ Deploy"
+key d
+plugins expect "☐ Deploy"
+key d
 plugins expect "☑ Deploy"
 key Enter
 plugins expect "☑ server"

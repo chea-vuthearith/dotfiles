@@ -8,9 +8,10 @@ type "old build results"
 key Enter
 key Space
 key a
-plugins expect "☑ Approve"
+plugins expect "☐ Approve"
 plugins expect "☐ Merge"
 key d
+plugins expect "☑ Approve"
 plugins expect "☑ Merge"
 plugins expect "☑ Deploy"
 wait 300
@@ -32,7 +33,9 @@ key Enter
 plugins expect "auto: deploy laptop"
 key Space
 key a
+plugins expect "☑ Approve"
 key a
+plugins expect "☐ Deploy"
 key Enter
 plugins expect "auto: off"
 key /

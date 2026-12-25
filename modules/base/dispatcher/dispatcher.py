@@ -64,7 +64,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 Its session holds the lock pair/CARD as long as it is open
   card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
-                auto = the steps the user allowed that are not used yet, and the hosts: `approve merge deploy server laptop`
+                auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
+                `approve` goes when it is used; whether it merges or deploys is only in go or finish, see auto_of()
 """
 
 import asyncio
@@ -229,15 +230,25 @@ def steps(name, row, issue, place):
     if name == "personal" or "merged" in meta(issue):
         return []
     found = ["approve"] if place in ("planning", "planned") else []
-    if merges(name) and place in ("planning", "planned", "open", "in_progress"):
-        found += ["merge", *(["deploy"] if row["source"] == DEPLOY_REPO else [])]
+    if place in ("planning", "planned", "open", "in_progress"):
+        if merges(name):
+            found += ["merge", *(["deploy"] if row["source"] == DEPLOY_REPO else [])]
+        elif granted := auto_of(issue):  # `dispatch go CARD merge` works in every repo
+            found += [step for step in granted["steps"] if step != "approve"]
     return found
 
 
 def auto_of(issue):
-    """The steps the user allowed that are not used yet, and the hosts of `deploy`."""
-    words = meta(issue).get("auto", "").split()
-    return {"steps": [w for w in words if w in STEPS], "hosts": [w for w in words if w not in STEPS]} if words else None
+    """The steps the card takes without the user, and the hosts of `deploy`. How it ends is in `go`, before its release in `finish`."""
+    m = meta(issue)
+    words = m.get("auto", "").split()
+    ending = m.get("go") or m.get("finish")
+    found = ["approve"] if "approve" in words else []
+    found += {"merge": ["merge"], "deploy": ["merge", "deploy"]}.get(ending, [])
+    hosts = [word for word in words if word not in STEPS]
+    if ending == "deploy" and not hosts:
+        hosts = [host for host in HOSTS if host != "desktop"]  # it is off on purpose, so only naming it allows waking it
+    return {"steps": found, "hosts": hosts if ending == "deploy" else []} if found else None
 
 
 def may_approve_itself(issue):
@@ -1064,7 +1075,7 @@ def auto(card_id, words):
     found = find_card(card_id)
     name, row, card, issue, *_ = found
     if not words:
-        print(meta(issue).get("auto", "off"))
+        print(" ".join([*card["auto"]["steps"], *card["auto"]["hosts"]]) if card["auto"] else "off")
         return 0
     step, *hosts = words
     if step not in (*STEPS, "off"):
@@ -2242,8 +2253,7 @@ class Dispatcher:
         if meta(epic).get("deploy") == "reported":
             return
         key = epic["id"]
-        # The desktop is off on purpose, so only naming it allows waking it.
-        hosts = (auto_of(epic) or {}).get("hosts") or [host for host in HOSTS if host != "desktop"]
+        hosts = auto_of(epic)["hosts"]
         unit = f"dispatch-deploy@{key}.service"
         report = DEPLOYS / f"{key}.report"
         if "deploy" not in meta(epic):

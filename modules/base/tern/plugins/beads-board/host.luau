@@ -844,14 +844,14 @@ local ACTIONS: { Action } = {
 		key = "a",
 		name = "Auto: how far it goes without you",
 		can = function(card)
-			return #card.steps > 0 or card.auto ~= nil
+			return #card.steps > 0
 		end,
 		run = function(s, cx, card)
 			local on = {}
-			for _, step in if card.auto then card.auto.steps else { "approve" } do
+			for _, step in if card.auto then card.auto.steps else {} do
 				on[step] = true
 			end
-			set_mode(s, cx, { kind = "auto", id = card.id, steps = card.steps, on = on })
+			set_mode(s, cx, { kind = "auto", id = card.id, on = on, touched = false })
 		end,
 	},
 	{
@@ -1477,7 +1477,7 @@ local function menu(class: string, title: string, rows: { { string } }, clickabl
 				"menu-row",
 				"k" .. #out,
 				{ txt("menu-key", row[1]), txt("", row[2]) },
-				{ actions = if clickable then { click = "key=" .. row[1] } else nil }
+				{ actions = if clickable and row[1] ~= "" then { click = "key=" .. row[1] } else nil }
 			)
 		)
 	end
@@ -1605,6 +1605,7 @@ local STEP_NAME = {
 	approve = "Approve: start as soon as its plan is ready",
 	merge = "Merge: when the agent review is good",
 	deploy = "Deploy: to the machines you choose",
+	off = "Off: here it can only be turned off, as a whole",
 }
 
 local MODES: { [string]: Kind } = {
@@ -1723,9 +1724,16 @@ local MODES: { [string]: Kind } = {
 	},
 	auto = {
 		hint = { { "enter", "Enter save" }, { "escape", "Esc leave" } },
-		view = function(_, mode)
+		view = function(s, mode)
 			local rows = {}
-			for _, step in mode.steps do
+			local card = card_of(s, mode.id)
+			local steps = if card then card.steps else {}
+			if card and card.auto and steps[1] == "off" then
+				for _, step in card.auto.steps do
+					table.insert(rows, { "", (if mode.on.off then "☐ " else "☑ ") .. STEP_NAME[step] })
+				end
+			end
+			for _, step in steps do
 				table.insert(
 					rows,
 					{ string.sub(step, 1, 1), (if mode.on[step] then "☑ " else "☐ ") .. STEP_NAME[step] }
@@ -1740,10 +1748,12 @@ local MODES: { [string]: Kind } = {
 			end
 			local card = card_of(s, mode.id)
 			if key.name ~= "enter" or not card then
-				for at, step in mode.steps do
+				local steps = if card then card.steps else {}
+				for at, step in steps do
 					if string.sub(step, 1, 1) == pressed then
 						local on = not mode.on[step]
-						for i, other in mode.steps do
+						mode.touched = true
+						for i, other in steps do
 							if (on and i <= at) or (not on and i >= at) then
 								mode.on[other] = on
 							end
@@ -1752,8 +1762,12 @@ local MODES: { [string]: Kind } = {
 				end
 				return
 			end
+			if not mode.touched or (card.steps[1] == "off" and not mode.on.off) then
+				set_mode(s, cx, nil)
+				return
+			end
 			local last = "off"
-			for _, step in mode.steps do
+			for _, step in card.steps do
 				last = if mode.on[step] then step else last
 			end
 			local function save(hosts: { string })

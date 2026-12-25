@@ -40,7 +40,11 @@ def derive(card):
     card["moves"] = [{"to": to, "why": why} for to, why in moves.items()]
     merge = ["merge", "deploy"] if ends else []
     card["steps"] = {"planning": ["approve", *merge], "planned": ["approve", *merge], "open": merge, "in_progress": merge}.get(place, [])
-    card["machines"] = HOSTS if ends and (card["steps"] or place == "in_review") else []
+    if place in ("closed", "dropped"):
+        card["auto"] = None
+    elif card["auto"] and not card["steps"]:
+        card["steps"] = ["off"]
+    card["machines"] = HOSTS if ends and ("deploy" in card["steps"] or place == "in_review") else []
     card["go"], card["starts"] = None, 0
     if place == "in_review":
         number = card["pr"]["number"]
@@ -115,6 +119,10 @@ def apply(board, order):
                 c = next(c for c in board["cards"] if c["id"] == "shop-8")
                 c["tasks"] = tasks("planned")
                 derive(c)
+            case "merge":
+                c = next(c for c in board["cards"] if c["id"] == "dot-2")
+                c["auto"] = {"steps": ["merge"], "hosts": []}
+                derive(c)
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -168,7 +176,9 @@ def apply(board, order):
             return f"{name}-idea"
         case ["auto", id, step, *hosts]:
             steps = ["approve", "merge", "deploy"]
-            find(id)["auto"] = None if step == "off" else {"steps": steps[: steps.index(step) + 1], "hosts": hosts}
+            c = find(id)
+            c["auto"] = None if step == "off" else {"steps": steps[: steps.index(step) + 1], "hosts": hosts}
+            derive(c)
             return "auto"
         case ["tag", id, change]:
             c = find(id)

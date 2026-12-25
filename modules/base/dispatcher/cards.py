@@ -112,6 +112,8 @@ def card(name, row, issue, children, known):
     profile = wanted_profile(issue, row)
     pr = m.get("pr")
     starts = new_tasks(children) if place == "in_review" else []
+    auto = None if place in ("closed", "dropped") else auto_of(issue)
+    can_stop = auto and "merged" not in m
     made = {
         "id": issue["id"],
         "list": name,
@@ -126,7 +128,8 @@ def card(name, row, issue, children, known):
         # to ask before `dispatch go ID --yes QUESTION`
         "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
         "starts": len(starts),  # new tasks that this go starts, instead of ending the card
-        "steps": steps(name, row, issue, place),
+        # what `dispatch auto` takes; only `off` where nothing can be allowed any more, but still be taken back
+        "steps": steps(name, row, issue, place) or (["off"] if can_stop else []),
         "machines": machines(name, row, issue, place),
         "tags": [label for label in labels(issue) if is_tag(label)],
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
@@ -134,7 +137,7 @@ def card(name, row, issue, children, known):
         "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
         "agent": agent([issue, *children]),
         "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
-        "auto": auto_of(issue),
+        "auto": auto,
         "start_at": m.get("start_at"),
         "repeat": m.get("repeat"),
         "planner_pane": m.get("planner_pane"),
