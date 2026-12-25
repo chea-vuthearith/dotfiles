@@ -65,7 +65,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
   card          from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
-                `approve` goes when it is used; whether it merges or deploys is only in go or finish, see auto_of()
+                `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
 """
 
 import asyncio
@@ -238,17 +238,25 @@ def steps(name, row, issue, place):
     return found
 
 
-def auto_of(issue):
-    """The steps the card takes without the user, and the hosts of `deploy`. How it ends is in `go`, before its release in `finish`."""
+def ending(issue):
+    """How the card ends: `go` while it is released, else `finish`, which its next release copies to `go`."""
     m = meta(issue)
-    words = m.get("auto", "").split()
-    ending = m.get("go") or m.get("finish")
+    place = m.get("from") if issue["status"] == "deferred" else issue["status"]
+    # a planner sets the status with `bd update`, so an old `go` may still be there
+    go = None if place in ("todo", "planning", "planned", "in_review") else m.get("go")
+    return go or m.get("finish") or "review"
+
+
+def auto_of(issue):
+    """The steps the card takes without the user, and the hosts of `deploy`."""
+    words = meta(issue).get("auto", "").split()
+    end = ending(issue)
     found = ["approve"] if "approve" in words else []
-    found += {"merge": ["merge"], "deploy": ["merge", "deploy"]}.get(ending, [])
+    found += {"merge": ["merge"], "deploy": ["merge", "deploy"]}.get(end, [])
     hosts = [word for word in words if word not in STEPS]
-    if ending == "deploy" and not hosts:
+    if end == "deploy" and not hosts:
         hosts = [host for host in HOSTS if host != "desktop"]  # it is off on purpose, so only naming it allows waking it
-    return {"steps": found, "hosts": hosts if ending == "deploy" else []} if found else None
+    return {"steps": found, "hosts": hosts if end == "deploy" else []} if found else None
 
 
 def may_approve_itself(issue):
@@ -680,7 +688,7 @@ def start_question(issue, tasks):
         "review": "Then the card comes back to In review.",
         "merge": "After them the feature is merged without asking you again.",
         "deploy": "After them the feature is merged and deployed without asking you again.",
-    }[meta(issue).get("finish", "review")]
+    }[ending(issue)]
     return f"Start {many}: {', '.join(t['title'] for t in tasks)}? {after}"
 
 
@@ -801,9 +809,9 @@ def pair(card_id, pane):
     where = {"pair_pane": None if pane == "-" else pane}
     if since is None:
         since = int(time.time())
-        # `go` = review: he looks at the changes before anything is merged
+        # he looks at the changes before anything is merged, also when they get a new plan
         fields = where | dict.fromkeys(("from", "to", "back", "auto", "review", "fixes")) | {
-            "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "runs_on": owner(issue, row),
+            "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "finish": "review", "runs_on": owner(issue, row),
         }
         bd(name, "update", card_id, "--status", "in_progress", "--append-notes", f"Changed together, {today()}", *metadata(issue, fields))
         session = None

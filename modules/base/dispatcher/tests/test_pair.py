@@ -213,7 +213,7 @@ class Pair(unittest.TestCase):
         self.assertTrue(Path(shown["agent"]["transcript"]).exists())
         issue = show(self.epic)
         self.assertEqual((issue["status"], issue["metadata"]["state"]), ("in_progress", "together"))
-        self.assertEqual((issue["metadata"]["go"], issue["metadata"]["finish"]), ("review", "merge"))
+        self.assertEqual((issue["metadata"]["go"], issue["metadata"]["finish"]), ("review", "review"))
         self.assertIn(f"Changed together, {dispatcher.today()}", issue["notes"])
         self.nothing_starts()
         self.assertEqual(self.loop.active(), [])
@@ -252,7 +252,40 @@ class Pair(unittest.TestCase):
         self.pair_refused("an agent is working on")
         self.reviewed()
         self.assertEqual(card(self.epic)["red"], "Look at the result")
-        self.assertEqual(field(self.epic, "finish"), "merge")
+        self.assertIsNone(card(self.epic)["auto"])
+
+    def approve_new_plan(self, auto, go):
+        """A card in review gets a new plan. What it shows before the approval is what the approval does."""
+        task = bd("create", "more", "--parent", self.epic, "-s", "planned", "--silent")
+        for status in ("in_review", "planning", "planned"):
+            bd("update", self.epic, "-s", status)
+            shown = card(self.epic)
+            self.assertEqual((shown["column"], shown["auto"]), (status, auto))
+            if status == "in_review":
+                self.assertEqual("without asking you again" in shown["go"], auto is not None)
+        dispatcher.move(self.epic, "open", [])
+        self.assertEqual((field(self.epic, "go"), card(self.epic)["auto"], show(task)["status"]), (go, auto, "open"))
+
+    def test_new_plan_after_pair(self):
+        self.in_review()
+        bd("update", self.epic, "--set-metadata", "finish=merge", "--set-metadata", "go=merge")
+        self.pair()
+        process, _ = self.sessions[-1]
+        self.commit("changed together")
+        self.assertEqual(self.dispatch("pair", self.epic, "--done", stdin="a change").returncode, 0)
+        process.wait(20)
+        self.loop.round()
+        self.loop.round()
+        self.reviewed()
+        self.approve_new_plan(None, "review")
+
+    def test_new_plan_with_an_old_go(self):
+        merge = {"steps": ["merge"], "hosts": []}
+        self.in_review()
+        for go, finish, auto in (("merge", "review", None), ("review", "merge", merge)):
+            with self.subTest(go=go, finish=finish):
+                bd("update", self.epic, "-s", "in_review", "--set-metadata", f"finish={finish}", "--set-metadata", f"go={go}")
+                self.approve_new_plan(auto, finish)
 
     def test_done_without_a_change(self):
         self.in_review()
