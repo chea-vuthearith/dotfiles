@@ -36,7 +36,8 @@
                                     them. With --yes it is made, and from then on each new pull request gets a card by itself
   dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
                                     restart; a merge or deploy that runs is finished. `plan` and `pair` go on
-  dispatch resume                   ends the pause: the stopped workers go on first, in their old order
+  dispatch resume [PROFILE]         ends the pause: the stopped workers go on first, in their old order. With PROFILE it ends
+                                    the usage limit of that omp profile, for example after a reset, and nothing else
   dispatch workers [N]              how many workers run and how many may, for all profiles together; N, 1 to 10, sets it.
                                     With a lower N the running ones finish. One that waits for its own long command, such
                                     as a test run, takes no place, so more than N may run
@@ -67,7 +68,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
                 question = what it is asked when woken; said = the user's comments it has not read yet;
                 make_room = 1: another service needs its place
-                halted = when its turn began that `dispatch pause` stopped
+                halted = when its turn began that `dispatch pause` or a usage limit stopped
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
@@ -82,6 +83,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
+Only the usage limit of a profile is in files, in its folder in STATES: `limit` = when it ends, in seconds; `logins` = the
+accounts it had then, because a new one may end it earlier.
 """
 
 import asyncio
@@ -125,7 +128,7 @@ MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent defi
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
-HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
+KEEP_WORKTREE = int(os.environ.get("DISPATCHER_KEEP_WORKTREE", "1800"))  # seconds a worker that waits keeps it from other tasks
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
@@ -135,6 +138,8 @@ WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody clai
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
+LIMIT_MINUTES = 5  # a usage limit that ends sooner is sat out
+LIMIT_POLL = 300  # seconds between two looks at the usage or the logins of a profile
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 # a command without variables, pipes, redirects or brackets, whose first word is a bare name or path
 PLAIN_WORD = r"""(?:[\w./:=,@%+*?~-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
@@ -366,10 +371,131 @@ def pair_sessions(card_id, since):
 def paused():
     """`paused since TIME`, or None."""
     try:
-        since = datetime.fromtimestamp(PAUSED.stat().st_mtime)
+        return f"paused since {day_and_time(PAUSED.stat().st_mtime)}"
     except FileNotFoundError:
         return None
-    return f"paused since {since.day} {since:%B %H:%M}"
+
+
+def day_and_time(seconds):
+    when = datetime.fromtimestamp(seconds)
+    return f"{when.day} {when:%B %H:%M}"
+
+
+def limited(profile):
+    """When the usage limit of the profile ends, or None when it can work."""
+    try:
+        until = int((STATES / profile / "limit").read_text())
+    except (OSError, ValueError):
+        return None
+    return until if until > time.time() else None
+
+
+def limit_text(profile):
+    if until := limited(profile):
+        return f"the limit of the profile {profile}, until {day_and_time(until)}"
+    return None
+
+
+def limits():
+    """A line for each profile that is at its limit."""
+    return [{"profile": p, "text": f"{p} is at its limit until {day_and_time(until)}"} for p in PROFILES if (until := limited(p))]
+
+
+def set_limit(profile, until):
+    """None ends it."""
+    path = STATES / profile / "limit"
+    if until is None:
+        path.unlink(missing_ok=True)
+    else:
+        write_whole(path, str(until))
+    (RUNTIME / "changed").touch()
+
+
+def write_whole(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written = path.with_suffix(f".{os.getpid()}")
+    written.write_text(text)
+    written.replace(path)
+
+
+def usage(profile):
+    """What Anthropic says now about the use of every account of the profile."""
+    sh("omp", "--profile", profile, "usage", "invalidate", "--provider", "anthropic", timeout=60)
+    return json.loads(sh("omp", "--profile", profile, "usage", "-j", timeout=60))
+
+
+def logins(profile):
+    """The accounts saved on this machine; asks nobody."""
+    return sh("omp", "--profile", profile, "usage", "accounts", timeout=60)
+
+
+def limit_until(report):
+    """When the profile can work again: as soon as one of its accounts can. None when it can now or that is not known."""
+    accounts = []
+    for account in report["reports"]:
+        if account["provider"] != "anthropic":
+            continue
+        ends = [limit["window"].get("resetsAt") for limit in account["limits"] if limit["status"] == "exhausted" and limit["scope"].get("shared")]
+        if None in ends:
+            return None
+        accounts.append(max(ends, default=0))
+    until = -(-min(accounts, default=0) // 1000)
+    return until if until > time.time() else None
+
+
+def transcript_of(worker):
+    """Of a worker of any service."""
+    return next(STATES.glob(f"*/sessions/*/{worker}.jsonl"), None)
+
+
+def last_lines(transcript):
+    """The whole lines at its end."""
+    with transcript.open("rb") as file:
+        file.seek(max(0, file.seek(0, os.SEEK_END) - 256 * 1024))
+        return file.read().split(b"\n")[1:-1]
+
+
+def refused(transcript):
+    """Whether the worker sits at a usage limit: omp keeps it in its turn and tries again, so no event tells it."""
+    if transcript is None:
+        return False
+    for line in reversed(last_lines(transcript)):
+        if b'"message"' in line and (entry := json.loads(line)).get("type") == "message":
+            message = entry["message"]
+            return message.get("role") == "assistant" and message.get("stopReason") == "error" and message.get("errorStatus") == 429
+    return False
+
+
+def processes_of(worker):
+    """omp names the transcript of the agent in the environment of all it starts; those of a worker's own subagents are in
+    a folder with its name."""
+    mark = re.compile(rb"(?:^|\0)PI_SESSION_FILE=[^\0]*/" + re.escape(worker.encode()) + rb"(?:\.jsonl|/[^\0]*)(?:\0|$)")
+    for path in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if mark.search(path.read_bytes()):
+                yield int(path.parent.name)
+        except OSError:  # of another user, or gone
+            pass
+
+
+def stop_processes(worker):
+    """Also what it left in the background, such as a test server."""
+    for sign, seconds in ((signal.SIGTERM, 3), (signal.SIGKILL, 1)):
+        until = time.monotonic() + seconds
+        told = set()
+        while found := set(processes_of(worker)):
+            for pid in found - told:
+                try:
+                    os.kill(pid, sign)
+                except OSError:
+                    pass
+            told |= found
+            if time.monotonic() > until:
+                break
+            time.sleep(0.1)
+        else:
+            return
+    log(f"{worker}: processes that did not stop: {sorted(found)}")
 
 
 def max_workers():
@@ -573,7 +699,14 @@ def pause_profile(profile):
     return answered == "ok"
 
 
-def resume_command():
+def resume_command(profile=None):
+    if profile:
+        if not limited(known_profile(profile)):
+            sys.exit(f"dispatch: the profile {profile} is not at its limit")
+        set_limit(profile, None)
+        print(f"{profile} goes on")
+        tell_paused()
+        return ring_command()
     if not paused():
         sys.exit("dispatch: nothing is paused")
     PAUSED.unlink(missing_ok=True)
@@ -591,10 +724,7 @@ def workers_command(number):
     if number not in map(str, range(1, MOST_WORKERS + 1)):
         sys.exit(f"dispatch: the number of workers is 1 to {MOST_WORKERS}, not {number}")
     before = max_workers()
-    STATES.mkdir(parents=True, exist_ok=True)
-    written = WORKERS.with_suffix(f".{os.getpid()}")
-    written.write_text(number)
-    written.replace(WORKERS)
+    write_whole(WORKERS, number)
     print(f"at most {number} worker{'' if number == '1' else 's'}")
     tell_paused()
     return ring_command() if int(number) > before else 0
@@ -1088,19 +1218,19 @@ def undo(card_id):
     found = find_card(card_id, up=True)  # his go gave a loose task an epic
     m = meta(found.issue)
     same = ("open", "in_progress")  # a worker may have started since
-    place = found.card["column"]
+    place = cards.own_column(found.issue, found.card["column"])
     if "from" not in m or "to" not in m or (place != m["to"] and not (place in same and m["to"] in same)):
-        sys.exit(f"dispatch: {card_id} is in {cards.NAMES[place]} and has no move to take back")
+        sys.exit(f"dispatch: {card_id} is in {cards.NAMES[found.card['column']]} and has no move to take back")
     return put(found, m["from"], undone=True)
 
 
 def put(found, to, note=None, undone=False, fields=()):
     """Writes a move, together with `fields`, more arguments for `bd update`. The dispatcher stops the workers of a card that is no longer released."""
-    from cards import unfinished  # it imports this module
+    from cards import own_column, unfinished  # it imports this module
 
     name, row, card, issue, children, known = found
     m = meta(issue)
-    place = card["column"]
+    place = own_column(issue, card["column"])
     away = ("deferred", "dropped")
     moved = {
         "from": m.get("back") if (place, to) == ("dropped", "deferred") else place,
@@ -1131,7 +1261,7 @@ def put(found, to, note=None, undone=False, fields=()):
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
             bd(name, "update", *tasks, "--status", "open")
     bd(name, "update", issue["id"], "--status", status, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
-    print(f"{issue['id']}: {place} -> {to}")
+    print(f"{issue['id']}: {card['column']} -> {to}")
     return ring_command()
 
 
@@ -1258,7 +1388,7 @@ def tag(card_id, changes):
 
 
 def auto(card_id, words):
-    from cards import NAMES  # it imports this module
+    from cards import NAMES, own_column  # it imports this module
 
     found = find_card(card_id)
     name, row, card, issue, *_ = found
@@ -1276,9 +1406,10 @@ def auto(card_id, words):
         finish, left = "review", None
         note = f"Permission taken back, {today()}: auto off, by the user"
     else:
-        allowed = steps(name, row, issue, card["column"])
+        place = own_column(issue, card["column"])
+        allowed = steps(name, row, issue, place)
         if step not in allowed:
-            sys.exit(f"dispatch: {why_not(step, name, row, card, NAMES)}")
+            sys.exit(f"dispatch: {why_not(step, name, row, card | {'column': place}, NAMES)}")
         if step == "deploy":
             hosts = machines(hosts)
         finish = "review" if step == "approve" else step
@@ -1385,6 +1516,8 @@ def adopt(words):
 def status():
     if since := paused():
         print(since)
+    for limit in limits():
+        print(limit["text"])
     for name, row in lists().items():
         epics = {e["id"]: e for e in bd_json(name, "list", "--all", "--type", "epic", "--limit", "0")}
         for issue in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state"):
@@ -1433,7 +1566,7 @@ def watch(cards):
     printed = seen = None
     read_at = 0
     while not reader.poll(300):
-        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back())
+        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back(), limits())
         if now == seen and time.monotonic() < read_at + 30:
             continue
         seen = now  # before reading: a change meanwhile is read next
@@ -1441,7 +1574,7 @@ def watch(cards):
         try:
             line = json.dumps(cards.board())
         except CommandError as error:  # not even the names of the lists
-            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "workers": None, "lists": []})
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "limits": now[5], "workers": None, "lists": []})
         if line != printed:
             print(line, flush=True)
             printed = line
@@ -1556,10 +1689,7 @@ class RedCards:
         return "\n".join(" ".join(text.split())[:300] for text in (f"🔴 {card['repo']}", card["title"], card["red"]))
 
     def save(self, known):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        written = self.path.with_suffix(".new")
-        written.write_text(json.dumps(known))
-        written.replace(self.path)
+        write_whole(self.path, json.dumps(known))
 
 
 class Dispatcher:
@@ -1582,6 +1712,8 @@ class Dispatcher:
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
         self.halting = False  # workers were stopped for a pause and may not all be put away yet
+        self.asking = False  # a thread looks at the usage or the logins
+        self.ask_at = 0  # when the next one may
 
     def listen(self):
         path = RUNTIME / PROFILE / "ring"
@@ -1617,6 +1749,7 @@ class Dispatcher:
         steady_at = time.monotonic() + 600
         while True:
             heartbeat()
+            self.watch_limit()
             if steady_at and time.monotonic() > steady_at:
                 steady_at = None
                 # systemd counts restarts forever; without this a crash next month would wait as long as the tenth in a row
@@ -1691,6 +1824,8 @@ class Dispatcher:
                 if paused():
                     self.halting = True
                     return
+                if limited(PROFILE):  # the first round pauses them
+                    return
                 worker = meta(issue)["worker"]
                 if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
                     continue
@@ -1719,6 +1854,12 @@ class Dispatcher:
         self.clock = None
         if (paused() or self.halting) and self.halt():
             return self.look_again(time.time() + 5)
+        until = limited(PROFILE)
+        if until:
+            self.look_again(until)
+            _, errors = self.stop_all("Your profile was at its usage limit and goes on now. Your work so far is committed; go on.", "its profile is at its limit")
+            if errors:
+                self.look_again(time.time() + 5)
         waiting = []
         self.in_review = []
         self.adopting = {}
@@ -1732,6 +1873,8 @@ class Dispatcher:
             except CommandError as error:
                 log(f"{name}: {error}")
                 self.look_again(time.time() + 60)
+        if until:  # merges and the like went on, they need no model
+            waiting = []
         self.fill(waiting)
         self.follow_pull_requests()
         if not waiting and not self.busy:
@@ -1825,6 +1968,15 @@ class Dispatcher:
         """Puts every running worker away for a pause and returns what went wrong. A worker whose turn has just ended is
         left out: its answer is handled after the pause."""
         self.halting = False  # first: a pause that arrives meanwhile sets it again
+        halted, errors = self.stop_all("Everything was paused and goes on now. Your work so far is committed; go on.", "everything is paused")
+        # so that after the pause no other service gives its place to something new
+        self.wait_for_place(None if limited(PROFILE) else min(halted, key=self.urgency, default=None))
+        self.halting = self.halting or bool(errors)
+        return errors
+
+    def stop_all(self, why, reason):
+        """Puts every running worker away, to be woken first and with `why`. Returns the wakes this and earlier stops left,
+        and what went wrong."""
         self.still.clear()
         self.workers.stop_running()
         halted = []
@@ -1838,18 +1990,66 @@ class Dispatcher:
             for issue in issues:
                 try:
                     if meta(issue)["state"] == "running" and meta(issue)["worker"] not in self.ended:
-                        self.pause(issue, "Everything was paused and goes on now. Your work so far is committed; go on.", "paused", halted=meta(issue)["since"])
-                        log(f"{issue['id']}: stopped, everything is paused")
+                        self.pause(issue, why, "paused", halted=meta(issue)["since"])
+                        log(f"{issue['id']}: stopped, {reason}")
                     if "halted" in meta(issue):
                         halted.append({"issue": issue, "wake": True})
                 except (CommandError, RuntimeError) as error:
                     errors.append(f"{issue['id']}: {error}")
-        # so that after the pause no other service gives its place to something new
-        self.wait_for_place(min(halted, key=self.urgency, default=None))
         for error in errors:
             log(error)
-        self.halting = self.halting or bool(errors)
-        return errors
+        return halted, errors
+
+    def watch_limit(self):
+        """Has a thread ask for the usage when a worker is refused, and look for a new login while the profile is at its
+        limit. Without one of these nobody asks."""
+        if self.asking or time.time() < self.ask_at:
+            return
+        if limited(PROFILE):
+            look = self.look_for_login
+        elif any(refused(transcript_of(worker)) for worker in self.workers.busy()):
+            look = self.look_for_limit
+        else:
+            return
+
+        def run():
+            try:
+                look()
+            except Exception as error:
+                log(f"the usage limit is not known: {error!r}")
+            finally:
+                # after its end a refused worker counts at once
+                self.ask_at = min(time.time() + LIMIT_POLL, limited(PROFILE) or float("inf"))
+                self.asking = False
+
+        self.asking = True
+        threading.Thread(target=run, daemon=True).start()
+
+    def look_for_limit(self):
+        until = limit_until(usage(PROFILE))
+        if until and until > time.time() + LIMIT_MINUTES * 60:
+            (STATES / PROFILE / "logins").unlink(missing_ok=True)
+            self.change_limit(until)
+            self.keep_logins(logins(PROFILE))
+
+    def look_for_login(self):
+        now = logins(PROFILE)
+        path = STATES / PROFILE / "logins"
+        if not path.exists():
+            self.keep_logins(now)
+        elif now != path.read_text():
+            until = limit_until(usage(PROFILE))
+            if limited(PROFILE):  # else the user ended it meanwhile
+                self.change_limit(until)
+            self.keep_logins(now)
+
+    def keep_logins(self, text):
+        write_whole(STATES / PROFILE / "logins", text)
+
+    def change_limit(self, until):
+        log(f"at the usage limit until {day_and_time(until)}" if until else "the usage limit is over")
+        set_limit(PROFILE, until)
+        self.events.put(None)
 
     def rest(self):
         """Ended subagents keep their memory until the session restarts, so it restarts when nothing runs."""
@@ -1929,7 +2129,7 @@ class Dispatcher:
                 self.still.pop(epic["id"], None)
             else:
                 still.append(epic)
-        if still:
+        if still and not limited(PROFILE):
             self.report_stuck(still, query("list", "--all"), ready)
         return waiting
 
@@ -2168,7 +2368,7 @@ class Dispatcher:
             state = meta(task).get("state")
             free = state is None or can_go_on(task, known)
             if state == "waiting" and not free:
-                limit = float(meta(task)["since"]) + HOUR
+                limit = float(meta(task)["since"]) + KEEP_WORKTREE
                 if time.time() < limit:
                     self.look_again(limit)
                 else:
@@ -2250,6 +2450,9 @@ class Dispatcher:
         log(f"{key}: ended with {word if about == key else 'no answer'}")
         if taken_back(issue):
             self.update(issue, state="waiting", since=int(time.time()))
+        elif about != key and limited(PROFILE):
+            self.workers.jobs.pop(meta(issue)["worker"], None)  # there is no turn to stop
+            self.pause(issue, "Your profile was at its usage limit and goes on now. Look at what is done and finish the rest.", "paused", halted=meta(issue)["since"])
         elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
         elif issue["issue_type"] == "epic":
@@ -2409,6 +2612,8 @@ class Dispatcher:
     def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on.", state="parked", **fields):
         if meta(issue)["state"] == "running" and meta(issue)["worker"] in self.workers.jobs:
             self.workers.stop(meta(issue)["worker"])
+        if "worker" in meta(issue):
+            stop_processes(meta(issue)["worker"])
         if issue["issue_type"] != "epic":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
         self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
@@ -2419,7 +2624,7 @@ class Dispatcher:
 
     def start(self, epic, issue, wake):
         folder = self.folder(epic, issue)
-        if paused():
+        if paused() or limited(PROFILE):
             return
         m = meta(issue)
         review = issue["issue_type"] == "epic"
@@ -2959,29 +3164,31 @@ class Workers:
         if job := self.jobs.pop(worker, None):  # None: another thread was faster
             self.write(f"proc://{job}/kill", "")
 
-    def stop_running(self):
-        """Every worker in the middle of a turn. Also called outside the loop's thread."""
+    def busy(self):
+        """Every worker in the middle of a turn."""
         for worker, job in list(self.jobs.items()):
             try:
                 self.wait([job], timeout=0)
             except TimeoutError:
-                try:
-                    self.stop(worker)
-                except RuntimeError as error:
-                    log(f"{worker}: not stopped: {error}")
+                yield worker
             except RuntimeError:
                 pass  # its turn has ended with an error
 
+    def stop_running(self):
+        """Also called outside the loop's thread."""
+        for worker in self.busy():
+            try:
+                self.stop(worker)
+            except RuntimeError as error:
+                log(f"{worker}: not stopped: {error}")
+
     def own_job(self, worker):
         """For a worker of any service: true while it sits in a command or a wait of more than a minute, such as its test run."""
-        transcript = next(STATES.glob(f"*/sessions/*/{worker}.jsonl"), None)
+        transcript = transcript_of(worker)
         if transcript is None:
             return False
-        with transcript.open("rb") as file:
-            file.seek(max(0, file.seek(0, os.SEEK_END) - 256 * 1024))
-            lines = file.read().split(b"\n")[1:]
         open_calls = {}
-        for line in lines:
+        for line in last_lines(transcript):
             if b'"tool_execution_start"' in line:
                 call = json.loads(line)["data"]
                 open_calls[call["toolCallId"]] = call
@@ -3073,8 +3280,8 @@ def command():
             return adopt(words)
         case ["pause"]:
             return pause_command()
-        case ["resume"]:
-            return resume_command()
+        case ["resume", *profile] if len(profile) < 2:
+            return resume_command(*profile)
         case ["workers", *number] if len(number) < 2:
             return workers_command(number[0] if number else None)
         case ["ring"]:
