@@ -160,6 +160,8 @@ in {
         # the webkit browser backend on Tern's ABKit (base/tern.nix), not one omp installs into ~/.o2
         browser.webkitPath = "${pkgs.abkit}";
         tui.vimMode = true;
+        # off by default; ./omp/extensions/card-badges.ts draws replies
+        extensionRenderers.assistantText = true;
         startup = {
           quiet = true;
           checkUpdate = false;
@@ -286,6 +288,8 @@ in {
           "tools/board.ts".source = "${omp}/tools/board.ts";
           # `telegram` (urgent pings, reading what the user sends the bot) and `checkin`; bot and chat in ./telegram.nix
           "extensions/telegram.ts".source = "${omp}/extensions/telegram.ts";
+          # card ids in replies are badges with the title, and show the whole card on hover
+          "extensions/card-badges.ts".source = "${omp}/extensions/card-badges.ts";
         };
     in
       ompProfiles.inEach agentFiles;
