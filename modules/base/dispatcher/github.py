@@ -35,15 +35,16 @@ class Found(NamedTuple):
 
 
 def poll(cards):
-    """Asks for the pull requests of all cards in one request: id of the card -> Found. One that GitHub does not show is
-    left out."""
+    """Asks for the pull requests of all cards in one request: id of the card -> what was found of its own one, and for a
+    card in Deferred also of the rest of its stack. A card with one that GitHub does not show is left out."""
     if not cards:
         return {}
+    wanted = [(card, int(number)) for card in cards for number in (meta(card)["pr"], *(stack_of(card) if card["status"] == "deferred" else ()))]
     asked = []
-    for at, card in enumerate(cards):
+    for at, (card, number) in enumerate(wanted):
         owner, name = card["repo"]["source"].split("/")
         asked.append(
-            f"c{at}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ pullRequest(number: {int(meta(card)['pr'])}) {{ {PULL_REQUEST} }} }}"
+            f"c{at}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ pullRequest(number: {number}) {{ {PULL_REQUEST} }} }}"
         )
     problem = "no answer"
     try:
@@ -52,10 +53,12 @@ def poll(cards):
         out, problem = error.out, str(error)[-500:]
     try:
         data = json.loads(out)["data"]
-        prs = {card["id"]: (data[f"c{at}"] or {}).get("pullRequest") for at, card in enumerate(cards)}
+        prs = {card["id"]: [] for card in cards}
+        for at, (card, _) in enumerate(wanted):
+            prs[card["id"]].append((data[f"c{at}"] or {}).get("pullRequest"))
     except (ValueError, KeyError, TypeError) as error:
         raise CommandError(f"GitHub: {problem}") from error
-    return {card["id"]: read(card, prs[card["id"]]) for card in cards if prs[card["id"]]}
+    return {card["id"]: [read(card, pr) for pr in prs[card["id"]]] for card in cards if all(prs[card["id"]])}
 
 
 def read(card, pr):
@@ -133,7 +136,7 @@ class Adopted(NamedTuple):
         column = self.column()
         fields = {key: value for key, value in self.fields.items() if value is not None}
         if column == "deferred":
-            fields["from"] = "in_review"  # where it goes when he takes it up again
+            fields |= {"from": "in_review", "drafts": 1}  # `from`: where it goes when he takes it up again
         elif label := read({"list": self.list}, self.prs[0]).label:
             fields["review"] = label
         many = f" (stack of {len(self.prs)})" if len(self.prs) > 1 else ""

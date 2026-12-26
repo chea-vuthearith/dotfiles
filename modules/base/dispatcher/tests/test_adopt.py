@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from isolate import isolate
 
@@ -255,6 +256,101 @@ class Adopt(Case):
         self.round()
         self.round()
         self.assertEqual(self.found(), {(2,): ("in_review", None)})
+
+    # ------------------------------------------------ drafts
+
+    def deferred(self, *prs):
+        """A card that `dispatch adopt` puts in Deferred."""
+        self.github(*prs)
+        self.adopt()
+        self.assertEqual(list(self.found().values()), [("deferred", None)])
+        return self.card()
+
+    def shown(self):
+        [card] = [card for card in cards.board()["cards"] if card["pr"]]
+        return card
+
+    def test_a_draft_becomes_ready(self):
+        card = self.deferred(pull_request(1, draft=True))
+        self.github(pull_request(1))
+        self.round()
+        self.assertEqual(self.found(), {(1,): ("in_review", "coworker review")})
+        self.assertFalse({"drafts", "from", "to"} & dispatcher.meta(self.issues()[0]).keys())
+        dispatcher.move(card, "deferred", [])
+        self.round()
+        self.assertEqual(self.found(), {(1,): ("deferred", None)})
+
+    def test_one_above_a_draft_becomes_ready(self):
+        self.deferred(pull_request(1, draft=True), pull_request(2, "b1", draft=True))
+        self.github(pull_request(1, draft=True), pull_request(2, "b1"))
+        self.round()
+        self.assertEqual(self.found(), {(1, 2): ("in_review", None)})
+
+    def test_a_ready_one_joins_the_drafts(self):
+        self.deferred(pull_request(1, draft=True))
+        self.github(pull_request(1, draft=True), pull_request(2, "b1"))
+        self.round()  # it joins
+        self.round()
+        self.assertEqual(self.found(), {(1, 2): ("in_review", None)})
+
+    def test_drafts_are_merged(self):
+        self.deferred(pull_request(1, draft=True), pull_request(2, "b1", draft=True))
+        self.github(pull_request(1, state="MERGED"), pull_request(2, draft=True))
+        self.round()
+        self.assertEqual(self.found(), {(2,): ("deferred", None)})
+        self.github(pull_request(2, state="MERGED"))
+        self.round()
+        self.assertEqual(self.found(), {(2,): ("closed", None)})
+
+    def test_all_drafts_are_merged_at_once(self):
+        self.deferred(pull_request(1, draft=True), pull_request(2, "b1", draft=True))
+        self.github(pull_request(1, state="MERGED"), pull_request(2, "b1", state="MERGED"))
+        self.round()
+        self.assertEqual([column for column, _ in self.found().values()], ["closed"])
+
+    def test_merged_drafts_wait_for_qa(self):
+        self.deferred(pull_request(1, draft=True))
+        dispatcher.change_settings("repo", qa={"pass": "ok", "fail": "bad"})
+        self.github(pull_request(1, state="MERGED"))
+        self.round()
+        self.assertEqual(self.found(), {(1,): ("in_review", "QA")})
+
+    def test_merged_drafts_with_an_open_task(self):
+        card = self.deferred(pull_request(1, draft=True))
+        bd("create", "more", "--parent", card, "-s", "planned")
+        self.github(pull_request(1, state="MERGED"))
+        self.round()
+        self.assertEqual((self.shown()["column"], self.shown()["red"]), ("in_review", cards.ON_GITHUB["unmerged"]))
+
+    def test_drafts_are_closed(self):
+        self.deferred(pull_request(1, draft=True), pull_request(2, "b1", draft=True))
+        self.github(pull_request(1, draft=True, state="CLOSED"), pull_request(2, "b1", draft=True))
+        self.round()
+        self.assertEqual(self.found(), {(2,): ("deferred", None)})
+        self.github(pull_request(2, "b1", draft=True, state="CLOSED"))
+        self.round()
+        self.assertEqual((self.shown()["column"], self.shown()["red"]), ("in_review", cards.ON_GITHUB["closed"]))
+
+    def test_one_that_the_user_deferred_stays(self):
+        card = self.deferred(pull_request(1, draft=True))
+        dispatcher.move(card, "in_review", [])
+        dispatcher.move(card, "deferred", [])
+        for pr in (pull_request(1), pull_request(1, state="CLOSED"), pull_request(1, state="MERGED")):
+            self.github(pr)
+            before = self.issues()
+            self.round()
+            self.assertEqual(self.issues(), before)
+
+    def test_only_drafts_write_nothing(self):
+        self.deferred(pull_request(1, draft=True), pull_request(2, "b1", draft=True))
+        before = self.issues()
+        CALLS.write_text("")
+        with mock.patch.object(self.loop, "update") as update:
+            for _ in range(3):
+                self.round()
+        update.assert_not_called()
+        self.assertEqual(self.issues(), before)
+        self.assertEqual(CALLS.read_text().count("api graphql"), 6)  # each time one for new ones and one for all cards
 
     # ------------------------------------------------ by itself
 

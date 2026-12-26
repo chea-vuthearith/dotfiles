@@ -78,6 +78,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 look = 1: he has to look although the pull request is no draft any more;
                 stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
                 merged, the next one takes its place;
+                drafts = 1: `dispatch adopt` put it in Deferred because all of these are drafts, and it leaves when one is
+                ready; every move by the user removes this;
                 closed_pr = the pull requests that a drop closed;
                 seen = the number of the pull request and the time of the newest thing somebody else did there;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
@@ -1238,6 +1240,7 @@ def put(found, to, note=None, undone=False, fields=()):
         "from": m.get("back") if (place, to) == ("dropped", "deferred") else place,
         "to": to,
         "back": m.get("from") if (place, to) == ("deferred", "dropped") else None,
+        "drafts": None,
         "close_pr_at": int(time.time()) + UNDO if to == "dropped" and on_github(row) and ("pr" in m or "branch" in m) else None,
     }
     if undone or (place, to) == ("dropped", "deferred"):
@@ -1719,6 +1722,7 @@ class Dispatcher:
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
         self.adopting = {}  # this service's lists where every pull request of the user gets a card
         self.in_review = []  # this service's cards in review that have a pull request
+        self.drafts = []  # those that wait in Deferred until a draft is ready
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
         self.halting = False  # workers were stopped for a pause or a limit and may not all be put away yet
@@ -1871,6 +1875,7 @@ class Dispatcher:
                 self.look_again(time.time() + 5)
         waiting = []
         self.in_review = []
+        self.drafts = []
         self.adopting = {}
         for name, row in lists().items():
             if paused():
@@ -1913,24 +1918,27 @@ class Dispatcher:
             lock.free()
 
     def follow_pull_requests(self):
-        """Brings the cards in review up to date with GitHub."""
+        """Brings the cards in review, and those in Deferred that wait for a draft, up to date with GitHub."""
         import github  # it imports this module
 
-        if not self.in_review and not self.adopting:
+        if not self.in_review and not self.drafts and not self.adopting:
             return
         if time.time() >= self.poll_at:
             self.poll_at = time.time() + POLL
             if self.adopting:
                 self.adopt()
             try:
-                found = github.poll(self.in_review)
+                found = github.poll(self.in_review + self.drafts)
             except (CommandError, ValueError, KeyError) as error:  # the last two: a broken settings.json
                 log(f"pull requests not read: {error!r}")
                 found = {}
-            for card in self.in_review:
+            for card in self.in_review + self.drafts:
                 if card["id"] in found:
                     try:
-                        self.follow_pull_request(card, found[card["id"]])
+                        if card["status"] == "deferred":
+                            self.follow_drafts(card, found[card["id"]])
+                        else:
+                            self.follow_pull_request(card, found[card["id"]][0])
                     except CommandError as error:
                         log(f"{card['id']}: {error}")
         self.look_again(self.poll_at)
@@ -1957,6 +1965,32 @@ class Dispatcher:
         if changed := {key: value for key, value in fields.items() if meta(card).get(key) != value}:
             log(f"{card['id']}: #{found.pr['number']} on GitHub: {changed}")
             self.update(card, **changed)
+
+    def follow_drafts(self, card, found):
+        """Moves a card out of Deferred when one of its pull requests is no draft any more, or none is open."""
+        now = self.fresh(card)
+        if now["status"] != "deferred" or meta(now) != meta(card):  # the user did something meanwhile
+            return
+        left = [one for one in found if one.state != "merged"]
+        if not left and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+            self.close_merged(card, found[-1].pr)
+            return
+        first = next((at for at, one in enumerate(left) if one.state == "open"), 0)
+        left = left[first:]  # like in review, the next open one takes the place of a closed one
+        lowest = left[0] if left else found[-1]
+        rest = [str(one.pr["number"]) for one in left[1:]]
+        fields = {}
+        if [str(meta(card)["pr"]), *stack_of(card)] != [str(lowest.pr["number"]), *rest]:
+            fields = {"pr": lowest.pr["number"], "stack": " ".join(rest) or None}
+        # one that is merged and waits for QA is still `open` here
+        ready = any(one.state == "open" and (one.pr["state"] == "MERGED" or not one.pr["isDraft"]) for one in left)
+        status = []
+        if ready or lowest.state != "open":
+            status = ["--status", "in_review"]
+            fields |= {"drafts": None, "from": None, "review": lowest.label if left else "unmerged", "seen": lowest.seen}
+        if fields:
+            log(f"{card['id']}: {'moved to In review' if status else 'still only drafts'}, #{lowest.pr['number']} on GitHub: {fields}")
+            self.update(card, *status, **fields)
 
     def next_of_stack(self, card, found):
         """The pull request of the card is done and the next one takes its place, without anything of the branch before."""
@@ -1986,7 +2020,7 @@ class Dispatcher:
             return False
         log(f"{card['id']}: #{pr['number']} is merged")
         # `bd` counts dropped and todo tasks as open
-        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look")))
+        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look", "drafts")))
         self.tell_finished(card)
         return True
 
@@ -2137,6 +2171,7 @@ class Dispatcher:
             i for i in issues.values()
             if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
         ]
+        self.drafts += [i for i in issues.values() if i["status"] == "deferred" and "drafts" in meta(i) and on_github(row) and owner(i, row) == PROFILE]
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
         waiting = []
         still = []
