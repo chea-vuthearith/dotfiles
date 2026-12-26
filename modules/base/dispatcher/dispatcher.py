@@ -541,10 +541,22 @@ def ring_command():
     return 1 if silent else 0
 
 
-def ring_later(profile):
+def ring_soon():
+    """For a command in a pane that closes when it ends: the path units ring in its place, until each dispatcher answers."""
+    (RUNTIME / "changed").touch()
+    for profile in PROFILES:
+        leave_ring(profile)
+    return 0
+
+
+def leave_ring(profile):
     pending = RUNTIME / profile / "pending"
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.touch()
+
+
+def ring_later(profile):
+    leave_ring(profile)
     print(f"dispatch: the dispatcher of the profile {profile} does not answer; it is rung until it does (systemctl --user status dispatcher-{profile})", file=sys.stderr)
 
 
@@ -1011,7 +1023,7 @@ def pair(card_id, pane):
         print(f"{card_id} stays in In progress; go on with: pair {card_id}")
         return 0
     print(f"{card_id}: the reviewer checks the changes, then it is back in In review")
-    return ring_command()
+    return ring_soon()
 
 
 def refuse_pair(found, going_on):
@@ -1238,7 +1250,7 @@ def edit(issue_id):
         sys.exit(f"dispatch: nothing is saved; {kept}\n{refused}")
     path.unlink()
     print(f"{issue_id}: description saved")
-    return ring_command()
+    return ring_soon()
 
 
 def new_card(status, name, words):
