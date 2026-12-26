@@ -278,10 +278,6 @@ local function live_box(panel: any)
 		local go = box(node, "go", "live-write", { on = { click = send("planner", "") } })
 		txt(go, "text", "", "Go to the planner")
 		txt(go, "key", "menu-key", "Enter")
-	elseif head.state ~= "finished" then
-		local write = box(node, "write", "live-write", { on = { click = send("write", "") } })
-		txt(write, "text", "", "Write to the worker")
-		txt(write, "key", "menu-key", "Space c")
 	end
 end
 
@@ -349,6 +345,79 @@ local function card_parts(parts: any, at: number?)
 	end
 end
 
+-- ── fields ─────────────────────────────────────────────────────────────────
+
+-- The field with the last change: the box that is as high as its text, and that text.
+local typed: { size: string?, text: string } = { text = "" }
+
+-- A field for a text of more than one line in `grow`, which `cx:prompt` can't do. It is as high as its text. `name` is
+-- the start of its classes.
+local function text_field(grow: any, name: string, label: string, hint: string, text: string, on: any)
+	local size = grow.key .. "/size"
+	local now = if typed.size == size then typed.text else text
+	-- in the same place as the field, and it makes both as high as the text; the space shows an empty last line
+	box(grow, "size", name .. "-size", { text = now .. " ", ["aria-hidden"] = "true" })
+	local changed = on.input
+	on.input = function(ui: any, ev: any)
+		typed = { size = size, text = ev.value }
+		ui.text(size, ev.value .. " ")
+		changed(ui, ev.value)
+	end
+	local props = { class = name .. "-field", value = text, placeholder = hint, ["aria-label"] = label, on = on }
+	props.tabindex = "-1"
+	kit.field(grow, "text", props, true)
+end
+
+local WRITE = "app/body/panel/write"
+
+-- Another text from the board, or another card, is another field.
+local function write_node(write: any): string
+	return `of {write.gen} {write.id}`
+end
+
+local function write_field(write: any): string
+	return `{WRITE}/line/{write_node(write)}/text`
+end
+
+-- The field for a comment, which the worker of the card reads too.
+local function write_box(panel: any, m: any)
+	local write = m.write
+	local field = write_field(write)
+	local node = box(panel, "write", "write" .. (if m.writing then " on" else ""), {
+		on = {
+			click = function(ui: any)
+				ui.focus(field)
+			end,
+		},
+	})
+	local line = box(node, "line", "write-line")
+	text_field(box(line, write_node(write), "write-grow"), "write", write.hint, write.hint, write.text, {
+		input = function(ui: any, text: string)
+			tell(ui, "comment", text, `{write.gen} {write.id}`)
+		end,
+		focus = function(ui: any)
+			if holder ~= field then
+				tell(ui, "write", "")
+			end
+		end,
+		-- seen as it goes down; the line it adds to this field is not read any more
+		keydown = function(ui: any, ev: any)
+			if ev.value == "Tab" then
+				tell(ui, "press", "tab")
+			elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
+				tell(ui, "press", "enter")
+			end
+		end,
+	})
+	if not m.writing then
+		txt(line, "key", "menu-key", "Space c")
+	end
+	if write.says then
+		local class = "write-says " .. (if write.bad then "redtext" else "dim")
+		box(node, "says", class, { text = write.says, role = "status", ["aria-label"] = write.says })
+	end
+end
+
 local function panel(body: any, m: any)
 	local working = live ~= nil and live.id == card.id and live.head ~= nil and live.head.worker ~= nil
 	local node = box(
@@ -366,6 +435,9 @@ local function panel(body: any, m: any)
 	end
 	if working then
 		live_box(node)
+	end
+	if m.write then
+		write_box(node, m)
 	end
 end
 
@@ -411,8 +483,10 @@ local function pressed(ui: any, ev: any)
 	tell(ui, "press", ev.value)
 end
 
-local function keep_focus(ui: any)
-	ui.focus(holder)
+local function keep_focus(ui: any, ev: any)
+	if string.sub(ev.target or "", 1, #WRITE) ~= WRITE then
+		ui.focus(holder)
+	end
 end
 
 -- What has the keys and the pointer to itself: the board, or the sheet over it.
@@ -426,8 +500,7 @@ end
 
 -- ── the sheet ──────────────────────────────────────────────────────────────
 
--- The field for a text of more than one line. It looks like `cx:prompt`, which has only one line.
-local writing: string? = nil -- the text in the field, which the sheet is as high as
+-- It looks like `cx:prompt`.
 
 local function sheet_key(parent: any, key: string, cap: string, does: string, value: string?)
 	local on = if value then { click = send("press", value) } else nil
@@ -441,7 +514,6 @@ local function sheet_node(name: string): string
 end
 
 local function draw_sheet(root: any, m: any, class: string)
-	local size = sheet_node("size")
 	local veil = box(root, "sheet" .. sheets, "veil" .. class, {
 		on = {
 			dismiss = send("leave", ""),
@@ -456,31 +528,21 @@ local function draw_sheet(root: any, m: any, class: string)
 	local top = box(sheet, "top", "sheet-top")
 	el(top, "icon", "span", { class = "sheet-icon", icon = m.icon })
 	local grow = box(top, "grow", "sheet-grow")
-	-- in the same place as the field, and it makes both as high as the text; the space shows an empty last line
-	box(grow, "size", "sheet-size", { text = (writing or m.text) .. " ", ["aria-hidden"] = "true" })
-	kit.field(grow, "text", {
-		class = "sheet-field",
-		value = m.text,
-		placeholder = m.hint,
-		["aria-label"] = m.title,
-		on = {
-			input = function(ui: any, ev: any)
-				writing = ev.value
-				ui.text(size, ev.value .. " ")
-				tell(ui, "text", ev.value, m.sheet)
-			end,
-			-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
-			keydown = function(ui: any, ev: any)
-				if ev.value == "Tab" then
-					tell(ui, "press", "tab")
-				elseif ev.value == "Enter" and ev.alt and m.other then
-					tell(ui, "press", "alt+enter")
-				elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
-					tell(ui, "press", "enter")
-				end
-			end,
-		},
-	}, true)
+	text_field(grow, "sheet", m.title, m.hint, m.text, {
+		input = function(ui: any, text: string)
+			tell(ui, "text", text, m.sheet)
+		end,
+		-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
+		keydown = function(ui: any, ev: any)
+			if ev.value == "Tab" then
+				tell(ui, "press", "tab")
+			elseif ev.value == "Enter" and ev.alt and m.other then
+				tell(ui, "press", "alt+enter")
+			elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
+				tell(ui, "press", "enter")
+			end
+		end,
+	})
 	txt(top, "esc", "cap", "esc")
 	local about = box(sheet, "about", "sheet-about")
 	txt(about, "title", "sheet-title", m.title)
@@ -528,7 +590,9 @@ local function draw(root: any, m: any)
 		draw_beside(root, m)
 		return
 	end
-	local back = box(root, "back", "veil back" .. fading(not m.leaving), { on = { dismiss = send("hide", "") } })
+	local back = box(root, "back", "veil back" .. fading(not m.leaving), {
+		on = { dismiss = send("hide", "") }, -- also what bubbles from the field for a comment, which only leaves that field
+	})
 	local app = kit.place(root, "app", back, "div", {
 		class = "app" .. (if m.inside then " inside" else ""),
 		keys = CHORDS,
@@ -700,9 +764,9 @@ local function render(ui: any, m: any)
 	end
 	if m.sheet and not was_shown.sheet then
 		sheets += 1
-		writing = nil
 	end
-	holder = if m.sheet then sheet_node("text") else HOLDER
+	local was_holder = holder
+	holder = if m.sheet then sheet_node("text") elseif m.writing and m.write then write_field(m.write) else HOLDER
 	if m.cols then
 		local was, had = rows, ready
 		cols, rows, ready, keys.cards = m.cols, {}, {}, {}
@@ -738,7 +802,12 @@ local function render(ui: any, m: any)
 		lay(ui, "back", holder)
 	elseif m.sheet and not was_shown.sheet then
 		lay(ui, "sheet" .. sheets, holder)
-	elseif m.focus ~= focus or (was_shown.sheet and not m.sheet) then
+	elseif m.writing and not was_shown.writing then
+		ui.layer(WRITE, "popover", { trap = "none", focus = holder }) -- so that Escape leaves only the field
+	elseif m.focus ~= focus or holder ~= was_holder then
+		if was_shown.writing and not m.writing and view.has(WRITE) then
+			ui.layer(WRITE, "hidden")
+		end
 		if not m.sheet and was_shown.sheet then
 			let_go(ui, "sheet" .. sheets)
 		end

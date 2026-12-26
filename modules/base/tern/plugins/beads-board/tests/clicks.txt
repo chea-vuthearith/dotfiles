@@ -6,13 +6,13 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
 click ".card[aria-label='Faster search in the ticket list']"
-expect-node ".live-write"
-click .live-write
-expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
-wait 100
+expect-node ".live-log"
+click .write-field
+expect-node ".write.on .write-field:focus"
 type "hello"
-click .sheet-key:nth-child(1)
-expect-node ".foot [role=status][aria-label*='Comment kept on the card']"
+click .hint.can:nth-child(1)
+expect-node ".live-you"
+expect-node ".write-field:focus"
 click ".card[aria-label='Quiet start after a reboot']"
 expect-node ".card.sel[aria-label='Quiet start after a reboot']"
 key j

@@ -288,7 +288,14 @@ local DOES: { [string]: (value: string, about: string) -> () } = {
 			leave()
 		end
 	end,
-	hide = leave,
+	hide = function()
+		if not actions.leave_field(s) then
+			leave()
+		end
+	end,
+	comment = function(text, about)
+		actions.commented(s, about, text)
+	end,
 	text = function(text, key)
 		actions.typed(s, key, text)
 	end,

@@ -22,14 +22,15 @@ key Space
 key i
 expect-node ".menu-row[aria-label='Write a comment instead']"
 key c
-expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
+expect-node ".write.on .write-field:focus"
 wait 300
 type "keep the old box"
 key Enter
-expect-node ".foot [role=status][aria-label*='Comment kept on the card']"
 expect-node ".live-log .text:last-child:nth-child(34)"
 wait 300
 shot read
+key Escape
+expect-node ".write:not(.on)"
 key /
 expect-node ".tn-pk"
 type "Update the desktop"

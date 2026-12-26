@@ -20,3 +20,9 @@ key h
 size 1500 900
 wait 300
 shot wide
+size 700 900
+key Space
+key c
+expect-node ".inside .write.on .write-field:focus"
+wait 500
+shot write

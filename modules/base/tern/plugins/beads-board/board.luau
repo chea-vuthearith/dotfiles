@@ -58,6 +58,15 @@ export type Does = {
 type Question = { placeholder: string, icon: string, action: string, items: { any }?, value: string? }
 -- Where the focus was. `id`: nil when no card was shown.
 type Place = { id: string?, repo: string?, show_hidden: boolean, inside: boolean }
+-- The field for a comment on a card. `gen` is a new one when the board changes the text itself: the bundle then draws a new
+-- field, and what still arrives from the old one is not read.
+export type Write = {
+	text: string,
+	gen: number,
+	sending: number, -- how many comments are on their way
+	says: string?, -- about the last one
+	bad: boolean, -- its worker did not get it
+}
 type Sent = { version: number, rows: { [string]: number }, cols: any?, card: Card?, live: Live? }
 export type State = {
 	does: Does,
@@ -102,6 +111,7 @@ export type State = {
 	moved: { string }, -- for undo, the last one at the end
 	drafts: { [string]: { text: string, skip: boolean } }, -- changed answers, by question
 	texts: { [string]: { string } }, -- texts that were not sent, by the key of their mode; the last one opens first
+	writes: { [string]: Write }, -- by card
 	reasons: { [string]: string }, -- why a card is blocked, when that was not sent, by card
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
@@ -149,6 +159,7 @@ function board.new(does: Does): State
 		moved = {},
 		drafts = {},
 		texts = {},
+		writes = {},
 		reasons = {},
 		sending = {},
 		places = {},
@@ -227,6 +238,11 @@ local function pieces(text: string, waits_for: { { id: string, title: string } }
 		table.insert(out, { text = string.sub(text, at) })
 	end
 	return out
+end
+
+-- Its transcript is shown then, and Enter goes to it.
+function board.planner_here(card: Card): boolean
+	return card.planner ~= nil and (card.planner.state == "working" or card.planner.state == "waiting")
 end
 
 -- What the planner of a card in planning does; of one on another host only that host is known.
@@ -329,7 +345,9 @@ function board.arrange(s: State)
 	s.arranged += 1
 	s.sent.card = nil -- it may have changed in place
 	local wanted = board.card_of(s, s.follow)
-	if wanted and (s.show_hidden or not HIDDEN[wanted.column]) then
+	if s.mode and s.mode.kind == "write" then
+		s.follow = nil -- the card he writes on stays open
+	elseif wanted and (s.show_hidden or not HIDDEN[wanted.column]) then
 		s.sel, s.follow, s.inside, s.item = wanted.id, nil, false, 1
 		s.repo = if s.repo then wanted.repo else nil
 	end

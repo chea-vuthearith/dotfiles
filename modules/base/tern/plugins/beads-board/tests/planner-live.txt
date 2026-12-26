@@ -22,6 +22,7 @@ plugins run plugin.beads-board.open
 expect-node ".card.sel[aria-label='Let users pin a dashboard'] .tag.asks"
 expect-node ".live-head .card-agent:not(.live)"
 expect-node ".live-log .text"
+expect-node ".panel:not(:has(.write)) .live-write"
 expect-node ".why .link[aria-label='Clean up old build results every week']"
 wait 300
 shot waits

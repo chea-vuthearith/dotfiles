@@ -1,0 +1,59 @@
+# Each card has its own text in the field, and without a worker the field says where the comment goes.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "ticket list"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 300
+key Space
+key c
+expect-node ".write-field:focus"
+type "for the search"
+key Escape
+expect-node ".write:not(.on)"
+key h
+key /
+expect-node ".tn-pk"
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+key Space
+key c
+expect-node ".write.on .write-field[aria-label='Comment, it is kept on the card']:focus"
+wait 300
+shot no-worker
+type "for the build results"
+wait 100
+click ".card[aria-label='Faster search in the ticket list']"
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+expect-node ".write:not(.on)"
+wait 300
+shot first-text
+click ".write-field"
+expect-node ".write.on .write-field:focus"
+key Enter
+expect-node ".live-you"
+wait 300
+shot first-sent
+key Escape
+key /
+expect-node ".tn-pk"
+type "old build results"
+key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
+key Space
+key c
+expect-node ".write.on .write-field:focus"
+key Enter
+expect-node ".write-says[aria-label='Kept on the card']"
+expect-node ".comment"
+wait 300
+shot second-sent

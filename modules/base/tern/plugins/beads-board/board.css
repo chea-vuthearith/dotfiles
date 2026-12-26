@@ -103,15 +103,22 @@
 .problem{overflow-wrap:anywhere}
 .live-write{display:flex;justify-content:space-between;color:var(--t3);border:1px solid var(--l1);border-radius:8px;padding:4px 10px;cursor:pointer}
 .live-write .menu-key{min-width:0}
+.write{flex-shrink:0;margin-top:10px;display:flex;flex-direction:column;gap:4px;border:1px solid var(--l1);border-radius:8px;padding:6px 10px;cursor:text}
+.write.on{border-color:var(--accent)}
+.write-line{display:flex;gap:12px}
+.write-line .menu-key{min-width:0}
+.write-grow{position:relative;flex:1;min-width:0;max-height:25vh;overflow:hidden}
+.write-says{font-size:12px;line-height:16px;overflow-wrap:anywhere}
 .sec.drop-over .sec-head{color:var(--accent)}
 .card.dragging{position:relative;z-index:2;transform:translate(var(--drag-x),var(--drag-y));opacity:.85}
 .board-sheet{backdrop-filter:var(--modal-filter);box-sizing:border-box;width:540px;max-width:90vw;margin:101px auto 0;border-radius:var(--r-panel);background:var(--modal-fill);box-shadow:0 0 0 .5px var(--l4),var(--sheet-drop);font-size:14px;line-height:20px;color:var(--t1)}
 .sheet-top{display:flex;align-items:flex-start;gap:12px;padding:15px 16px 14px;border-bottom:1px solid var(--l1)}
 .sheet-icon{flex:none;width:17px;height:24px;display:flex;align-items:center;color:var(--t2)}
 .sheet-grow{position:relative;flex:1;min-width:0;max-height:45vh;overflow:hidden}
-.sheet-size,.board-sheet .sheet-field{box-sizing:border-box;margin:0;border:none;padding:0;font-family:inherit;font-size:16px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
-.sheet-size{visibility:hidden}
-.board-sheet .sheet-field{position:absolute;inset:0;width:100%;height:100%;min-height:0;resize:none;outline:none;box-shadow:none;background:transparent;color:var(--t1);overflow-y:auto}
+.sheet-size,.write-size,.board-sheet .sheet-field,.write .write-field{box-sizing:border-box;margin:0;border:none;padding:0;font-family:inherit;font-size:16px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+.write-size,.write .write-field{font-size:14px;line-height:20px}
+.sheet-size,.write-size{visibility:hidden}
+.board-sheet .sheet-field,.write .write-field{position:absolute;inset:0;width:100%;height:100%;min-height:0;resize:none;outline:none;box-shadow:none;background:transparent;color:var(--t1);overflow-y:auto}
 .sheet-about{display:flex;justify-content:space-between;gap:16px;padding:10px 16px 0;font-size:12px;color:var(--t3)}
 .sheet-title{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60px;overflow-y:auto}
 .sheet-top .cap{margin-top:3px}
