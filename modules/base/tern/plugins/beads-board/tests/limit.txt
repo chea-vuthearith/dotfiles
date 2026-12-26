@@ -2,7 +2,7 @@
 size 1500 1300
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+plugins expect "5 need you"
 expect-node ".app:not(:has(.limit))"
 wait 300
 shot before

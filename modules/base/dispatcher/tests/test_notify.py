@@ -194,6 +194,27 @@ class Notify(unittest.TestCase):
         self.assertEqual(self.sent(), [])
         self.assertIn(old, json.loads(STATE.read_text())["repo"])
 
+    def test_what_github_asks_of_him(self):
+        key = self.card("On GitHub")
+        bd("update", key, "--set-metadata", "review=coworker review")
+        self.pass_a_minute()
+        self.assertEqual(self.sent(), [])
+        asked = told(("On GitHub", "Changes asked on GitHub: plan the fixes"))
+        ready = told(("On GitHub", "Merge it on GitHub"))
+        for label, sent in {"changes asked": [asked], "ready to merge": [asked, ready]}.items():
+            bd("update", key, "--set-metadata", f"review={label}")
+            self.pass_a_minute()
+            self.pass_a_minute()
+            self.assertEqual(self.sent(), sent)
+
+    def test_nothing_for_a_card_he_put_there_himself(self):
+        key = self.card("His", "mine")
+        self.pass_a_minute()
+        self.assertEqual(self.sent(), [])
+        self.move(key, "in_review")
+        self.pass_a_minute()
+        self.assertEqual(self.sent(), [told(("His", "Look at the result"))])
+
     def test_plans(self):
         self.card("My plan", "planned", "-t", "epic")
         self.pass_a_minute()

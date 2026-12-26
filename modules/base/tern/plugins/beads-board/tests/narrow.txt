@@ -2,7 +2,7 @@ size 1300 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 palette "New Board"
 key Enter
-plugins expect "4 need you"
+plugins expect "5 need you"
 wait 300
 shot list
 key ]

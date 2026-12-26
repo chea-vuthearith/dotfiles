@@ -134,7 +134,7 @@ class GitHub(unittest.TestCase):
     def assert_waits_for(self, label, *prs, **fields):
         card = self.card(**fields)
         self.look(*prs)
-        self.assertEqual(self.shown(card), ("in_review", label, None if label else "Look at the result"))
+        self.assertEqual(self.shown(card), ("in_review", label, cards.ON_GITHUB.get(label) if label else "Look at the result"))
         bd("update", card, "--status", "closed", "--force")
 
     def test_your_look(self):
