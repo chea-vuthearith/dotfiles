@@ -4,6 +4,7 @@ word from ../orders or a command with its text, which this script itself adds. `
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -98,7 +99,7 @@ CARDS = [
          items=[item("worker-1", "Which port is the sensor on?", None, None)]),
     card("shop.6", "in_progress", "shop", "Faster search in the ticket list", "Search answers in under a second.", agent=agent("worker-2"),
          tasks=tasks("closed", "in_progress", "open"), comments=[{"who": "user", "when": "2026-12-24T10:00:00Z", "text": "Keep the box where it is."}]),
-    card("shop-11", "in_progress", "shop", "Bigger map", agent=agent("you + worker", "together"), profile={"name": "personal", "override": True}),
+    card("shop-11", "in_progress", "shop", "Bigger map", agent=agent("you + worker", "together"), pair_pane="elsewhere:7", profile={"name": "personal", "override": True}),
     card("dot-3", "blocked", "dotfiles", "Update the desktop", wait="the desktop to be switched on"),
     card("shop-7", "deferred", "shop", "Import from Excel", "On ice since Monday."),
     card("dot-4", "in_review", "dotfiles", "Quiet start after a reboot", red="Look at the result", pr=pr(279)),
@@ -308,7 +309,12 @@ def pane(what, id):
         command("note", id, "column", "planning")
     else:
         command("note", id, "agent", agent("you + worker", "together"))
-    input(f"This is the {what} of {id} ")
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit())  # a closed tab
+    try:
+        input(f"This is the {what} of {id} ")
+    finally:
+        if what == "pair":
+            command("note", id, "agent", agent("you + worker", "together") | {"active": False})
 
 
 def first():

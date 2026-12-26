@@ -664,7 +664,8 @@ local ACTIONS: { Action } = {
 			return card.column == "in_review" or together(card)
 		end,
 		run = function(s, card)
-			open(s, "pair", card, if together(card) then card.pair_pane else nil)
+			-- pair_pane outlives the session, which `pair` then goes on with
+			open(s, "pair", card, if together(card) and card.agent.active then card.pair_pane else nil)
 		end,
 	},
 }
