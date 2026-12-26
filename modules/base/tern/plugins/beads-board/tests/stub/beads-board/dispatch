@@ -12,6 +12,7 @@ from pathlib import Path
 # a pane has the HOME of the test and not the variables of the plugin
 DATA = Path(os.environ.get("BOARD_TEST_DATA") or os.environ.get("TERN_PLUGIN_DATA") or f"{os.environ['HOME']}/tmp/tern-plugins-load/data/beads-board")
 ORDERS = DATA / "do"
+LATE = DATA / "late"  # the texts with this word that were not answered; a second try works
 HOSTS = ["server", "laptop", "desktop"]
 NAMES = {"in_progress": "In progress", "in_review": "In review"}
 MOVES = {
@@ -123,6 +124,11 @@ class Refused(Exception):
     pass
 
 
+def new_id(board, start):
+    same = sum(c["id"].startswith(start) for c in board["cards"])
+    return f"{start}-{same + 1}" if same else start
+
+
 def apply(board, order):
     """Does a command on the board and returns what it prints."""
     if isinstance(order, str):
@@ -207,12 +213,14 @@ def apply(board, order):
             return "kept"
         case ["todo" | "mine" as place, name]:
             title, _, desc = text.partition("\n")
-            board["cards"] = [card(f"{name}-idea", place, name, title, desc, red="Only you can do this" if place == "mine" else None), *board["cards"]]
-            return f"{name}-idea"
+            id = new_id(board, f"{name}-idea")
+            board["cards"] = [card(id, place, name, title, desc, red="Only you can do this" if place == "mine" else None), *board["cards"]]
+            return id
         case ["quick", finish, "--list", name]:
             allowed = finish if name == "dotfiles" else "merge" if finish == "deploy" else finish
-            board["cards"] = [card(f"{name}-quick", "open", name, text.partition("\n")[0], text), *board["cards"]]
-            return f"{name}-quick in user/{name}, then {allowed}" + ("" if allowed == finish else f" (not {finish}: user/{name} is not one of the repos that allows it)")
+            id = new_id(board, f"{name}-quick")
+            board["cards"] = [card(id, "open", name, text.partition("\n")[0], text), *board["cards"]]
+            return f"{id} in user/{name}, then {allowed}" + ("" if allowed == finish else f" (not {finish}: user/{name} is not one of the repos that allows it)")
         case ["auto", id, step, *hosts]:
             steps = ["approve", "merge", "deploy"]
             c = find(id)
@@ -254,6 +262,10 @@ def orders():
 def command(*words, text=""):
     if "offline" in orders():
         sys.exit("ssh: connect to host server port 22: No route to host")
+    if "late" in text and text not in (LATE.read_text().split("\0") if LATE.exists() else []):
+        with LATE.open("a") as file:
+            file.write(text + "\0")
+        time.sleep(3600)
     board = first()
     for order in orders():
         apply(board, order)

@@ -69,10 +69,36 @@ local function run(
 	end)
 end
 
-local function set_mode(s: State, mode: Mode?)
+local function keep_text(s: State, mode: Mode)
+	local texts = s.texts[mode.key] or {}
+	table.insert(texts, mode.text)
+	s.texts[mode.key] = texts
+end
+
+-- Says how to open the last text that is kept for `mode`.
+local function say_kept(s: State, mode: Mode)
+	local card = selected(s)
+	local keys = mode.again
+	if mode.id and not (card and card.id == mode.id) then
+		local other = card_of(s, mode.id)
+		if not other then
+			s.note = "Your text is kept, but its card is gone"
+			return
+		end
+		keys ..= " on " .. other.title
+	end
+	local open = s.mode
+	local after = if open and open.kind == "ask" and open.key == mode.key then " after this one" else ""
+	s.note = `Your text is kept, {keys} opens it{after}`
+end
+
+-- `sent`: the text of the sheet that this closes is on its way, so it is not kept.
+local function set_mode(s: State, mode: Mode?, sent: boolean?)
 	local old = s.mode
-	if old and old.kind == "ask" and old ~= mode then -- left without sending
-		s.texts[old.key] = if old.text ~= old.first and string.find(old.text, "%S") then old.text else nil
+	if old and old.kind == "ask" and old ~= mode and not sent then
+		if old.text ~= old.first and string.find(old.text, "%S") then
+			keep_text(s, old)
+		end
 	end
 	if old and old.stop then
 		old.stop()
@@ -83,21 +109,23 @@ local function set_mode(s: State, mode: Mode?)
 	end
 end
 
--- Opens the sheet for a text; `key` brings back one that was not sent, and `again` are the keys that do so.
+-- Opens the sheet for a text; `key` brings back the last one that was not sent, and `again` are the keys that do so.
+-- The sheet holds that text until it is closed, so another one that fails meanwhile is kept beside it.
 local function ask(s: State, mode: Mode)
 	mode.kind = "ask"
 	mode.first = mode.first or mode.text or ""
-	mode.text = s.texts[mode.key] or mode.text or ""
+	local texts = s.texts[mode.key]
+	mode.text = texts and table.remove(texts) or mode.text or ""
 	set_mode(s, mode)
 end
 
 -- For a command that could not send the text of `mode`: opens the sheet again unless the user went on with something else.
 local function keep(s: State, mode: Mode, presses: number)
-	s.texts[mode.key] = mode.text
+	keep_text(s, mode)
 	if s.presses == presses and not s.mode then
 		ask(s, mode)
 	else
-		s.note = "Your text is kept, " .. mode.again .. " opens it"
+		say_kept(s, mode)
 	end
 end
 
@@ -180,7 +208,7 @@ local function move_to(s: State, id: string, to: string, reason: string?)
 		arrange(s)
 		reveal(s)
 		if reason then
-			s.texts["blocked " .. id] = reason
+			s.reasons[id] = reason
 			if s.presses == presses and now and not s.mode then
 				ask_reason(s, now)
 			else
@@ -192,14 +220,13 @@ local function move_to(s: State, id: string, to: string, reason: string?)
 end
 
 function ask_reason(s: State, card: Card)
-	local key = "blocked " .. card.id
 	s.does.prompt({
 		placeholder = "What holds " .. card.title .. "?",
 		icon = "lock",
 		action = "move it to Blocked",
-		value = s.texts[key],
+		value = s.reasons[card.id],
 	}, function(text)
-		s.texts[key] = nil
+		s.reasons[card.id] = nil
 		if string.find(text, "%S") then
 			move_to(s, card.id, "blocked", text)
 		end
@@ -1074,8 +1101,7 @@ local function press_in_sheet(s: State, mode: Mode, key: string)
 	if key == "tab" and mode.list then
 		change_list(s, mode)
 	elseif (key == "enter" or (other and mode.other)) and string.find(mode.text, "%S") then
-		set_mode(s, nil)
-		s.texts[mode.key] = nil
+		set_mode(s, nil, true)
 		mode.send(mode, other)
 	end
 end
@@ -1121,7 +1147,11 @@ function actions.leave(s: State)
 	if mode and mode.kind == "ask" then
 		s.presses += 1
 		set_mode(s, nil)
-		s.note = if s.texts[mode.key] then "Your text is kept, " .. mode.again .. " opens it" else nil
+		s.note = nil
+		local texts = s.texts[mode.key]
+		if texts and #texts > 0 then
+			say_kept(s, mode)
+		end
 	end
 end
 

@@ -100,7 +100,8 @@ export type State = {
 	moving: { [string]: Move },
 	moved: { string }, -- for undo, the last one at the end
 	drafts: { [string]: { text: string, skip: boolean } }, -- changed answers, by question
-	texts: { [string]: string }, -- texts that were not sent, by the key of their mode
+	texts: { [string]: { string } }, -- texts that were not sent, by the key of their mode; the last one opens first
+	reasons: { [string]: string }, -- why a card is blocked, when that was not sent, by card
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
 	visit: string?, -- open this card as soon as the server has told its cards
@@ -146,6 +147,7 @@ function board.new(does: Does): State
 		moved = {},
 		drafts = {},
 		texts = {},
+		reasons = {},
 		sending = {},
 		places = {},
 		place = 1,
