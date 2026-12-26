@@ -34,6 +34,12 @@
   dispatch profile [LIST | EPIC [NAME | --clear]]
                                     show, set or clear the omp profile of a project (`bd lists` has the names) or of one
                                     feature; a feature without one uses its project's, a project without one `default`
+  dispatch project ending LIST [merge | review]
+                                    show or set what `go` does with the pull request of a card in review: merge it, or only
+                                    take it out of draft (review, also without a setting)
+  dispatch project add LINK [--profile NAME]
+                                    a new project from a link to GitHub or OWNER/REPO: clones it to ~/code/personal or
+                                    ~/code/work, unless it is there already, makes its list and prints the list's name
   dispatch adopt LIST... [--yes]    the user's own open pull requests in these projects that have no card: what would be made for
                                     them. With --yes it is made, and from then on each new pull request gets a card by itself
   dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
@@ -150,6 +156,8 @@ PLAIN_COMMAND = re.compile(rf"[\w./~+-]+(?: +{PLAIN_WORD})*")
 PLAIN_CHECK = re.compile(rf"\s*{PLAIN_COMMAND.pattern}(?: *&&\s*{PLAIN_COMMAND.pattern})*\s*")
 # commands that change the shell for the ones after them
 SHELL_STATE = {".", "alias", "builtin", "cd", "command", "declare", "enable", "eval", "exec", "exit", "export", "hash", "popd", "pushd", "read", "set", "shopt", "source", "trap", "typeset", "ulimit", "umask", "unalias", "unset"}
+# only a link with https may go on after the repo
+GITHUB_LINK = re.compile(r"(?:(?P<web>https://github\.com/)|git@github\.com:)?(?P<owner>\w[\w-]*)/(?P<repo>[\w.-]+?)(?:\.git)?/?(?(web)(?:[/?#].*)?)", re.ASCII)
 MOST_WORKERS = 10
 MIN_FREE_MB = int(os.environ.get("DISPATCHER_MIN_FREE_MB", "2000"))  # nothing starts below it
 MAX_SESSION_MB = int(os.environ.get("DISPATCHER_MAX_SESSION_MB", "1500")) // len(PROFILES)
@@ -287,6 +295,10 @@ def change_settings(name, **fields):
 def merges(name):
     """Whether the user's go on a card in review merges its pull request."""
     return settings_of(name).get("ending") == "merge"
+
+
+def ending_of_list(name):
+    return "merge" if merges(name) else "review"
 
 
 def steps(name, row, issue, place):
@@ -797,6 +809,75 @@ def project_profile(name, change):
         change_settings(name, profile=None if change == "--clear" else known_profile(change))
     print(f"{name}  {lists()[name]['profile']}")
     return ring_command() if change else 0
+
+
+def project_ending(name, value=None):
+    known = lists()
+    if name not in known:
+        sys.exit(f"dispatch: there is no project {name}, only {', '.join(known)}")
+    if value not in (None, "merge", "review"):
+        sys.exit(f"dispatch: the ending is merge or review, not {value}")
+    if value:
+        change_settings(name, ending="merge" if value == "merge" else None)
+    print(f"{name}  {ending_of_list(name)}")
+    return ring_command() if value else 0
+
+
+def add_project(link, profile=None):
+    if profile is not None:
+        known_profile(profile)
+    found = GITHUB_LINK.fullmatch(link.strip())
+    if not found or found["repo"] in (".", "..", ".git"):
+        sys.exit(f"dispatch: {link} is not a repo on GitHub: https://github.com/OWNER/REPO, git@github.com:OWNER/REPO.git or OWNER/REPO")
+    owner, repo = found["owner"], found["repo"]
+    one_at_a_time = Lock("adding")
+    one_at_a_time.take(wait=True)
+    refuse_known(f"{owner}/{repo}")
+    mine = sh("gh", "api", "user", "--jq", ".login").strip().lower() == owner.lower()
+    folder = Path.home() / "code" / ("personal" if mine else "work") / repo
+    clone = not os.path.lexists(folder)
+    if clone:
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".add-") as aside:
+            sh("gh", "repo", "clone", f"{owner}/{repo}", f"{aside}/{repo}", timeout=3600)
+            source = origin_of(f"{aside}/{repo}")
+            refuse_known(source)  # GitHub follows the old name of a renamed repo
+            Path(aside, repo).rename(folder)
+    else:
+        source = f"{owner}/{repo}".lower()
+        if not (folder / ".git").is_dir() or origin_of(folder) != source:
+            sys.exit(f"dispatch: {folder} exists and is not a checkout of {owner}/{repo}")
+    try:
+        sh("bd", "list", "--limit", "1", cwd=folder)  # makes the list
+    except CommandError:
+        if clone and not list_with(source):
+            shutil.rmtree(folder)
+        raise
+    name = list_with(source)
+    if profile:
+        change_settings(name, profile=profile)
+    print(name)
+    ring_command()
+    return 0  # the project is there, also when a dispatcher does not answer
+
+
+def list_with(source):
+    return next((name for name, row in lists(personal=True).items() if row["source"] == source.lower()), None)
+
+
+def refuse_known(source):
+    if name := list_with(source):
+        sys.exit(f"dispatch: {source} is already the project {name}")
+
+
+def origin_of(folder):
+    """OWNER/REPO in lower case as `identify` of ../beads/project.sh has it, or None."""
+    try:
+        url = git(folder, "remote", "get-url", "origin")
+    except CommandError:
+        return None
+    found = re.fullmatch(r"[^/]+:(?:.*[/:])?([^/:]+/[^/:]+)", url.removesuffix("/").removesuffix(".git"))
+    return found and found[1].lower()
 
 
 def epic_profile(epic_id, change):
@@ -3279,7 +3360,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "mine", "auto", "tag", "pause", "resume", "workers", "adopt")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "mine", "auto", "tag", "pause", "resume", "workers", "project", "adopt")
 
 
 def on_server(argv):
@@ -3331,6 +3412,12 @@ def command():
             return quick(finish, text)
         case ["profile", *args] if len(args) < 3:
             return profile_command(args)
+        case ["project", "ending", name, *value] if len(value) < 2:
+            return project_ending(name, *value)
+        case ["project", "add", link]:
+            return add_project(link)
+        case ["project", "add", link, "--profile", profile] | ["project", "add", "--profile", profile, link]:
+            return add_project(link, profile)
         case ["adopt", *words]:
             return adopt(words)
         case ["pause"]:

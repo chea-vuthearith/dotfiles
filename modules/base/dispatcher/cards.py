@@ -26,6 +26,7 @@ from dispatcher import (
     blockers,
     can_go_on,
     ending,
+    ending_of_list,
     go_question,
     held_back,
     labels,
@@ -84,7 +85,11 @@ def board():
             "most": MOST_WORKERS,  # the highest limit
             "waits": held_back(),
         },
-        "lists": [{"name": name, "repo": repo_of(row), "works": name != "personal"} for name, row in rows.items()],  # works: takes tasks for workers
+        "lists": [
+            # works: takes tasks for workers
+            {"name": name, "repo": repo_of(row), "works": name != "personal", "profile": wanted_profile({}, row), "ending": ending_of_list(name)}
+            for name, row in rows.items()
+        ],
     }
 
 
