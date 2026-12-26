@@ -41,9 +41,13 @@ local function own_id(pane: number): number
 end
 
 -- Stays open when the program failed, so that its reason can be read. With -m the program is the one in the foreground
--- of the pane, by which `dispatch plan` and `tern-msg` know omp.
+-- of the pane, by which `dispatch plan` and `tern-msg` know omp; but Ctrl+Z then only stops it, and `fg` brings it back.
+local RUN = [["$@"; status=$?
+while [ -n "$(jobs -s)" ]; do fg >/dev/null; status=$?; done
+[ "$status" = 0 ] || { printf "\nEnter closes this pane. "; read -r _; }]]
+
 local function command(argv: { string }): string
-	local words = { "sh", "-mc", quoted('"$@" || { printf "\\nEnter closes this pane. "; read -r _; }'), "sh" }
+	local words = { "sh", "-mc", quoted(RUN), "sh" }
 	for _, word in argv do
 		table.insert(words, quoted(word))
 	end
