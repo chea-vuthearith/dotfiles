@@ -15,23 +15,22 @@ wait 100
 key Space
 expect-node ".menu-row[aria-label='Work on it together with a worker']"
 key w
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "This is the pair of dot-4"
 key Enter
-wait 1500
-plugins run plugin.beads-board.open
-expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+expect-node ".veil.back .card.sel[aria-label='Quiet start after a reboot']"
 wait 300
 key Space
 expect-node ".menu-row[aria-label='Go on working on it together']"
 key w
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "This is the pair of dot-4"
 key Enter
-wait 1500
-plugins run plugin.beads-board.open
-expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+expect-node ".veil.back .card.sel[aria-label='Quiet start after a reboot']"
 wait 300
 key Space
 click ".menu-row[aria-label='Go on working on it together']"
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "This is the pair of dot-4"
 plugins run plugin.beads-board.open
 expect-node ".card.sel[aria-label='Quiet start after a reboot']"

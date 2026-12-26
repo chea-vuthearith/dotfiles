@@ -1,0 +1,57 @@
+# What a planner does: on its card, in the open card, in one it shares with another card, on another host and gone.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Plan it with a planner']"
+key o
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
+expect "This is the plan of shop-2"
+plugins run previous_tab
+plugins run plugin.orders.takes
+plugins run plugin.beads-board.open
+expect-node ".card.sel[aria-label='Let users pin a dashboard'] .tag.asks"
+expect-node ".live-head .card-agent:not(.live)"
+expect-node ".live-log .text"
+expect-node ".panel:not(:has(.write)) .live-write"
+expect-node ".why .link[aria-label='Clean up old build results every week']"
+wait 300
+shot waits
+plugins run plugin.orders.plans
+expect-node ".live-head .card-agent.live"
+expect-node ".card.sel[aria-label='Let users pin a dashboard']:not(:has(.tag.asks))"
+expect-node ".live-log .text:last-child"
+wait 300
+shot works
+click ".why .link[aria-label='Clean up old build results every week']"
+expect-node ".why .link[aria-label='Let users pin a dashboard']"
+expect-node ".live-head .card-agent.live"
+wait 300
+shot shared
+key l
+expect-node ".app.inside"
+key Enter
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
+expect "This is the plan of shop-2"
+wait 300
+shot tab
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "dark mode"
+key Enter
+expect-node ".card.sel[aria-label='Dark mode for reports']"
+expect-node "body:not(:has(.why .link))"
+wait 300
+shot elsewhere

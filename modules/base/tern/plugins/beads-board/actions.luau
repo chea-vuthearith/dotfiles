@@ -32,8 +32,18 @@ local actions = {}
 
 -- ── commands ───────────────────────────────────────────────────────────────
 
--- Calls `dispatch`. Some commands do their work and then fail to tell a dispatcher: those have printed something, and
--- only their warning is shown. `failed` may return true when it dealt with the reason itself.
+-- Whether a command of `dispatch` did its work, its last line of errors, and whether `dispatch` itself wrote that. Some
+-- commands do their work and then fail to tell a dispatcher: those have printed something.
+local function outcome(status: number, out: string, err: string): (boolean, string, boolean)
+	local why = "It failed without saying why"
+	for line in string.gmatch(err, "[^\r\n]+") do
+		why = string.gsub(line, "^dispatch: ", "")
+	end
+	local refused = string.find(err, "^dispatch: ") ~= nil or string.find(err, "\ndispatch: ") ~= nil
+	return status == 0 or string.find(out, "%S") ~= nil, why, refused
+end
+
+-- Calls `dispatch`. Of a command that did its work only the warning is shown. `failed` may return true when it dealt with the reason itself.
 local function run(
 	s: State,
 	args: { string },
@@ -43,13 +53,9 @@ local function run(
 )
 	s.problem = nil
 	s.does.run(args, stdin, function(status, out, err)
-		local refused = string.find(err, "^dispatch: ") ~= nil or string.find(err, "\ndispatch: ") ~= nil
-		local why = "It failed without saying why"
-		for line in string.gmatch(err, "[^\r\n]+") do
-			why = string.gsub(line, "^dispatch: ", "")
-		end
+		local did, why, refused = outcome(status, out, err)
 		local problem: string? = nil
-		if status == 0 or string.find(out, "%S") then
+		if did then
 			if done then
 				done(out)
 			end
@@ -127,6 +133,87 @@ local function keep(s: State, mode: Mode, presses: number)
 	else
 		say_kept(s, mode)
 	end
+end
+
+-- ── the field for a comment ────────────────────────────────────────────────
+
+-- The part of a planner has no field: he writes to it in omp.
+local function can_write(card: Card): boolean
+	return not board.planner_here(card)
+end
+
+local function has_worker(s: State, card: Card): boolean
+	local head = if s.live and s.live.id == card.id then s.live.head else nil
+	if head then
+		return head.worker ~= nil and head.state ~= "finished"
+	end
+	return card.agent ~= nil
+end
+
+local function write_of(s: State, id: string): board.Write
+	local write = s.writes[id] or { text = "", gen = 0, sending = 0, bad = false }
+	s.writes[id] = write
+	return write
+end
+
+local function put_text(s: State, write: board.Write, text: string)
+	s.versions += 1
+	write.text, write.gen = text, s.versions
+end
+
+-- The field is free for the next comment at once. One that fails comes back to it, or after the one he writes by then.
+local function send_comment(s: State, card: Card)
+	local write = write_of(s, card.id)
+	local text = write.text
+	if not string.find(text, "%S") then
+		return
+	end
+	local key = "comment " .. card.id
+	local kept = s.texts[key] or {}
+	s.texts[key] = kept
+	put_text(s, write, table.remove(kept) or "")
+	write.sending += 1
+	write.says, write.bad = nil, false
+	s.does.run({ "comment", card.id }, text, function(status, out, err)
+		local did, why, refused = outcome(status, out, err)
+		write.sending -= 1
+		if not did then
+			if string.find(write.text, "%S") then
+				table.insert(kept, text)
+			else
+				put_text(s, write, text)
+			end
+		end
+		if status ~= 0 or refused then
+			write.says, write.bad = why, true
+			local open = selected(s)
+			if not (open and open.id == card.id) then
+				s.note = if did
+					then `The comment on {card.title}: {why}`
+					else `Your text is kept, Space c on {card.title} opens it`
+			end
+			s.does.failed(why)
+		elseif not write.bad then -- else another one failed meanwhile
+			write.says = if has_worker(s, card) then nil else "Kept on the card"
+		end
+		s.does.draw()
+	end)
+end
+
+local function write_model(s: State, card: Card): any
+	local write = write_of(s, card.id)
+	local says = if write.sending > 0 and not write.bad then "Sending" else write.says
+	if #(s.texts["comment " .. card.id] or {}) > 0 then
+		says = (if says then says .. ". " else "") .. "Another text that was not sent comes back after this one"
+	end
+	return {
+		id = card.id,
+		gen = write.gen,
+		text = write.text,
+		hint = if has_worker(s, card) then "Write to the worker" else "Comment, it is kept on the card",
+		says = says,
+		bad = write.bad,
+	}
 end
 
 local function first_line(out: string): string?
@@ -483,29 +570,10 @@ local ACTIONS: { Action } = {
 	{
 		key = "c",
 		name = "Comment, its worker reads it too",
-		can = always,
+		can = can_write,
 		run = function(s, card)
-			ask(
-				s,
-				{
-					id = card.id,
-					key = "comment " .. card.id,
-					title = "Comment on " .. card.title,
-					hint = "Comment, its worker reads it too",
-					icon = "message",
-					action = "comment",
-					again = "Space c",
-					send = function(mode: Mode)
-						local presses = s.presses
-						run(s, { "comment", card.id }, mode.text, function()
-							s.note = "Comment kept on the card"
-						end, function()
-							keep(s, mode, presses)
-							return false
-						end)
-					end,
-				} :: any
-			)
+			s.inside = true
+			set_mode(s, { kind = "write", id = card.id })
 		end,
 	},
 	{
@@ -848,6 +916,14 @@ local KEYS: { [string]: (s: State) -> () } = {
 			set_mode(s, { kind = "card", id = card.id })
 		end
 	end,
+	enter = function(s)
+		local card = selected(s)
+		if card and card.planner and s.inside then
+			act(s, card, "o")
+		else
+			board.press(s, "enter")
+		end
+	end,
 	o = new_idea,
 	t = function(s)
 		set_mode(s, { kind = "quick" })
@@ -1086,6 +1162,18 @@ local MODES: { [string]: Kind } = {
 	},
 }
 
+local WRITE_HINTS =
+	{ { "enter", "Enter send" }, { "", "Shift+Enter new line" }, { "esc", "Esc close, the text stays" } }
+
+local function press_in_field(s: State, mode: Mode, key: string)
+	local card = card_of(s, mode.id)
+	if key == "enter" and card then
+		send_comment(s, card)
+	elseif key == "esc" or key == "tab" then
+		set_mode(s, nil)
+	end
+end
+
 local function change_list(s: State, mode: Mode)
 	local items = {}
 	for _, list in mode.lists do
@@ -1113,7 +1201,10 @@ end
 function actions.press(s: State, key: string): boolean
 	s.presses += 1
 	local mode = s.mode
-	if key == "alt+w" or s.pending == "alt+w" then
+	if mode and mode.kind == "write" then
+		press_in_field(s, mode, key)
+		return false
+	elseif key == "alt+w" or s.pending == "alt+w" then
 		return board.press(s, key)
 	end
 	s.note = nil
@@ -1142,6 +1233,26 @@ function actions.typed(s: State, key: string, text: string)
 	end
 end
 
+-- What is in the field for a comment; `about` is its `gen` and card.
+function actions.commented(s: State, about: string, text: string)
+	local gen, id = string.match(about, "^(%d+) (.*)$")
+	local write = write_of(s, id :: string)
+	if write.gen == tonumber(gen) and write.text ~= text then
+		s.presses += 1
+		write.text, write.says, write.bad = text, nil, false
+	end
+end
+
+-- Escape leaves the field first. False when he was not in it.
+function actions.leave_field(s: State): boolean
+	if s.mode and s.mode.kind == "write" then
+		s.presses += 1
+		set_mode(s, nil)
+		return true
+	end
+	return false
+end
+
 -- The sheet was closed without sending.
 function actions.leave(s: State)
 	local mode = s.mode
@@ -1159,7 +1270,11 @@ end
 function actions.got(s: State, now: any)
 	board.got(s, now)
 	local mode = s.mode
-	if mode and mode.kind ~= "ask" and mode.id and not card_of(s, mode.id) then
+	if not mode or mode.kind == "ask" or not mode.id then
+		return
+	end
+	local card = if mode.kind == "write" then selected(s) else card_of(s, mode.id)
+	if not card or card.id ~= mode.id or (mode.kind == "write" and not can_write(card)) then
 		set_mode(s, nil)
 	end
 end
@@ -1204,11 +1319,20 @@ function actions.visit(s: State, id: string)
 	board.visit(s, id)
 end
 
+-- The field got the focus.
 function actions.write(s: State)
+	local card = selected(s)
+	if card and not (s.mode and s.mode.kind == "write" and s.mode.id == card.id) then
+		clicked(s)
+		act(s, card, "c")
+	end
+end
+
+function actions.planner(s: State)
 	clicked(s)
 	local card = selected(s)
 	if card then
-		act(s, card, "c")
+		act(s, card, "o")
 	end
 end
 
@@ -1225,7 +1349,13 @@ end
 function actions.model(s: State): any
 	local out = board.model(s)
 	local mode = s.mode
-	if mode and mode.kind == "ask" then
+	local card = selected(s)
+	if card and can_write(card) then
+		out.write = write_model(s, card)
+	end
+	if mode and mode.kind == "write" then
+		out.writing, out.hints = true, WRITE_HINTS
+	elseif mode and mode.kind == "ask" then
 		out.sheet = {
 			sheet = mode.key,
 			title = mode.title,

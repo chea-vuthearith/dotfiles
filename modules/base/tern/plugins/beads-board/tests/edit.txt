@@ -16,8 +16,9 @@ expect-node ".card.sel[aria-label='Let users pin a dashboard']"
 wait 100
 key Space
 key i
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "Asked twice this month."
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 wait 500
 shot editor
 type "ccWritten in the editor"
@@ -30,7 +31,7 @@ wait 1000
 shot after
 key Space
 key i
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 expect "Written in the editor"
 wait 500
 type "ccThis will fail"
@@ -39,7 +40,7 @@ type ":wq"
 key Enter
 expect "nothing is saved; the list is locked"
 expect "Enter closes this pane."
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 wait 300
 shot failed
 key Enter

@@ -1,0 +1,39 @@
+# Space i: nvim that is suspended comes back by itself with the unsaved text, each time, and what it saves is on the card.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+key i
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
+expect "Asked twice this month."
+expect-node "body:not(:has(.veil.back))"
+wait 500
+type "ccUnsaved words"
+key Escape
+type ":suspend"
+key Enter
+wait 1000
+type "A, more"
+key Escape
+type ":suspend"
+key Enter
+wait 1000
+expect "Unsaved words, more"
+shot back
+type ":wq"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 1000
+key Space
+key i
+expect-node "body:not(:has(.veil.back))"
+expect "Unsaved words, more"

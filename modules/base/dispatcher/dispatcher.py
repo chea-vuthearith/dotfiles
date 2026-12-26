@@ -128,6 +128,7 @@ PAUSED = STATES / "paused"  # there while the user's pause lasts; its mtime says
 WORKERS = STATES / "workers"  # how many the user lets run, for all services together
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
+PLANNER_POLL = 2  # seconds between two looks at the planners of the cards that are shown
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
 KEEP_WORKTREE = int(os.environ.get("DISPATCHER_KEEP_WORKTREE", "1800"))  # seconds a worker that waits keeps it from other tasks
@@ -1599,21 +1600,30 @@ def follow_command(card_id):
 
 
 def watch(cards):
-    """Prints when the bd hooks touched `changed` or a dispatcher stopped or came back. The rest, such as a list that can
+    """Prints when the bd hooks touched `changed`, a dispatcher stopped or came back, or a planner did. The rest, such as a list that can
     be read again, is found every 30 seconds."""
     reader = select.poll()
     reader.register(sys.stdout, 0)  # only tells when the other end is closed
     changed = RUNTIME / "changed"
     printed = seen = None
-    read_at = 0
+    read_at = asked_at = 0
+    planners = {}  # by pane, of the cards that have one on this host
     while not reader.poll(300):
+        if planners and time.monotonic() >= asked_at + PLANNER_POLL:  # nothing rings for these
+            asked_at = time.monotonic()
+            look = cards.Planners()
+            if planners != {pane: look.of(pane) for pane in planners}:
+                seen = None
         now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back(), limits())
         if now == seen and time.monotonic() < read_at + 30:
             continue
         seen = now  # before reading: a change meanwhile is read next
         read_at = time.monotonic()
         try:
-            line = json.dumps(cards.board())
+            found = cards.board()
+            line = json.dumps(found)
+            planners = {c["planner_pane"]: c["planner"] for c in found["cards"] if c["column"] == "planning" and c["planner_pane"] and cards.is_here(c["planner_pane"])}
+            asked_at = time.monotonic()
         except CommandError as error:  # not even the names of the lists
             line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "limits": now[5], "workers": None, "lists": []})
         if line != printed:
@@ -1672,7 +1682,7 @@ class Request:
 
 
 class RedCards:
-    """Tells the user on Telegram which cards turned red. One service does it for all; when it ends, another goes on."""
+    """Tells the user on Telegram which cards turned red, except for a planner that waits. One service does it for all; when it ends, another goes on."""
 
     def __init__(self):
         self.telling = Lock("telling")
@@ -1696,13 +1706,13 @@ class RedCards:
 
     def look(self):
         """Whether every list could be read."""
-        from cards import board  # it imports this module
+        from cards import ANSWER_PLANNER, board  # it imports this module
 
         found = board()
         unread = [error["list"] for error in found["errors"]]
         red = defaultdict(dict)
         for card in found["cards"]:
-            if card["red"]:
+            if card["red"] and card["red"] != ANSWER_PLANNER:
                 red[card["list"]][card["id"]] = card
         names = {*unread, *(card["list"] for card in found["cards"])}
         if self.path.exists():

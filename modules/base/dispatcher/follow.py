@@ -1,7 +1,8 @@
-"""What the worker of a card does, read from the transcript omp keeps of it. `dispatch follow` prints lines of JSON:
+"""What the worker of a card does, or its planner on this host, read from the transcript omp keeps of it. `dispatch follow` prints lines of JSON:
   {"worker", "state", "waiting", "new"}  the worker of the card and the user's comments it has not read yet, now and after
                                          each change; worker is null when the card never had one. new: another transcript
-                                         starts here, what was printed before is over
+                                         starts here, what was printed before is over. worker is `planner` for a planner,
+                                         with the state working or waiting
   {"who", "text"}                        who: worker for its texts, tool for one line per tool call, you for what the user
                                          wrote to it
 """
@@ -17,10 +18,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 import cards
-from dispatcher import RUNTIME, STATES, CommandError, by_user, find_card, meta
+from dispatcher import PLANNER_POLL, RUNTIME, STATES, CommandError, by_user, find_card, meta
 
 LAST = 200  # entries of a transcript that is opened
 TOGETHER = "you + worker"
+PLANNER = "planner"
 WANTED = (b'"role":"assistant"', b'"role":"user"', b'"customType":"irc:incoming"')
 TELLING = ("title", "command", "pattern", "path", "query", "code", "input")  # arguments that say what a tool call does
 
@@ -63,7 +65,7 @@ def follow(card_id):
     reader.register(sys.stdout, 0)  # only tells when the other end is closed
     changed = RUNTIME / "changed"
     found = worker = transcript = shown = printed = seen = None
-    read_at = 0
+    read_at = looked_at = 0
     while True:
         # before the card: a comment is kept on the card before the worker gets it
         lines = transcript.read() if transcript else []
@@ -79,7 +81,9 @@ def follow(card_id):
                     raise
         for entry in [entry for line in lines for entry in entries(json.loads(line), found.card)][-LAST:]:
             say(entry)
-        if stale or (transcript.replaced() if transcript else worker.name):
+        due = planner_pane(found) and time.monotonic() >= looked_at + PLANNER_POLL
+        if stale or due or (transcript.replaced() if transcript else worker.name):
+            looked_at = time.monotonic()
             worker = look(found)
         new = shown != (worker.name, worker.transcript) or bool(transcript and transcript.replaced())
         if new:
@@ -97,13 +101,23 @@ def say(entry):
     print(json.dumps(entry), flush=True)
 
 
+def planner_pane(found):
+    """The pane on this host where the card may have its planner, if no worker is on the card."""
+    pane = found.card["planner_pane"]
+    here = found.card["column"] == "planning" and pane and cards.is_here(pane)
+    return pane if here and not cards.working([found.issue, *found.children]) else None
+
+
 def look(found):
-    """The worker the board shows on the card, else the last one it had."""
+    """The worker the board shows on the card, else its planner, else the last worker it had."""
     issues = [found.issue, *found.children]
     if issue := cards.working(issues):
         agent = cards.agent(issues)
         path = agent["transcript"]
         return Worker(agent["name"], agent["state"], written(meta(issue).get("said", ""), found.card), path and Path(path))
+    if (pane := planner_pane(found)) and (session := cards.Planners().session(pane)):
+        state, path = session
+        return Worker(PLANNER, state, [], path if path.exists() else None)
     path = max((path for issue in issues for path in transcripts(issue["id"])), key=lambda path: path.stat().st_mtime, default=None)
     if path is None:
         return Worker(None, None, [], None)

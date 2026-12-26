@@ -24,7 +24,7 @@ key Escape
 expect-node "body:not(:has(.board-sheet))"
 expect-node ".foot [role=status][aria-label='Your text is kept, o opens it']"
 key Escape
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 plugins run plugin.beads-board.open
 expect-node ".card.sel"
 wait 300
@@ -89,16 +89,28 @@ expect-node ".card.sel[aria-label='Faster search in the ticket list']"
 wait 100
 key Space
 key c
-expect-node ".sheet-field:focus"
+expect-node ".write-field:focus"
 type "late comment one"
 key Enter
-expect-node "body:not(:has(.board-sheet))"
-key Space
-key c
-expect-node ".sheet-field:focus"
+expect-node ".write-says[aria-label='Sending']"
 type "late comment two"
 key Enter
-expect-node "body:not(:has(.board-sheet))"
+type "three"
+wait 3500
+expect-node ".write-says.redtext[aria-label*='Another text that was not sent comes back after this one']"
+wait 300
+shot comments-failed
+key Enter
+expect-node ".comment:nth-child(2)"
+key Enter
+expect-node ".comment:nth-child(3)"
+key Enter
+expect-node ".comment:nth-child(4)"
+type "late comment four"
+key Enter
+key Escape
+key j
+key h
 key j
 expect-node ".card.sel:not([aria-label='Faster search in the ticket list'])"
 wait 3500
@@ -107,15 +119,5 @@ wait 300
 shot other-card
 key k
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
-key Space
-key c
-expect-node ".sheet-field:focus"
-key Enter
-expect-node ".comment:nth-child(2)"
-key Space
-key c
-expect-node ".sheet-field:focus"
-key Enter
-expect-node ".comment:nth-child(3)"
 wait 300
 shot comments

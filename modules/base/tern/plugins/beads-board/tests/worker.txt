@@ -31,7 +31,57 @@ plugins run plugin.orders.replace
 expect-node ".live-log .text:first-child"
 wait 300
 shot replaced
+key Space
+key c
+expect-node ".write-field[aria-label='Write to the worker']:focus"
+type "Use the new index"
+key Enter
+expect-node ".live-you"
+wait 300
+shot written
 plugins run plugin.orders.finish
-expect-node ".live-head .card-agent:not(.live)"
+expect-node ".write-field[aria-label='Comment, it is kept on the card']:focus"
 wait 300
 shot finished
+# a long text takes a quarter of the window at most, and the end of the messages stays in view
+type "line 1"
+key Shift+Enter
+type "line 2"
+key Shift+Enter
+type "line 3"
+key Shift+Enter
+type "line 4"
+key Shift+Enter
+type "line 5"
+key Shift+Enter
+type "line 6"
+key Shift+Enter
+type "line 7"
+key Shift+Enter
+type "line 8"
+key Shift+Enter
+type "line 9"
+key Shift+Enter
+type "line 10"
+key Shift+Enter
+type "line 11"
+key Shift+Enter
+type "line 12"
+key Shift+Enter
+type "line 13"
+key Shift+Enter
+type "line 14"
+key Shift+Enter
+type "line 15"
+key Shift+Enter
+type "line 16"
+key Shift+Enter
+type "line 17"
+key Shift+Enter
+type "line 18"
+key Shift+Enter
+type "line 19"
+key Shift+Enter
+type "line 20"
+wait 300
+shot long

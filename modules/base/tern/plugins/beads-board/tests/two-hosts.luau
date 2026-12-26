@@ -33,6 +33,14 @@ command("to-b", function(cx)
 	cx.hosts:switch(tern.getenv("BOARD_TEST_B") :: string)
 end)
 
+command("to-list", function(cx) -- as ctrl+h does
+	for _, pane in cx.session:panes() do
+		if pane.block == "beads-board.list" and pane.tab == cx.session:tab_of(cx.session:focused() :: number) then
+			cx.layout:focus(pane.pane)
+		end
+	end
+end)
+
 command("shown", function(cx)
 	say("shown", cx.hosts:current().address or "local")
 end)

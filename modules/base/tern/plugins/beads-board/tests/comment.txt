@@ -1,4 +1,4 @@
-# Space c: a comment. One that fails keeps its text, also when cards arrive meanwhile and after Escape.
+# Space c: the field under the worker. A comment that fails keeps its text, also when cards arrive meanwhile and after Escape.
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
@@ -10,40 +10,71 @@ expect-node ".tn-pk"
 type "ticket list"
 key Enter
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
-wait 100
+wait 300
 key Space
 key c
-expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
-wait 100
+expect-node ".inside .write.on .write-field[aria-label='Write to the worker']:focus"
 type "please fail"
 plugins run plugin.orders.change
 expect-node ".card[aria-label='New idea 11']"
 type " now"
 key Escape
-expect-node "body:not(:has(.board-sheet))"
-expect-node ".foot [role=status][aria-label*='Space c opens it']"
+expect-node ".inside .write:not(.on)"
+expect-node ".keys:focus"
 key Escape
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 plugins run plugin.beads-board.open
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
 wait 300
 key Space
 key c
-expect-node ".sheet-field:focus"
+expect-node ".write-field:focus"
 wait 300
 shot typing
 key Enter
-expect-node ".problem[aria-label*='the comment was not taken']"
-expect-node ".sheet-field:focus"
+expect-node ".write-says.redtext[aria-label*='the comment was not taken']"
+expect-node ".write-field:focus"
 wait 300
 shot failed
 key Meta+a
 key Delete
-type "second try"
+type "second! jk ?"
 key Shift+Enter
 type "second line"
+wait 300
+shot lines
 key Enter
-expect-node ".foot [role=status][aria-label*='Comment kept on the card']"
+expect-node ".live-you"
 expect-node ".comment:nth-child(2)"
+expect-node ".live-log .text:last-child:nth-child(34)"
+expect-node ".write-field:focus"
+expect-node ".app:not(:has(.write-says))"
 wait 300
 shot sent
+type "right after it"
+key Enter
+expect-node ".comment:nth-child(3)"
+expect-node ".live-log .text:last-child:nth-child(36)"
+wait 300
+shot sent-again
+# Tab leaves the field and does not go to the next project
+key Tab
+expect-node ".write:not(.on)"
+expect-node ".keys:focus"
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+expect-node ".tab.on:nth-child(1)"
+# after the board is closed the pane under it has the keys again
+key Space
+key c
+expect-node ".write.on .write-field:focus"
+type "kept"
+key Escape
+expect-node ".write:not(.on)"
+key Escape
+expect-node "body:not(:has(.veil.back))"
+type "echo to-the-pane"
+expect "echo to-the-pane"
+plugins run plugin.beads-board.open
+expect-node ".write:not(.on)"
+wait 300
+shot reopened

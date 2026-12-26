@@ -31,6 +31,14 @@ for _, key in { "down", "up", "right", "left", "enter", "space" } do
 	CHORDS[key] = key
 end
 
+-- What the list beside a program takes. Every other key stays with Tern.
+local BESIDE: { [string]: string } = {}
+for chord, key in CHORDS do
+	if string.find(" j k g G { } [ ] r . l up down right enter ctrl+d ctrl+u ctrl+o ctrl+i ", ` {key} `, 1, true) then
+		BESIDE[chord] = key
+	end
+end
+
 local MARK = { closed = "✓", in_progress = "●" }
 
 local rows: { [string]: any } = {}
@@ -190,7 +198,10 @@ local function list(body: any, m: any)
 				fresh += 1
 				ready[id] = true
 			end
-			local class = "card " .. row.tone .. (if id == m.sel then " sel" else "")
+			local class = "card "
+				.. row.tone
+				.. (if id == m.sel then " sel" else "")
+				.. (if m.marks and m.marks[id] then " here" else "")
 			local on = {
 				click = function(ui: any, ev: any)
 					if not string.find(ev.target or "", "/to%d+$") then -- not on the name of another card
@@ -203,7 +214,7 @@ local function list(body: any, m: any)
 				class = class,
 				["aria-label"] = row.title,
 				on = on,
-				drag = { payload = id, axis = "both" },
+				drag = if m.beside then nil else { payload = id, axis = "both" },
 			})
 			keys.cards[id] = item.key
 			if not kit.memo(item, row.version) then
@@ -231,15 +242,16 @@ local function list(body: any, m: any)
 	end
 end
 
--- What its worker does, under the open card.
+-- What its worker or its planner does, under the open card.
 local function live_box(panel: any)
 	local node = box(panel, "live", "live-box")
 	local head = live.head
-	local active = card.agent ~= nil and card.agent.active
+	local plans = head.worker == "planner" -- as ../../../dispatcher/follow.py names it
+	local active = if plans then head.state == "working" else card.agent ~= nil and card.agent.active
 	if kit.memo(node, `{live_at} {active}`) then
 		return
 	end
-	worker(box(node, "head", "live-head"), "who", { name = head.worker, active = active })
+	worker(box(node, "head", "live-head"), "who", { name = if plans then "Planner" else head.worker, active = active })
 	local log = box(node, "log", "live-log", { follow = true, on = { scroll = log_scrolled } })
 	keys.live = log.key
 	for _, line in live.lines do
@@ -262,26 +274,32 @@ local function live_box(panel: any)
 		txt(said, "text", "live-said", text)
 		txt(said, "waits", "wait", "waits for the worker to wake")
 	end
-	if head.state ~= "finished" then
-		local write = box(node, "write", "live-write", { on = { click = send("write", "") } })
-		txt(write, "text", "", "Write to the worker")
-		txt(write, "key", "menu-key", "Space c")
+	if plans then
+		local go = box(node, "go", "live-write", { on = { click = send("planner", "") } })
+		txt(go, "text", "", "Go to the planner")
+		txt(go, "key", "menu-key", "Enter")
 	end
 end
 
 local function card_parts(parts: any, at: number?)
 	box(parts, "title", "panel-title", { text = card.title })
 	box(parts, "sub", "dim sub", { text = card.sub, ["aria-label"] = card.sub })
-	if card.agent or card.red or card.wait then
+	if card.agent or card.planner or card.red or card.wait then
 		local why = box(parts, "why", "why")
 		if card.agent then
 			worker(why, "agent", card.agent)
+		end
+		if card.planner then
+			worker(why, "planner", card.planner)
 		end
 		if card.red then
 			names(box(why, "red", "redtext"), card.red)
 		end
 		if card.wait then
 			names(box(why, "wait", "wait"), card.wait)
+		end
+		if card.also then
+			names(box(why, "also", "dim"), card.also)
 		end
 	end
 	if card.review then
@@ -327,6 +345,79 @@ local function card_parts(parts: any, at: number?)
 	end
 end
 
+-- ── fields ─────────────────────────────────────────────────────────────────
+
+-- The field with the last change: the box that is as high as its text, and that text.
+local typed: { size: string?, text: string } = { text = "" }
+
+-- A field for a text of more than one line in `grow`, which `cx:prompt` can't do. It is as high as its text. `name` is
+-- the start of its classes.
+local function text_field(grow: any, name: string, label: string, hint: string, text: string, on: any)
+	local size = grow.key .. "/size"
+	local now = if typed.size == size then typed.text else text
+	-- in the same place as the field, and it makes both as high as the text; the space shows an empty last line
+	box(grow, "size", name .. "-size", { text = now .. " ", ["aria-hidden"] = "true" })
+	local changed = on.input
+	on.input = function(ui: any, ev: any)
+		typed = { size = size, text = ev.value }
+		ui.text(size, ev.value .. " ")
+		changed(ui, ev.value)
+	end
+	local props = { class = name .. "-field", value = text, placeholder = hint, ["aria-label"] = label, on = on }
+	props.tabindex = "-1"
+	kit.field(grow, "text", props, true)
+end
+
+local WRITE = "app/body/panel/write"
+
+-- Another text from the board, or another card, is another field.
+local function write_node(write: any): string
+	return `of {write.gen} {write.id}`
+end
+
+local function write_field(write: any): string
+	return `{WRITE}/line/{write_node(write)}/text`
+end
+
+-- The field for a comment, which the worker of the card reads too.
+local function write_box(panel: any, m: any)
+	local write = m.write
+	local field = write_field(write)
+	local node = box(panel, "write", "write" .. (if m.writing then " on" else ""), {
+		on = {
+			click = function(ui: any)
+				ui.focus(field)
+			end,
+		},
+	})
+	local line = box(node, "line", "write-line")
+	text_field(box(line, write_node(write), "write-grow"), "write", write.hint, write.hint, write.text, {
+		input = function(ui: any, text: string)
+			tell(ui, "comment", text, `{write.gen} {write.id}`)
+		end,
+		focus = function(ui: any)
+			if holder ~= field then
+				tell(ui, "write", "")
+			end
+		end,
+		-- seen as it goes down; the line it adds to this field is not read any more
+		keydown = function(ui: any, ev: any)
+			if ev.value == "Tab" then
+				tell(ui, "press", "tab")
+			elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
+				tell(ui, "press", "enter")
+			end
+		end,
+	})
+	if not m.writing then
+		txt(line, "key", "menu-key", "Space c")
+	end
+	if write.says then
+		local class = "write-says " .. (if write.bad then "redtext" else "dim")
+		box(node, "says", class, { text = write.says, role = "status", ["aria-label"] = write.says })
+	end
+end
+
 local function panel(body: any, m: any)
 	local working = live ~= nil and live.id == card.id and live.head ~= nil and live.head.worker ~= nil
 	local node = box(
@@ -344,6 +435,9 @@ local function panel(body: any, m: any)
 	end
 	if working then
 		live_box(node)
+	end
+	if m.write then
+		write_box(node, m)
 	end
 end
 
@@ -389,8 +483,10 @@ local function pressed(ui: any, ev: any)
 	tell(ui, "press", ev.value)
 end
 
-local function keep_focus(ui: any)
-	ui.focus(holder)
+local function keep_focus(ui: any, ev: any)
+	if string.sub(ev.target or "", 1, #WRITE) ~= WRITE then
+		ui.focus(holder)
+	end
 end
 
 -- What has the keys and the pointer to itself: the board, or the sheet over it.
@@ -404,8 +500,7 @@ end
 
 -- ── the sheet ──────────────────────────────────────────────────────────────
 
--- The field for a text of more than one line. It looks like `cx:prompt`, which has only one line.
-local writing: string? = nil -- the text in the field, which the sheet is as high as
+-- It looks like `cx:prompt`.
 
 local function sheet_key(parent: any, key: string, cap: string, does: string, value: string?)
 	local on = if value then { click = send("press", value) } else nil
@@ -419,7 +514,6 @@ local function sheet_node(name: string): string
 end
 
 local function draw_sheet(root: any, m: any, class: string)
-	local size = sheet_node("size")
 	local veil = box(root, "sheet" .. sheets, "veil" .. class, {
 		on = {
 			dismiss = send("leave", ""),
@@ -434,31 +528,21 @@ local function draw_sheet(root: any, m: any, class: string)
 	local top = box(sheet, "top", "sheet-top")
 	el(top, "icon", "span", { class = "sheet-icon", icon = m.icon })
 	local grow = box(top, "grow", "sheet-grow")
-	-- in the same place as the field, and it makes both as high as the text; the space shows an empty last line
-	box(grow, "size", "sheet-size", { text = (writing or m.text) .. " ", ["aria-hidden"] = "true" })
-	kit.field(grow, "text", {
-		class = "sheet-field",
-		value = m.text,
-		placeholder = m.hint,
-		["aria-label"] = m.title,
-		on = {
-			input = function(ui: any, ev: any)
-				writing = ev.value
-				ui.text(size, ev.value .. " ")
-				tell(ui, "text", ev.value, m.sheet)
-			end,
-			-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
-			keydown = function(ui: any, ev: any)
-				if ev.value == "Tab" then
-					tell(ui, "press", "tab")
-				elseif ev.value == "Enter" and ev.alt and m.other then
-					tell(ui, "press", "alt+enter")
-				elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
-					tell(ui, "press", "enter")
-				end
-			end,
-		},
-	}, true)
+	text_field(grow, "sheet", m.title, m.hint, m.text, {
+		input = function(ui: any, text: string)
+			tell(ui, "text", text, m.sheet)
+		end,
+		-- seen as they go down, as a field with lines keeps its Enter; what that adds to the text is not read any more
+		keydown = function(ui: any, ev: any)
+			if ev.value == "Tab" then
+				tell(ui, "press", "tab")
+			elseif ev.value == "Enter" and ev.alt and m.other then
+				tell(ui, "press", "alt+enter")
+			elseif ev.value == "Enter" and not (ev.shift or ev.alt) then
+				tell(ui, "press", "enter")
+			end
+		end,
+	})
 	txt(top, "esc", "cap", "esc")
 	local about = box(sheet, "about", "sheet-about")
 	txt(about, "title", "sheet-title", m.title)
@@ -479,8 +563,36 @@ end
 
 -- ── the board ──────────────────────────────────────────────────────────────
 
+local function draw_banner(app: any, m: any)
+	if #m.banner > 0 then
+		local node = box(app, "banner", "banner")
+		for i, line in m.banner do
+			box(node, i, "banner-line", { text = line })
+		end
+	end
+end
+
+-- The list alone, in a block beside a program.
+local function draw_beside(root: any, m: any)
+	local app = box(root, "app", "app beside", { keys = BESIDE, on = { shortcut = pressed, click = keep_focus } })
+	el(app, "keys", "button", { class = "keys", ["aria-label"] = "Board" })
+	draw_banner(app, m)
+	local body = box(app, "body", "body")
+	if m.loaded then
+		list(body, m)
+	elseif #m.banner == 0 then
+		box(body, "wait", "dim", { text = "Reading the cards" })
+	end
+end
+
 local function draw(root: any, m: any)
-	local back = box(root, "back", "veil back" .. fading(not m.leaving), { on = { dismiss = send("hide", "") } })
+	if m.beside then
+		draw_beside(root, m)
+		return
+	end
+	local back = box(root, "back", "veil back" .. fading(not m.leaving), {
+		on = { dismiss = send("hide", "") }, -- also what bubbles from the field for a comment, which only leaves that field
+	})
 	local app = kit.place(root, "app", back, "div", {
 		class = "app" .. (if m.inside then " inside" else ""),
 		keys = CHORDS,
@@ -500,12 +612,7 @@ local function draw(root: any, m: any)
 		box(app, "paused", "paused", { text = "Paused, ! to go on", on = press("!") })
 	end
 	bar(app, m)
-	if #m.banner > 0 then
-		local node = box(app, "banner", "banner")
-		for i, line in m.banner do
-			box(node, i, "banner-line", { text = line })
-		end
-	end
+	draw_banner(app, m)
 	for _, limit in m.limits do
 		box(app, "limit:" .. limit.profile, "wait limit", { text = limit.text, ["aria-label"] = limit.text })
 	end
@@ -629,6 +736,9 @@ end
 
 local function render(ui: any, m: any)
 	local shown_before, was_shown = shown ~= nil, shown or {}
+	if m.beside and m.order == was_shown.order then
+		m.cols = nil -- a block is sent whole each time, as more than one window may show it
+	end
 	local moved = m.cols ~= nil and same_view(was_shown, m)
 	if moved then
 		glide(ui)
@@ -654,9 +764,9 @@ local function render(ui: any, m: any)
 	end
 	if m.sheet and not was_shown.sheet then
 		sheets += 1
-		writing = nil
 	end
-	holder = if m.sheet then sheet_node("text") else HOLDER
+	local was_holder = holder
+	holder = if m.sheet then sheet_node("text") elseif m.writing and m.write then write_field(m.write) else HOLDER
 	if m.cols then
 		local was, had = rows, ready
 		cols, rows, ready, keys.cards = m.cols, {}, {}, {}
@@ -684,11 +794,20 @@ local function render(ui: any, m: any)
 	end
 	shown = m
 	paint(ui)
-	if not shown_before then
+	if m.beside then
+		if m.focus ~= focus then
+			ui.focus(holder) -- Tern refuses it while another pane has the focus
+		end
+	elseif not shown_before then
 		lay(ui, "back", holder)
 	elseif m.sheet and not was_shown.sheet then
 		lay(ui, "sheet" .. sheets, holder)
-	elseif m.focus ~= focus or (was_shown.sheet and not m.sheet) then
+	elseif m.writing and not was_shown.writing then
+		ui.layer(WRITE, "popover", { trap = "none", focus = holder }) -- so that Escape leaves only the field
+	elseif m.focus ~= focus or holder ~= was_holder then
+		if was_shown.writing and not m.writing and view.has(WRITE) then
+			ui.layer(WRITE, "hidden")
+		end
 		if not m.sheet and was_shown.sheet then
 			let_go(ui, "sheet" .. sheets)
 		end

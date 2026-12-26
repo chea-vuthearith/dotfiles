@@ -15,6 +15,7 @@ wait 100
 key Space
 expect-node ".menu-row[aria-label='Work on it together with a worker']"
 key w
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "This is the pair of dot-4"
 plugins run previous_tab
 plugins run plugin.beads-board.open
@@ -23,6 +24,7 @@ wait 300
 key Space
 expect-node ".menu-row[aria-label='Go on working on it together']"
 key w
+expect-node "body:not(:has(.veil.back))"
 expect "This is the pair of dot-4"
 plugins run plugin.beads-board.open
 expect-node ".card.sel"
@@ -35,5 +37,6 @@ expect-node ".card.sel[aria-label='Sort tickets by last reply']"
 wait 100
 key Space
 key w
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "shop-8 cannot be opened"
 expect "Enter closes this pane."

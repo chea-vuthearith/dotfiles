@@ -1,0 +1,15 @@
+# A window of 90 columns has no list beside the editor.
+size 740 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key Space
+expect-node ".menu-row"
+key i
+expect-node "body:not(:has(.veil.back))"
+expect "Saw this on someone's setup."
+wait 500
+expect-node "body:not(:has(.beside))"
+shot narrow
