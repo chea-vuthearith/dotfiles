@@ -42,6 +42,13 @@
     };
     # replaces the config.yml gh wrote by hand (same settings)
     xdg.configFile."gh/config.yml".force = true;
+    # Merge driver for merge, rebase and cherry-pick: settles conflicts git only sees because two sides
+    # touched the same lines (imports, reformatting). The rest stay conflicts, shown with their base (diff3).
+    programs.mergiraf = {
+      enable = true;
+      enableGitIntegration = true;
+      enableJujutsuIntegration = false;
+    };
     programs.git = {
       enable = true;
       lfs.enable = true;
@@ -71,10 +78,7 @@
           tool = "nvimdiff";
         };
         difftool.prompt = false;
-        merge = {
-          tool = "nvimdiff";
-          # conflictstyle = "zdiff3";
-        };
+        merge.tool = "nvimdiff";
         mergetool = {
           nvimdiff = {
             layout = "LOCAL,REMOTE / MERGED";
