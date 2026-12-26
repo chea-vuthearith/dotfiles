@@ -848,6 +848,14 @@ local KEYS: { [string]: (s: State) -> () } = {
 			set_mode(s, { kind = "card", id = card.id })
 		end
 	end,
+	enter = function(s)
+		local card = selected(s)
+		if card and card.planner and s.inside then
+			act(s, card, "o")
+		else
+			board.press(s, "enter")
+		end
+	end,
 	o = new_idea,
 	t = function(s)
 		set_mode(s, { kind = "quick" })
@@ -1209,6 +1217,14 @@ function actions.write(s: State)
 	local card = selected(s)
 	if card then
 		act(s, card, "c")
+	end
+end
+
+function actions.planner(s: State)
+	clicked(s)
+	local card = selected(s)
+	if card then
+		act(s, card, "o")
 	end
 end
 

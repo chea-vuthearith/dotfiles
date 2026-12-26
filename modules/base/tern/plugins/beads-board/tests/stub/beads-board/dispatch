@@ -29,7 +29,7 @@ MOVES = {
 def card(id, column, repo, title, desc="", **more):
     empty = {"red": None, "wait": None, "waits_for": [], "review": None, "tags": [], "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
-    made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
+    made |= {"planner_pane": None, "planner": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
 
 
@@ -85,7 +85,7 @@ CARDS = [
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
     card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
-         planner_pane="elsewhere:7"),
+         planner_pane="elsewhere:7", planner={"host": "elsewhere", "state": None}),
     card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
          red="3 comments wait for your answer", tags=["feedback 1"], items=[
              item("tester", "Form is lost when the phone restarts", "Right, I could repeat it", "Fix: save the form before sending"),
@@ -130,6 +130,15 @@ def new_id(board, start):
     return f"{start}-{same + 1}" if same else start
 
 
+def plans(board, state, id="shop-2"):
+    """The planner of the card, and of those it took, works, waits for the user or is gone."""
+    pane = next(c for c in board["cards"] if c["id"] == id)["planner_pane"]
+    for c in board["cards"]:
+        if pane and c["planner_pane"] == pane:
+            c["planner"] = state and {"host": pane.split(":")[0], "state": state}
+            c["red"] = "Answer the planner" if state == "waiting" else None
+
+
 def apply(board, order):
     """Does a command on the board and returns what it prints."""
     if isinstance(order, str):
@@ -150,7 +159,10 @@ def apply(board, order):
                 pane = next(c for c in board["cards"] if c["id"] == "shop-2")["planner_pane"]
                 c = next(c for c in board["cards"] if c["id"] == "dot-2")
                 c["planner_pane"], c["column"] = pane, "planning"
+                plans(board, "waiting")
                 derive(c)
+            case "plans" | "asks":
+                plans(board, "working" if order == "plans" else "waiting")
             case "memory":
                 board["workers"]["waits"] = "memory"
             case "rest" | "work":
@@ -256,7 +268,10 @@ def apply(board, order):
         case ["note", id, what, value]:  # from the panes below
             if what == "desc" and "fail" in value:
                 raise Refused("nothing is saved; the list is locked")
-            find(id)[what] = value
+            if what == "planner":
+                plans(board, value, id)
+            else:
+                find(id)[what] = value
             return ""
     sys.exit(f"the stub does not know {words}")
 
@@ -312,13 +327,16 @@ def pane(what, id):
     command("note", id, "planner_pane" if what == "plan" else "pair_pane", here)
     if what == "plan":
         command("note", id, "column", "planning")
+        command("note", id, "planner", "waiting")
     else:
         command("note", id, "agent", agent("you + worker", "together"))
     signal.signal(signal.SIGHUP, lambda *_: sys.exit())  # a closed tab
     try:
         input(f"This is the {what} of {id} ")
     finally:
-        if what == "pair":
+        if what == "plan":
+            command("note", id, "planner", None)
+        else:
             command("note", id, "agent", agent("you + worker", "together") | {"active": False})
 
 
@@ -356,6 +374,30 @@ def watch():
             apply(board, order)
             seen += 1
             print(json.dumps(board), flush=True)
+
+
+def follow_planner(id):
+    """Prints while the card has a planner, then returns; before it has one nothing is said."""
+    said = None
+    show = lambda line: print(json.dumps(line), flush=True)  # noqa: E731
+    while alive():
+        board = first()
+        for order in orders():
+            if order != "gone":
+                apply(board, order)
+        planner = next(c for c in board["cards"] if c["id"] == id)["planner"]
+        state = planner and planner["state"]
+        if state != said:
+            show({"worker": state and "planner", "state": state, "waiting": [], "new": said is None or state is None})
+            if said is None:
+                show({"who": "you", "text": "They want one dashboard on the first page"})
+                show({"who": "tool", "text": "grep  pinned"})
+                show({"who": "worker", "text": "Should a pin be **per user** or for the whole team?"})
+            elif state == "working":
+                show({"who": "you", "text": "Per user"})
+                show({"who": "worker", "text": "Then it goes with the other settings of the user."})
+            said = state
+        time.sleep(0.05)
 
 
 def follow(id):
@@ -399,6 +441,9 @@ def follow(id):
 match sys.argv[1:]:
     case ["watch"]:
         watch()
+    case ["follow", "shop-2" | "dot-2" as id]:
+        print(json.dumps({"worker": None, "state": None, "waiting": [], "new": True}), flush=True)
+        follow_planner(id)
     case ["follow", id]:
         follow(id)
     case ["plan" | "pair" | "edit" as what, id]:

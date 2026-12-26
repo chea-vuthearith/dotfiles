@@ -242,15 +242,16 @@ local function list(body: any, m: any)
 	end
 end
 
--- What its worker does, under the open card.
+-- What its worker or its planner does, under the open card.
 local function live_box(panel: any)
 	local node = box(panel, "live", "live-box")
 	local head = live.head
-	local active = card.agent ~= nil and card.agent.active
+	local plans = head.worker == "planner" -- as ../../../dispatcher/follow.py names it
+	local active = if plans then head.state == "working" else card.agent ~= nil and card.agent.active
 	if kit.memo(node, `{live_at} {active}`) then
 		return
 	end
-	worker(box(node, "head", "live-head"), "who", { name = head.worker, active = active })
+	worker(box(node, "head", "live-head"), "who", { name = if plans then "Planner" else head.worker, active = active })
 	local log = box(node, "log", "live-log", { follow = true, on = { scroll = log_scrolled } })
 	keys.live = log.key
 	for _, line in live.lines do
@@ -273,7 +274,11 @@ local function live_box(panel: any)
 		txt(said, "text", "live-said", text)
 		txt(said, "waits", "wait", "waits for the worker to wake")
 	end
-	if head.state ~= "finished" then
+	if plans then
+		local go = box(node, "go", "live-write", { on = { click = send("planner", "") } })
+		txt(go, "text", "", "Go to the planner")
+		txt(go, "key", "menu-key", "Enter")
+	elseif head.state ~= "finished" then
 		local write = box(node, "write", "live-write", { on = { click = send("write", "") } })
 		txt(write, "text", "", "Write to the worker")
 		txt(write, "key", "menu-key", "Space c")
@@ -283,16 +288,22 @@ end
 local function card_parts(parts: any, at: number?)
 	box(parts, "title", "panel-title", { text = card.title })
 	box(parts, "sub", "dim sub", { text = card.sub, ["aria-label"] = card.sub })
-	if card.agent or card.red or card.wait then
+	if card.agent or card.planner or card.red or card.wait then
 		local why = box(parts, "why", "why")
 		if card.agent then
 			worker(why, "agent", card.agent)
+		end
+		if card.planner then
+			worker(why, "planner", card.planner)
 		end
 		if card.red then
 			names(box(why, "red", "redtext"), card.red)
 		end
 		if card.wait then
 			names(box(why, "wait", "wait"), card.wait)
+		end
+		if card.also then
+			names(box(why, "also", "dim"), card.also)
 		end
 	end
 	if card.review then

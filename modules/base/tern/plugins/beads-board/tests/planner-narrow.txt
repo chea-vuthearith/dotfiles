@@ -1,0 +1,30 @@
+# A narrow window: the open card with its planner, and Enter to its tab.
+size 700 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Plan it with a planner']"
+key o
+expect "This is the plan of shop-2"
+plugins run previous_tab
+plugins run plugin.orders.takes
+plugins run plugin.beads-board.open
+expect-node ".card.sel[aria-label='Let users pin a dashboard'] .tag.asks"
+wait 300
+shot list
+key l
+expect-node ".inside .live-log .text"
+wait 300
+shot card
+click ".live-write"
+expect-node "body:not(:has(.veil.back))"
+expect "This is the plan of shop-2"

@@ -6,9 +6,13 @@ parent. moves() has every move the user may make. Metadata read here and written
 """
 
 import json
+import os
 import re
+import threading
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from dispatcher import (
     DEPLOY_REPO,
@@ -55,6 +59,8 @@ ON_GITHUB = {  # values of `review` that the user has to act on
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
 }
 NO_EDIT = "A worker already works from this text"
+ANSWER_PLANNER = "Answer the planner"  # red without a message: the planner asks in its own pane
+TAIL = 256 * 1024  # bytes of a transcript that hold its last message
 WORKING = ("open", "in_progress", "blocked")
 PUT_AWAY = ("deferred", "dropped")
 
@@ -63,8 +69,9 @@ def board():
     """Every card in the order of the board, the lists that could not be read, the profiles whose dispatcher is stopped,
     the pause and the workers."""
     rows = lists(personal=True)
+    planners = Planners()
     with ThreadPoolExecutor(8) as pool:
-        read = list(pool.map(lambda name: read_list(name, rows[name]), rows))
+        read = list(pool.map(lambda name: read_list(name, rows[name], planners), rows))
     return {
         "cards": sorted((card for found, _, _ in read for card in found), key=lambda card: COLUMNS.index(card["column"])),
         "errors": [{"list": name, "error": error} for name, (_, _, error) in zip(rows, read, strict=True) if error],
@@ -93,11 +100,11 @@ def read_issues(name):
     return [json.loads(line) for line in sh("bd", f"@{name}", "export", timeout=30).splitlines()]
 
 
-def read_list(name, row):
+def read_list(name, row, planners):
     """Its cards, how many workers run on them, and why it could not be read."""
     try:
         issues = read_issues(name)
-        return cards(name, row, issues), sum(meta(issue).get("state") == "running" for issue in issues), None
+        return cards(name, row, issues, planners), sum(meta(issue).get("state") == "running" for issue in issues), None
     except CommandError as error:
         return [], 0, str(error)
 
@@ -109,7 +116,8 @@ def top(issue, known):
     return issue["id"]
 
 
-def cards(name, row, issues):
+def cards(name, row, issues, planners=None):
+    planners = planners or Planners()
     known = with_others(name, {issue["id"]: issue for issue in issues})
     home = {issue["id"]: top(issue, known) for issue in issues}
     children = defaultdict(list)
@@ -117,7 +125,7 @@ def cards(name, row, issues):
         if home[key] != key:
             children[home[key]].append(known[key])
     order = lambda issue: (issue["priority"], issue["created_at"])  # noqa: E731
-    found = [card(name, row, known[key], sorted(children[key], key=order), known) for key in home if home[key] == key]
+    found = [card(name, row, known[key], sorted(children[key], key=order), known, planners) for key in home if home[key] == key]
     return [c for _, c in sorted(found, key=lambda pair: pair[0])]
 
 
@@ -130,13 +138,14 @@ def parent_id(issue):
     return next((d["depends_on_id"] for d in issue.get("dependencies") or [] if d["type"] == "parent-child"), None)
 
 
-def card(name, row, issue, children, known):
+def card(name, row, issue, children, known, planners=None):
     """The card, with its place inside its column."""
     m = meta(issue)
     place = column(issue, children, known)
+    planner = (planners or Planners()).of(m["planner_pane"]) if place == "planning" and m.get("planner_pane") else None
     own = own_column(issue, place)
     profile = wanted_profile(issue, row)
-    red = needs_user(issue, children, place, known)
+    red = needs_user(issue, children, place, known, planner)
     wait = waits(issue, children, place, known, profile)
     holding_it = [*dropped_needs(issue, children, place, known), *needs(issue, children, place, known)]
     pr = m.get("pr")
@@ -173,12 +182,84 @@ def card(name, row, issue, children, known):
         "repeat": m.get("repeat"),
         "no_edit": NO_EDIT if place in ("in_progress", "blocked") else None,  # why its text can't be changed
         "planner_pane": m.get("planner_pane"),
+        "planner": planner,  # of a card in planning: its host, and its state when that is this host
         "pair_pane": m.get("pair_pane"),
         "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
         "profiles": PROFILES if issue["issue_type"] == "epic" and name != "personal" else [],  # what it may be set to
     }
     made["moves"] = moves(made, own)
     return (0 if red else 2 if wait else 1, issue["priority"], issue["created_at"]), made
+
+
+class Planners:
+    """The omp sessions in the panes of this host. Tern is asked once, when the first card needs it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.panes = None
+
+    def of(self, pane):
+        """`planner` of a card with this `planner_pane`; None when nothing plans there any more."""
+        host = pane.rpartition(":")[0]
+        if not is_here(pane):
+            return {"host": host, "state": None}
+        found = self.session(pane)
+        return found and {"host": host, "state": found[0]}
+
+    def session(self, pane):
+        """The state and the transcript of the omp in a pane of this host."""
+        with self.lock:
+            if self.panes is None:
+                self.panes = read_panes()
+        found = self.panes.get(pane.rpartition(":")[2])
+        if not found:
+            return None
+        path = Path(found["omp_session_file"])
+        return planner_state(found["working"], path), path
+
+
+def is_here(pane):
+    return pane.rpartition(":")[0] == os.uname().nodename
+
+
+def read_panes():
+    # an ssh session has no XDG_RUNTIME_DIR, where tern's socket is
+    place = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    try:
+        panes = json.loads(sh("env", f"XDG_RUNTIME_DIR={place}", "tern", "inspect", "--json", timeout=5))["panes"]
+    except CommandError:  # no Tern runs here
+        return {}
+    return {str(pane["pane"]): pane for pane in panes if pane.get("omp_session_file")}
+
+
+def planner_state(working, path):
+    """Tern calls omp `working` also while a question is open in it, and for a moment not so between two of its steps."""
+    try:
+        with path.open("rb") as file:
+            size = file.seek(0, os.SEEK_END)
+            file.seek(max(0, size - TAIL))
+            lines = file.read().split(b"\n")[1 if size > TAIL else 0 : -1]
+        written = path.stat().st_mtime
+    except FileNotFoundError:  # nothing was said yet
+        return "working" if working else "waiting"
+    answered = set()
+    last = None
+    for line in reversed(lines):
+        if b'"role":"' not in line:
+            continue
+        message = json.loads(line).get("message") or {}
+        last = last or message.get("role")
+        if message.get("role") == "toolResult":
+            answered.add(message["toolCallId"])
+        elif message.get("role") == "assistant":
+            calls = [part for part in message["content"] if part["type"] == "toolCall"]
+            if any(call["name"] == "ask" and call["id"] not in answered for call in calls):
+                return "waiting"
+            break
+        elif message.get("role") == "user":
+            break
+    between = last in ("toolResult", "user") and time.time() - written < 1
+    return "working" if working or between else "waiting"
 
 
 def machines(name, row, issue, place):
@@ -301,7 +382,7 @@ def still_needed(children, place, known):
     return [c for c in children if c["id"] in needed]
 
 
-def needs_user(issue, children, place, known):
+def needs_user(issue, children, place, known, planner):
     if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
         return "Approve the plan for the feedback"
     if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
@@ -321,6 +402,8 @@ def needs_user(issue, children, place, known):
         if undone:
             return f"See why it is not done: {reason(undone) or 'no reason noted'}"
         return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
+    if planner and planner["state"] == "waiting":
+        return ANSWER_PLANNER
     return None
 
 

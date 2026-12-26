@@ -26,6 +26,8 @@ for _, what in
     "silent",
     "offline",
     "takes",
+    "plans",
+    "asks",
     "memory",
     "github",
     "limit",

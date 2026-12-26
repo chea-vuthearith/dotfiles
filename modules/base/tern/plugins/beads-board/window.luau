@@ -310,6 +310,9 @@ local DOES: { [string]: (value: string, about: string) -> () } = {
 	write = function()
 		actions.write(s)
 	end,
+	planner = function()
+		actions.planner(s)
+	end,
 	drop = function(id, column)
 		actions.drop(s, id, column)
 	end,

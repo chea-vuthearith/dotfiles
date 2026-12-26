@@ -30,7 +30,7 @@ export type Card = { [string]: any }
 -- What ./ui.luau scrolls after it has drawn: `reveal` a card, or `scroll` the open card or its worker.
 type Frame = { op: string, [string]: any }
 type Row = { version: number, same: string, row: any }
--- What the worker of the open card does, from `dispatch follow`.
+-- What the worker or the planner of the open card does, from `dispatch follow`.
 type Live = {
 	id: string,
 	head: any?, -- the worker, its state and what it has not read yet
@@ -229,6 +229,31 @@ local function pieces(text: string, waits_for: { { id: string, title: string } }
 	return out
 end
 
+-- What the planner of a card in planning does; of one on another host only that host is known.
+local function planner_text(card: Card): string?
+	local planner = card.planner
+	if not planner then
+		return nil
+	elseif planner.state == "working" then
+		return "planner working"
+	elseif planner.state == "waiting" then
+		return "planner waits for you"
+	end
+	return "planner on " .. planner.host
+end
+
+-- The other cards of the planner of `card`, as links.
+local function also_plans(s: State, card: Card): { Piece }?
+	local out: { Piece } = {}
+	for _, other in if card.planner then s.cards else {} do
+		if other.planner and other.id ~= card.id and other.planner_pane == card.planner_pane then
+			table.insert(out, { text = if #out == 0 then "also plans " else ", " })
+			table.insert(out, { text = other.title, id = other.id })
+		end
+	end
+	return if #out > 0 then out else nil
+end
+
 type Tag = { text: string, class: string, pieces: { Piece }? }
 local function tags_of(card: Card): { Tag }
 	local out: { Tag } = { { text = card.repo, class = "" } }
@@ -237,6 +262,10 @@ local function tags_of(card: Card): { Tag }
 	end
 	for _, tag in card.tags do
 		add(tag)
+	end
+	local planner = planner_text(card)
+	if planner then
+		add(planner, if card.planner.state == "waiting" then "asks" else nil)
 	end
 	if card.auto then
 		add("auto: " .. (card.auto.steps[#card.auto.steps] or ""))
@@ -752,8 +781,9 @@ local HELP = {
 	{ "gg G", "first, last card" },
 	{ "ctrl+d ctrl+u", "half a page down, up" },
 	{ "l Enter", "into the card" },
+	{ "Enter", "in an open card: to its planner" },
 	{ "h", "out of the card" },
-	{ "J K", "down, up in what its worker does" },
+	{ "J K", "down, up in what its worker or planner does" },
 	{ "]r [r", "next, previous card that needs you" },
 	{ "/", "find a card and go to it" },
 	{ "gd", "the card it waits for" },
@@ -861,7 +891,7 @@ local function card_model(s: State, card: Card): any
 	for _, comment in card.comments do
 		table.insert(comments, { who = comment.who, when = string.sub(comment.when or "", 1, 10) })
 	end
-	local agent = card.agent
+	local agent, planner = card.agent, planner_text(card)
 	return {
 		id = card.id,
 		title = card.title,
@@ -870,6 +900,8 @@ local function card_model(s: State, card: Card): any
 		wait = card.wait and pieces(card.wait, card.waits_for),
 		review = card.review,
 		agent = agent and { name = agent.name, active = agent.active },
+		planner = planner and { name = planner, active = card.planner.state == "working" },
+		also = also_plans(s, card),
 		desc = (card.desc or "") ~= "",
 		items = items,
 		tasks = tasks,
