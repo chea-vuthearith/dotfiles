@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests ../link.luau, its half in ../host.luau and the programs the popup opens (Space i, o and w) between two throwaway
 # Tern hosts on this machine, a (the "server") and b (the one that is looked at), with the stub `dispatch` and the real
-# omp. It takes four minutes, never touches the user's Tern and removes all it made. With DIR it leaves its shots there:
+# omp. It takes three minutes, never touches the user's Tern and removes all it made. With DIR it leaves its shots there:
 # bash modules/base/tern/plugins/beads-board/tests/two-hosts.sh [DIR]
 set -euo pipefail
 
@@ -83,6 +83,14 @@ said() {
     sleep 0.1
   done
   fail "nothing said '$2' within $1 seconds"
+}
+
+open_window() {
+  rm -f "$log" "$root/ctl.sock"
+  from=0
+  in_host window setsid tern serve --control "$root/ctl.sock" --out "$shots" >>"$root/window/log" 2>&1 </dev/null &
+  for _ in {1..600}; do [[ ! -S $root/ctl.sock ]] || break; sleep 0.1; done
+  ctl plugins load "$root/plugin"
 }
 
 on() { press shown; said 5 "shown $ip:${port[$1]}"; }
@@ -172,10 +180,7 @@ for dir in a b window; do echo '{"auto_update":false}' >"$root/$dir/settings.jso
 
 serve a
 serve b
-in_host window setsid tern serve --control "$root/ctl.sock" --out "$shots" >"$root/window/log" 2>&1 </dev/null &
-for _ in {1..600}; do [[ ! -S $root/ctl.sock ]] || break; sleep 0.1; done
-tern ctl --control "$root/ctl.sock" plugins load "$root/plugin" >/dev/null
-
+open_window
 press add-b
 sleep 2
 press trust-b
@@ -184,6 +189,15 @@ said 15 "b added"
 press watch
 said 15 "lost Open Switch host and trust the server first"
 press trust-a
+said 15 "board "
+
+# only the panes of the first window that a host sees have small ids
+ctl quit
+stop window || fail "the first window did not end"
+open_window
+press add-b
+said 15 "b added"
+press watch
 said 15 "board "
 on b
 
@@ -305,6 +319,9 @@ on a
 sleep 5
 ctl type '"jk in omp"'
 shows "jk in omp"
+pane=$(in_host a tern inspect --json | jq '.panes[] | select(.args | tostring | contains("bin/plan")) | .pane')
+((pane > 2 ** 32)) || fail "the pane $pane has a small id"
+[[ $(in_host a tern process "$pane" --json | jq -r .foreground.name) == omp ]] || fail "omp is not in the foreground of its pane"
 ctl shot omp
 in_list
 ctl key j

@@ -6,7 +6,7 @@ local link = require("./link")
 local programs = require("./dispatch")
 
 local LEAVE_MS = 140 -- --leave-modal of Tern, how long the popup takes to go
-local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
+local REMOTE = 2 ^ 44 -- the ids of panes of other hosts are above it
 local LIST = "beads-board.list" -- the block of ./host.luau
 local LIST_SHARE = 0.35
 local MIN_COLS = 100 -- of a tab with a list
@@ -30,9 +30,20 @@ local function quoted(word: string): string
 	return "'" .. string.gsub(word, "'", "'\\''") .. "'"
 end
 
--- Stays open when the program failed, so that its reason can be read.
+-- The id that a pane has on its own host. There it is a client * 2^32 + a count; of another host Tern gives this window
+-- the client * 2^20 + the count, plus a multiple of REMOTE. It has no call for this.
+local function own_id(pane: number): number
+	if pane < REMOTE then
+		return pane
+	end
+	local packed = pane % REMOTE
+	return packed // 2 ^ 20 * 2 ^ 32 + packed % 2 ^ 20
+end
+
+-- Stays open when the program failed, so that its reason can be read. With -m the program is the one in the foreground
+-- of the pane, by which `dispatch plan` and `tern-msg` know omp.
 local function command(argv: { string }): string
-	local words = { "sh", "-c", quoted('"$@" || { printf "\\nEnter closes this pane. "; read -r _; }'), "sh" }
+	local words = { "sh", "-mc", quoted('"$@" || { printf "\\nEnter closes this pane. "; read -r _; }'), "sh" }
 	for _, word in argv do
 		table.insert(words, quoted(word))
 	end
@@ -53,7 +64,7 @@ local function show_pane(cx: WindowCx, where: string): string?
 		if own_name(host) == name then
 			connected = connected or host.state == "connected"
 			for _, pane in host.panes do
-				local found = if pane % HOST_IDS == tonumber(id) then cx.session:pane(pane) else nil
+				local found = if own_id(pane) == tonumber(id) then cx.session:pane(pane) else nil
 				if found then
 					for _, session in host.sessions do
 						for _, tab in cx.session:tabs() do
@@ -99,7 +110,7 @@ local function put_list(cx: WindowCx, pane: number, card: string): number?
 	if not host then
 		return nil
 	end
-	local args = { card, `{own_name(host)}:{pane % HOST_IDS}` }
+	local args = { card, `{own_name(host)}:{own_id(pane)}` }
 	local where = { target = pane, dir = "left", ratio = LIST_SHARE, focus = false }
 	local list = cx:new_block(LIST, args, "split", where :: any)
 	if columns(cx, cx.session:tab_of(pane) :: number, list) < MIN_COLS then
@@ -388,7 +399,7 @@ tern.on("focus", function(ev, cx)
 	local pane = cx.session:pane(ev.pane)
 	local host = if pane and pane.block == LIST then host_with(cx, ev.pane) else nil
 	if host then -- a block with a bundle gets no keys when its pane gets the focus: the bundle must take them
-		cx.hosts:send(host.id, { op = "focus", pane = ev.pane % HOST_IDS })
+		cx.hosts:send(host.id, { op = "focus", pane = own_id(ev.pane) })
 	end
 end)
 
