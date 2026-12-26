@@ -66,7 +66,7 @@ Each task is for a worker who has seen nothing else and gets it in one sitting:
 
 - The outcome, then the files to create or change with exact paths, then the functions, names and formats other tasks rely on.
 - What it takes from earlier tasks. Add those as `--deps` too.
-- `check`: the exact command that proves it, and what it prints when it passes. Join several with a plain `&&`, without `cd`, variables, pipes or brackets: then a command that several tasks name runs only once before the merge.
+- `check`: only the exact command that proves it, no words around it. It runs as written before the merge and passes when it exits 0; what it should print goes in the acceptance criteria. Join several with a plain `&&`, without `cd`, variables, pipes or brackets: then a command that several tasks name runs only once before the merge.
 - No "add error handling", "similar to task 2" or "to be decided". Write the content, or ask the user now.
 - Something unproven (a device, a vendor format, an outside API) is a task of its own that comes first.
 - The last task makes the proof: a demo video, an OpenReplay link for work features, and how to launch it.
