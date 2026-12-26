@@ -1,32 +1,32 @@
-# Search, one project, hidden columns.
+# One project with Tab, hidden columns, next red card.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
-key /
-type "sort"
-plugins expect "Enter first match"
-key Enter
-plugins expect "waits for: Sort tickets by last reply"
-key n
-plugins expect "Checks are green."
+expect-node ".card.sel"
 wait 300
-shot search
-key r
-plugins expect "1 needs you"
-key r
-plugins expect "4 need you"
-key G
+key Tab
+expect-node ".tab.on:nth-child(2)"
+expect-node ".card.sel"
+key Shift+Tab
+expect-node ".tab.on:nth-child(1)"
+key Shift+Tab
+expect-node ".tab.on:nth-child(5)"
+key j
+wait 300
+shot project
+key Tab
+expect-node ".tab.on:nth-child(1)"
 key .
-key G
-plugins expect "Dropped  ·  shop"
+key Shift+g
+expect-node ".sec:last-child .card.sel"
 wait 300
 shot hidden
 key g
 key g
 key ]
 key r
-plugins expect "Runs out in January."
+expect-node ".card.sel[aria-label='Renew the domain']"
 key [
 key r
-plugins expect "Look at the result"
+expect-node ".sec:nth-child(9) .card.sel.red"

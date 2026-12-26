@@ -1,27 +1,67 @@
-# o: a new idea, first for the project of the pane he came from (this repo), then another, with a text of more lines.
+# o: a new idea for the project that is shown, else of the folder behind the popup, else another with Tab. Then its card is selected.
+# Alt+Enter makes it a card in Mine.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
 key o
-plugins expect "New idea"
-type "Louder bell"
-plugins expect "Project: dotfiles"
-key Tab
-plugins expect "Project: logger"
+expect-node ".board-sheet[aria-label='New idea']"
+expect-node ".sheet-key[aria-label='dotfiles']"
 wait 300
-shot field
+shot empty
+type "Louder"
+key Tab
+expect-node ".tn-pk"
+type "logger"
+key Enter
+expect-node ".sheet-key[aria-label='logger']"
+expect-node ".sheet-field:focus"
+type " bell"
 key Shift+Enter
 type "Nobody hears it"
-key Control+s
-plugins expect "Added to logger"
-plugins expect "Nobody hears it"
-plugins expect "Todo  ·  logger"
-key o
-type "never mind"
+wait 300
+shot field
 key Escape
+expect-node ".app:not(:has(.menu))"
+expect-node "body:not(:has(.board-sheet))"
+expect-node ".foot [role=status][aria-label*='o opens it']"
+key j
 key o
-plugins expect "New idea"
+expect-node ".sheet-field:focus"
+wait 300
+shot kept
+key Tab
+expect-node ".tn-pk"
+type "logger"
+key Enter
+expect-node ".sheet-key[aria-label='logger']"
+key Enter
+expect-node ".foot [role=status][aria-label*='Added to logger']"
+expect-node ".sec:nth-child(1) .card.sel[aria-label='Louder bell']"
+wait 300
+shot sent
+key Shift+Tab
+expect-node ".tab.on:nth-child(5)"
+key o
+expect-node ".sheet-key[aria-label='shop']"
+wait 100
+type "Call the printer"
+key Shift+Enter
+type "before Friday"
+key Alt+Enter
+expect-node ".foot [role=status][aria-label*='In Mine on shop']"
+expect-node ".sec:nth-child(2) .card.sel[aria-label='Call the printer']"
+wait 300
+shot mine
+key Space
+key m
+key c
+expect-node ".foot [role=status][aria-label*='is now in Closed']"

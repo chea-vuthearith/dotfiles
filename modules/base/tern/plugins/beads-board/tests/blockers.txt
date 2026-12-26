@@ -1,0 +1,53 @@
+# The names after `waits for` go to that card, by click and with gd, in the list and in an open card. Ctrl+o comes back.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "pinned tickets"
+key Enter
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+wait 100
+key g
+key d
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+key g
+key d
+expect-node ".foot [role=status][aria-label='Waits for no other card']"
+key Control+o
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+wait 300
+shot one
+click ".card.sel .link[aria-label='Sort tickets by last reply']"
+expect-node ".app:not(.inside) .card.sel[aria-label='Sort tickets by last reply']"
+key Control+o
+key l
+click ".panel .link[aria-label='Sort tickets by last reply']"
+expect-node ".inside .panel[aria-label='Sort tickets by last reply']"
+key h
+key /
+expect-node ".tn-pk"
+type "disk is nearly"
+key Enter
+expect-node ".card.sel[aria-label='Warn when the disk is nearly full']"
+wait 100
+click .tab:nth-child(3)
+expect-node ".tab.on:nth-child(3)"
+expect-node ".card.sel[aria-label='Warn when the disk is nearly full']"
+wait 300
+shot two
+key g
+key d
+expect-node ".tn-pk input[placeholder='The cards it waits for']"
+wait 300
+shot which
+type "domain"
+key Enter
+expect-node ".card.sel[aria-label='Renew the domain']"
+expect-node ".tab.on:nth-child(4)"
+key Control+o
+expect-node ".card.sel[aria-label='Warn when the disk is nearly full']"
+expect-node ".tab.on:nth-child(3)"

@@ -1,14 +1,16 @@
 # A dispatcher that does not answer: the pause is on all the same, and the board goes on saying so.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 plugins run plugin.orders.silent
 wait 500
 key !
-plugins expect "Paused, ! to go on"
-plugins expect "No answer for 3 seconds"
-plugins expect "Paused, ! to go on"
-plugins expect "! go on"
+expect-node ".paused"
+wait 3500
+expect-node ".problem[aria-label*='No answer for 3 seconds']"
+expect-node ".paused"
 key !
-plugins expect "Let the workers go on?"
+expect-node ".menu[aria-label='Let the workers go on?']"

@@ -1,56 +1,27 @@
 --!strict
--- Opens the board in a tab, or jumps to it when it is open, also in another session (alt+w>b in base/tern.nix), and
--- opens panes for the board, which only a window can do.
+-- The board as a popup over whatever is shown (alt+w>b in base/tern.nix). Its state stays here while it is closed.
+local actions = require("./actions")
+local board = require("./board")
+local link = require("./link")
 local programs = require("./dispatch")
 
-local BLOCK = "beads-board.board"
+local LEAVE_MS = 140 -- --leave-modal of Tern, how long the popup takes to go
 local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
+local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
 
-local editors: { [number]: number } = {} -- pane of an editor -> pane of its board
+local open = false
+local mount = "" -- a new one each time, as the last one may still fade
+local mounts = 0
+local asking = 0 -- the last question in Tern's own menu; 0 when none is open
+local asked = 0
+local now: WindowCx -- of the event or answer that is being handled; one that is over does nothing
+local stop_watch: (() -> ())? = nil
+local stop_follow: (() -> ())? = nil
+local wait_follow: TimerHandle? = nil
 
-local function show(cx: WindowCx, pane: PaneInfo)
-	for _, tab in cx.session:tabs() do
-		if tab.id == pane.tab and tab.session ~= cx.sessions:current().id then
-			cx.sessions:switch(tab.session)
-		end
-	end
-	cx.layout:focus(pane.pane)
-end
-
--- `card`: the one to open on it.
-local function open_board(cx: WindowCx, card: string?): boolean
-	for _, pane in cx.session:panes() do
-		if pane.block == BLOCK and not pane.parked then
-			show(cx, pane)
-			for _, host in cx.hosts:list() do
-				if card and table.find(host.panes, pane.pane) then
-					cx.hosts:send(host.id, { show = card, pane = pane.pane % HOST_IDS }):next(function() end)
-				end
-			end
-			return true
-		end
-	end
-	if not cx:new_block(BLOCK, if card then { card } else nil, "tab") then
-		cx:toast("error", "This machine has no board")
-		return false
-	end
-	return true
-end
-
-tern.command({
-	id = "open",
-	title = "Open the board",
-	run = function(cx)
-		local from = cx.session:pane(cx.session:focused() or 0)
-		if not open_board(cx) then
-			return
-		end
-		if from and from.block ~= BLOCK then
-			-- for a new idea; a host without an answer changes nothing
-			cx.hosts:send(nil, { here = from.cwd }):next(function() end)
-		end
-	end,
-})
+local hide: () -> ()
+local draw: () -> ()
+local follow: () -> ()
 
 local function quoted(word: string): string
 	return "'" .. string.gsub(word, "'", "'\\''") .. "'"
@@ -65,53 +36,342 @@ local function command(argv: { string }): string
 	return table.concat(words, " ")
 end
 
--- `where`: HOST:PANE, with `here` for the host of the board.
-local function find_pane(cx: WindowCx, board: number, where: string): PaneInfo?
+-- What the machine calls itself; Tern names a remote host after its address.
+local function own_name(host: ManagedHost): string
+	local hops = if host.identity then host.identity.hops else {}
+	return if #hops > 0 then hops[#hops].host else host.name
+end
+
+-- Shows the pane of HOST:PANE, else says why not.
+local function show_pane(cx: WindowCx, where: string): string?
 	local name, id = string.match(where, "^(.*):(%d+)$")
+	local connected = false
 	for _, host in cx.hosts:list() do
-		if host.name == name or (name == "here" and table.find(host.panes, board)) then
+		if own_name(host) == name then
+			connected = connected or host.state == "connected"
 			for _, pane in host.panes do
-				if pane % HOST_IDS == tonumber(id) then
-					return cx.session:pane(pane)
+				local found = if pane % HOST_IDS == tonumber(id) then cx.session:pane(pane) else nil
+				if found then
+					for _, session in host.sessions do
+						for _, tab in cx.session:tabs() do
+							if tab.id == found.tab and tab.session == session then
+								cx.sessions:switch(session)
+							end
+						end
+					end
+					cx.layout:focus(pane)
+					return nil
 				end
 			end
 		end
 	end
-	return nil
+	return `It is open on {name or where}, `
+		.. (if connected then "in a pane that this window does not have" else "which this window is not connected to")
 end
 
-tern.route.link(function(link, cx)
-	local what, card, where = string.match(link.url, "^beads%-board:(%l+)/([%w._-]+)/?(.*)$")
-	if what == "show" and card then -- from a badge in a reply of omp (base/ai/omp/extensions/card-badges.ts)
-		open_board(cx, card)
-		return { handled = true }
-	end
-	local board = cx.session:pane(link.pane)
-	if not what or not card or not where or not board or board.block ~= BLOCK then -- also refuses such a link in a terminal
-		return nil
-	end
-	local open = if where ~= "" then find_pane(cx, link.pane, where) else nil
-	if open then
-		show(cx, open)
-	elseif what == "planner" then
-		cx:toast("info", "Its planner is in a pane this window does not have", where)
-	elseif what == "edit" then
-		local pane = cx.layout:split(link.pane, "right", { command = command({ programs.dispatch, "edit", card }) })
-		if pane then
-			editors[pane] = link.pane
+-- Where the user was when he opened an editor, by its pane.
+type Place = { session: number, pane: number?, card: string }
+local edits: { [number]: Place } = {}
+
+local function go_back(cx: WindowCx, place: Place)
+	for _, session in cx.sessions:list() do
+		if session.id == place.session then
+			cx.sessions:switch(place.session)
+			if place.pane and cx.session:pane(place.pane) then
+				cx.layout:focus(place.pane)
+			end
 		end
-	elseif what == "plan" or what == "pair" then
-		local argv = table.clone(programs[what])
-		table.insert(argv, card)
-		cx.layout:split(link.pane, "right", { command = command(argv) })
 	end
-	return { handled = true }
-end)
+end
+
+local PROGRAMS = {
+	edit = { programs.dispatch, "edit" },
+	plan = programs.plan,
+	pair = programs.pair,
+}
+
+local s: board.State
+
+-- Tern's menu takes the focus and gives it to nobody after it.
+local function ask(question: Awaitable<any>, done: (answer: any) -> ())
+	asked += 1
+	local me = asked
+	asking = me
+	question:next(function(answer, _, cx)
+		if asking ~= me then
+			return -- another question took its place
+		end
+		asking, now = 0, cx :: WindowCx
+		if not open then
+			return
+		end
+		if answer ~= nil then
+			done(answer)
+		end
+		if asking == 0 then
+			s.focus += 1
+		end
+		follow()
+		draw()
+	end)
+end
+
+s = board.new({
+	run = function(args, stdin, done)
+		link.run(now, args, stdin, function(status, out, err, cx)
+			now = cx
+			done(status, out, err)
+		end)
+	end,
+	after = function(ms, act)
+		local timer = tern.timer(ms, function(cx)
+			now = cx :: WindowCx
+			act()
+		end)
+		return function()
+			timer:cancel()
+		end
+	end,
+	draw = function()
+		draw()
+	end,
+	failed = function(why)
+		if not open then
+			now:toast("error", "The board could not do it", why)
+		end
+	end,
+	open = function(what, card, pane)
+		if pane then
+			local why = show_pane(now, pane)
+			if why then
+				return why
+			end
+		else
+			local server, why = link.server(now)
+			if not server then
+				return why
+			end
+			local argv = table.clone(PROGRAMS[what])
+			table.insert(argv, card)
+			local place = { session = now.sessions:current().id, pane = now.session:focused(), card = card }
+			local opened = now.hosts:terminal(server, { command = command(argv) })
+			if what == "edit" then
+				edits[opened] = place
+			end
+		end
+		hide()
+		return nil
+	end,
+	url = function(url)
+		now:open(url)
+	end,
+	copy = function(text)
+		now:copy(text)
+	end,
+	pick = function(question, done)
+		ask(now:pick(question :: any), done)
+	end,
+	prompt = function(question, done)
+		ask(now:prompt(question :: any), done)
+	end,
+})
+
+local function end_follow()
+	if wait_follow then
+		wait_follow:cancel()
+	end
+	if stop_follow then
+		stop_follow()
+	end
+	wait_follow, stop_follow = nil, nil
+	board.follow(s, nil)
+end
+
+-- Follows the worker of the selected card and no other. Called after everything that may select another one.
+function follow()
+	local card = board.selected(s)
+	local id = if card then card.id else nil
+	if (if s.live then s.live.id else nil) == id then
+		return
+	end
+	end_follow()
+	board.follow(s, id)
+	if id then
+		wait_follow = tern.timer(FOLLOW_MS, function(cx)
+			wait_follow = nil
+			stop_follow = link.follow(cx :: WindowCx, id, function(entries)
+				board.said(s, entries)
+				draw()
+			end, function(why)
+				board.unheard(s, why)
+				draw()
+			end)
+		end)
+	end
+end
+
+local function closed()
+	open = false
+	if stop_watch then
+		stop_watch()
+		stop_watch = nil
+	end
+	end_follow()
+	actions.closed(s)
+end
+
+function hide()
+	if open then
+		local last = actions.model(s)
+		last.leaving = true
+		closed()
+		local gone = mount
+		tern.ui.update(gone, last)
+		tern.timer(LEAVE_MS, function()
+			tern.ui.unmount(gone)
+		end)
+	end
+end
+
+-- The popup has the keys until it is gone, unless the pane under it takes them.
+local function leave()
+	local under = now.session:focused()
+	hide()
+	if under then
+		now.layout:focus(under)
+	end
+end
+
+local DOES: { [string]: (value: string, about: string) -> () } = {
+	press = function(key)
+		if actions.press(s, key) then
+			leave()
+		end
+	end,
+	hide = leave,
+	text = function(text, key)
+		actions.typed(s, key, text)
+	end,
+	pick = function(id)
+		actions.pick(s, id)
+	end,
+	item = function(at)
+		actions.pick_item(s, tonumber(at) :: number)
+	end,
+	repo = function(repo)
+		actions.pick_repo(s, repo)
+	end,
+	jump = function(id)
+		actions.jump(s, id)
+	end,
+	leave = function()
+		actions.leave(s)
+	end,
+	write = function()
+		actions.write(s)
+	end,
+	drop = function(id, column)
+		actions.drop(s, id, column)
+	end,
+}
+
+-- What a mount tells: `key` is the version of the board it was drawn after, and what it is about.
+local function told(ev: any, cx: WindowCx)
+	now = cx
+	local version, about = string.match(ev.key, "^(%d+) (.*)$")
+	board.drawn(s, tonumber(version) :: number)
+	local does = DOES[ev.ev]
+	if does then
+		does(ev.value, about :: string)
+		if open then
+			follow()
+			draw()
+		end
+	end
+end
+
+function draw()
+	if not open then
+		return
+	end
+	tern.ui.update(mount, actions.model(s))
+end
+
+-- `card`: the one to open it on.
+local function show(cx: WindowCx, card: string?)
+	open, now = true, cx
+	mounts += 1
+	mount = "board" .. mounts
+	local under = cx.session:pane(cx.session:focused() or 0)
+	s.here = if under then under.cwd or "" else ""
+	board.opened(s)
+	if card then
+		actions.visit(s, card)
+	end
+	tern.ui.mount(mount, {
+		ui = "board",
+		slot = "overlay.panel", -- the bundle makes a layer of its own, as Tern closes a mount in `overlay.modal` at once
+		model = actions.model(s),
+		event = told,
+		closed = function(reason, why, cx)
+			now = cx
+			closed()
+			if reason == "failed" then
+				cx:toast("error", "The board stopped", why)
+			end
+		end,
+	})
+	follow()
+	stop_watch = link.watch(cx, function(cards, cx)
+		now = cx
+		actions.got(s, cards)
+		follow()
+		draw()
+	end, function(why)
+		board.lose(s, why)
+		draw()
+	end)
+end
 
 tern.on("pane_closed", function(ev, cx)
-	local board = editors[ev.pane]
-	editors[ev.pane] = nil
-	if board and cx.session:pane(board) then
-		cx.layout:focus(board)
+	local place = edits[ev.pane]
+	edits[ev.pane] = nil
+	if not place or open then
+		return
 	end
+	go_back(cx, place)
+	if s.sel ~= place.card then
+		board.show(s, place.card)
+	end
+	show(cx)
+end)
+
+tern.command({
+	id = "open",
+	title = "Open or close the board",
+	run = function(cx)
+		if open then
+			now = cx
+			leave()
+		else
+			show(cx)
+		end
+	end,
+})
+
+-- From a badge in a reply of omp (base/ai/omp/extensions/card-badges.ts).
+tern.route.link(function(link, cx)
+	local card = string.match(link.url, "^beads%-board:show/([%w._-]+)$")
+	if not card then
+		return nil
+	end
+	if open then
+		now = cx
+		actions.visit(s, card)
+		follow()
+		draw()
+	else
+		show(cx, card)
+	end
+	return { handled = true }
 end)

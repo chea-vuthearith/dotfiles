@@ -1,12 +1,43 @@
-# 200 cards.
+# 200 cards: gg from the middle shows the first card and the name of its column.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.orders.many
 plugins run plugin.beads-board.open
-plugins expect "Card number 199"
-key G
-key k
-key ?
-plugins expect "half a page down, up"
+expect-node ".card.sel"
+wait 300
+key Shift+g
+expect-node ".card.sel[aria-label='Card number 199']"
 wait 300
 shot end
+key {
+key {
+expect-node ".card.sel[aria-label='Card number 0']"
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+key Control+d
+expect-node ".card.sel[aria-label='Card number 60']"
+wait 300
+shot middle
+key g
+key g
+expect-node ".card.sel[aria-label='Card number 0']"
+wait 300
+shot first
+# a new idea made from the last card is selected and in sight
+key Shift+g
+expect-node ".card.sel[aria-label='Card number 199']"
+key o
+expect-node ".sheet-field:focus"
+type "Far away"
+key Enter
+expect-node ".card.sel[aria-label='Far away']"
+wait 300
+shot idea

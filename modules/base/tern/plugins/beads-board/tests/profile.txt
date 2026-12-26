@@ -1,24 +1,36 @@
-# Space p: the profile of omp, and back to that of the project.
+# Space p: the profile of omp in Tern's menu, and back to that of the project.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "ticket list"
 key Enter
-plugins expect "profile default"
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
+expect-node ".sub[aria-label*='profile default']"
 key Space
 key p
-plugins expect "this counts from the next start"
+expect-node ".tn-pk input[placeholder*='from the next start of its worker']"
 wait 300
 shot menu
-type "pers"
-key Enter
-plugins expect "shop  ·  profile personal"
-wait 300
-shot label
+key Escape
 key Space
 key p
+expect-node ".tn-pk"
+type "pers"
 key Enter
-plugins expect "Profile: As the project"
-plugins expect "shop  ·  profile default"
+expect-node ".foot [role=status][aria-label*='Profile: personal']"
+expect-node ".sub[aria-label*='shop  ·  profile personal']"
+key Space
+key p
+expect-node ".tn-pk"
+wait 300
+shot set
+type "as the"
+key Enter
+expect-node ".foot [role=status][aria-label*='Profile: As the project']"
+expect-node ".sub[aria-label*='shop  ·  profile default']"

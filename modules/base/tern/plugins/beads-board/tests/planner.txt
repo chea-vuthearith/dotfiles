@@ -1,33 +1,42 @@
-# Space o: a new planner beside a board on another host, then the way back to its pane; one in a pane that is elsewhere.
+# Space o: a new planner in a tab on the server while another host is shown, then the way back to its pane; one in a pane that is elsewhere.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 remote loopback kuro@other
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
 key Space
-plugins expect "Plan it with a planner"
+expect-node ".menu-row[aria-label='Plan it with a planner']"
 key o
 expect "This is the plan of shop-2"
 wait 300
 shot pane
 plugins run previous_tab
 plugins run plugin.beads-board.open
-key l
-plugins expect "Planning  ·  shop"
+expect-node ".sub[aria-label*='Planning  ·  shop']"
+wait 300
 key Space
-plugins expect "Go to its planner"
+expect-node ".menu-row[aria-label='Go to its planner']"
 key o
 expect "This is the plan of shop-2"
 plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "Dark mode"
 key Enter
+expect-node ".card.sel[aria-label='Dark mode for reports']"
+wait 100
 key Space
 key o
-key ?
-plugins expect "All keys"
+expect-node ".foot [role=status][aria-label*='It is open on elsewhere, which this window is not connected to']"
 wait 300
 shot elsewhere

@@ -1,0 +1,121 @@
+# A text that could not be sent stays when another one of its kind is written: ideas, quick tasks and comments. The stub
+# never answers the first try of a text with the word "late", which fails after 3 seconds.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key o
+expect-node ".sheet-field:focus"
+type "late idea A"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+key o
+expect-node ".sheet-field:focus"
+type "late idea B"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+wait 3500
+expect-node ".sheet-field:focus"
+wait 300
+shot both-failed
+key Escape
+expect-node "body:not(:has(.board-sheet))"
+expect-node ".foot [role=status][aria-label='Your text is kept, o opens it']"
+key Escape
+expect-node "body:not(:has(.plugin-mount .app))"
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key o
+expect-node ".sheet-field:focus"
+key Enter
+expect-node ".card.sel[aria-label='late idea B']"
+key o
+expect-node ".sheet-field:focus"
+key Enter
+expect-node ".card.sel[aria-label='late idea A']"
+key o
+expect-node ".sheet-field:focus"
+type "late idea C"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+key o
+expect-node ".sheet-field:focus"
+type "idea D"
+wait 3500
+expect-node ".foot [role=status][aria-label='Your text is kept, o opens it after this one']"
+shot failed-while-typing
+key Enter
+expect-node ".card.sel[aria-label='idea D']"
+key o
+expect-node ".sheet-field:focus"
+key Enter
+expect-node ".card.sel[aria-label='late idea C']"
+key o
+expect-node ".sheet-field:focus"
+wait 300
+shot nothing-left
+key Escape
+expect-node "body:not(:has(.board-sheet))"
+key t
+key t
+expect-node ".board-sheet[aria-label='Quick task, ends in review'] .sheet-field:focus"
+type "late review job"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+key t
+key d
+expect-node ".board-sheet[aria-label='Quick task, then merge and deploy'] .sheet-field:focus"
+type "late deploy job"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+wait 3500
+expect-node ".board-sheet[aria-label='Quick task, then merge and deploy'] .sheet-field:focus"
+key Enter
+expect-node ".card.sel[aria-label='late deploy job']"
+key t
+key t
+expect-node ".board-sheet[aria-label='Quick task, ends in review'] .sheet-field:focus"
+key Enter
+expect-node ".card.sel[aria-label='late review job']"
+expect-node ".foot [role=status][aria-label*='then review']"
+key /
+expect-node ".tn-pk"
+type "ticket list"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
+key Space
+key c
+expect-node ".sheet-field:focus"
+type "late comment one"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+key Space
+key c
+expect-node ".sheet-field:focus"
+type "late comment two"
+key Enter
+expect-node "body:not(:has(.board-sheet))"
+key j
+expect-node ".card.sel:not([aria-label='Faster search in the ticket list'])"
+wait 3500
+expect-node ".foot [role=status][aria-label='Your text is kept, Space c on Faster search in the ticket list opens it']"
+wait 300
+shot other-card
+key k
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+key Space
+key c
+expect-node ".sheet-field:focus"
+key Enter
+expect-node ".comment:nth-child(2)"
+key Space
+key c
+expect-node ".sheet-field:focus"
+key Enter
+expect-node ".comment:nth-child(3)"
+wait 300
+shot comments

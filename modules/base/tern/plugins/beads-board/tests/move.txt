@@ -1,40 +1,53 @@
 # Space m: the menu under the card, a move, a move to Blocked with its reason, and one that fails.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
 key Space
-plugins expect "Move it"
 key m
-plugins expect "not wanted any more"
+expect-node ".moves .menu-row[aria-label='Dropped']"
 wait 300
 shot menu
 key f
-plugins expect "is now in Deferred.  u undoes it"
-plugins expect "Deferred  ·  shop"
+expect-node ".foot [role=status][aria-label*='is now in Deferred.  u undoes it']"
+expect-node ".sub[aria-label*='Deferred  ·  shop']"
 key /
+expect-node ".tn-pk"
 type "ticket list"
 key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
 key Space
 key m
-plugins expect "something outside holds it"
-wait 300
-shot worker
+expect-node ".moves .menu-row[aria-label='Blocked']"
 key b
-plugins expect "What holds Faster search"
+expect-node ".tn-pk input[placeholder='What holds Faster search in the ticket list?']"
 type "fail please"
 key Enter
-plugins expect "the list is locked"
-plugins expect "In progress  ·  shop"
-plugins expect "fail please"
+expect-node ".problem[aria-label*='the list is locked']"
+expect-node ".sub[aria-label*='In progress  ·  shop']"
+expect-node ".tn-pk"
 wait 300
 shot failed
-key Control+w
-key Control+w
+key Meta+a
+key Delete
 type "the VPN is down"
 key Enter
-plugins expect "is now in Blocked"
-plugins expect "the VPN is down"
+expect-node ".foot [role=status][aria-label*='is now in Blocked']"
+expect-node ".sub[aria-label*='Blocked  ·  shop']"
+wait 300
+shot blocked
+key l
+key Space
+key m
+expect-node ".menu .menu-row[aria-label='In progress']"
+wait 300
+shot inside

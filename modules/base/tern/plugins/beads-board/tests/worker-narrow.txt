@@ -1,19 +1,22 @@
-# Below 100 columns the worker is shown only inside the card, and beside the list once the pane is wide.
+# The worker is shown inside the open card, and beside the list once the window is wide.
 size 700 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "ticket list"
 key Enter
 wait 300
+expect-node ".live-log .text"
+wait 300
 shot list
 key l
-plugins expect "is the search box."
 wait 300
 shot inside
 key h
 size 1500 900
-plugins expect "is the search box."
 wait 300
 shot wide

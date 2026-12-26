@@ -1,0 +1,46 @@
+# The actions with the mouse: the menu, its rows, a question, a project, a label and the field to a worker.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+click ".card[aria-label='Faster search in the ticket list']"
+expect-node ".live-write"
+click .live-write
+expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
+wait 100
+type "hello"
+click .sheet-key:nth-child(1)
+expect-node ".foot [role=status][aria-label*='Comment kept on the card']"
+click ".card[aria-label='Quiet start after a reboot']"
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+key j
+key k
+click .hint.can:nth-child(1)
+click ".menu-row[aria-label='Merge and deploy to the machines you choose']"
+click ".menu-row[aria-label='☐ laptop']"
+expect-node ".menu[aria-label='Merge #279 and deploy to laptop?']"
+click .hint.can:nth-child(2)
+expect-node ".app:not(:has(.menu))"
+key Space
+click ".menu-row[aria-label='Labels']"
+expect-node ".tn-pk"
+type "QA"
+key Enter
+expect-node ".card.sel .tag:nth-child(3)"
+wait 100
+key Escape
+wait 100
+key Space
+key m
+click ".moves .menu-row[aria-label='Deferred']"
+expect-node ".foot [role=status][aria-label*='is now in Deferred']"
+key k
+key j
+key o
+expect-node ".board-sheet"
+click ".sheet-key[aria-label]"
+expect-node ".tn-pk"
+wait 300
+shot project

@@ -1,46 +1,51 @@
-# Space a: ticking a step ticks those before it, unticking one those after it.
+# Space A: ticking a step ticks those before it, unticking one those after it.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "old build results"
 key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
 key Space
-key a
-plugins expect "☐ Approve"
-plugins expect "☐ Merge"
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Approve: start as soon as its plan is ready']"
 key d
-plugins expect "☑ Approve"
-plugins expect "☑ Merge"
-plugins expect "☑ Deploy"
+expect-node ".menu-row[aria-label='☑ Approve: start as soon as its plan is ready']"
+expect-node ".menu-row[aria-label='☑ Deploy: to the machines you choose']"
 wait 300
 shot ticks
 key m
-plugins expect "☐ Deploy"
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
+expect-node ".menu-row[aria-label='☐ Merge: when the agent review is good']"
 key m
 key Enter
-plugins expect "auto: merge  ·  profile default"
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
 key Space
-key a
-plugins expect "☑ Merge"
+key Shift+a
 key d
 key Enter
-plugins expect "Deploy it to"
+expect-node ".menu[aria-label='Deploy it to']"
 key l
-plugins expect "Merge it and deploy it to laptop without asking you again?"
+expect-node ".menu[aria-label='Merge it and deploy it to laptop without asking you again?']"
 key Enter
-plugins expect "auto: deploy laptop"
+expect-node ".sub[aria-label*='auto: deploy laptop']"
 key Space
+key Shift+a
 key a
-plugins expect "☑ Approve"
-key a
-plugins expect "☐ Deploy"
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
 key Enter
-plugins expect "auto: off"
+expect-node ".foot [role=status][aria-label*='auto: off']"
 key /
+expect-node ".tn-pk"
 type "Dark mode"
 key Enter
+expect-node ".card.sel[aria-label='Dark mode for reports']"
+wait 100
 key Space
-key a
-plugins expect "☑ Approve"
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Approve: start as soon as its plan is ready']"

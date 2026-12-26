@@ -209,7 +209,7 @@ class Pair(unittest.TestCase):
         self.assertIn(str(self.folder), args[4])
         shown = card(self.epic)
         self.assertEqual((shown["column"], shown["red"], shown["wait"], shown["pair_pane"]), ("in_progress", None, None, "here:7"))
-        self.assertEqual((shown["agent"]["name"], shown["agent"]["state"]), ("you + worker", "together"))
+        self.assertEqual((shown["agent"]["name"], shown["agent"]["state"], shown["agent"]["active"]), ("you + worker", "together", True))
         self.assertTrue(Path(shown["agent"]["transcript"]).exists())
         issue = show(self.epic)
         self.assertEqual((issue["status"], issue["metadata"]["state"]), ("in_progress", "together"))

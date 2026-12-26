@@ -1,26 +1,39 @@
-# Space l: labels in use, a new one, on and off.
+# Space l: a row of Tern's menu turns a label on or off, and it opens again until Escape. The last row asks for a new label.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "pin a dashboard"
 key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
 key Space
 key l
-plugins expect "Labels of Let users pin"
-type "big ship"
-plugins expect "New label: big ship"
+expect-node ".tn-pk input[placeholder='Labels of Let users pin a dashboard']"
+type "new label"
 key Enter
-plugins expect "✓"
+expect-node ".tn-pk input[placeholder='New label']"
+type "big ship"
+key Enter
+expect-node ".tn-pk input[placeholder='Labels of Let users pin a dashboard']"
+expect-node ".card.sel .tag:nth-child(2)"
 type "QA"
 key Enter
+expect-node ".card.sel .tag:nth-child(3)"
 wait 300
 shot labels
-key Escape
-key Space
-key l
 type "big"
 key Enter
+expect-node ".card.sel:not(:has(.tag:nth-child(3)))"
+wait 100
 key Escape
-plugins expect "Asked twice this month."
+wait 100
+key j
+key k
+expect-node ".card.sel[aria-label='Let users pin a dashboard'] .tag:nth-child(2)"
+wait 300
+shot after

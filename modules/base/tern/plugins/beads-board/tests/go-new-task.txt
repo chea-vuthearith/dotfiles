@@ -1,28 +1,33 @@
 # A task is added to a card in review while the board asks: the yes to the old question does nothing.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "by last reply"
 key Enter
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
 key Space
-plugins expect "Approve the result"
+expect-node ".menu-row[aria-label='Approve the result']"
 key g
-plugins expect "Take #412 out of draft for coworker review? It is not merged."
+expect-node ".menu[aria-label='Take #412 out of draft for coworker review? It is not merged.']"
 plugins run plugin.orders.task
-plugins expect "0 of 1"
+expect-node ".tasks"
 key Enter
-plugins expect "changed after the question"
-plugins expect "In review  ·  shop"
+expect-node ".problem[aria-label*='changed after the question']"
+expect-node ".sub[aria-label*='In review  ·  shop']"
 wait 300
 shot refused
 key Space
-plugins expect "Start the new tasks"
+expect-node ".menu-row[aria-label='Start the new tasks']"
 key g
-plugins expect "Start 1 new task: Index? Then the card comes back to In review."
+expect-node ".menu[aria-label='Start 1 new task: Index? Then the card comes back to In review.']"
 wait 300
 shot question
 key Enter
-plugins expect "shop-8 released"
-plugins expect "Open  ·  shop"
+expect-node ".foot [role=status][aria-label*='shop-8 released']"
+expect-node ".sub[aria-label*='Open  ·  shop']"

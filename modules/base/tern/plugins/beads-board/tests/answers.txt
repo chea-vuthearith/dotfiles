@@ -1,41 +1,57 @@
-# Inside a red card: change an answer, skip one, and Space g sends all of them with the go.
+# Answers a red card: change one, skip one, and Space g sends all of them with the go.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "feedback from testing"
 key Enter
-key l
-plugins expect "j k question"
-key i
-plugins expect "Fix: save the form before sending"
+expect-node ".card.sel[aria-label='Offline mode: feedback from testing']"
+wait 100
+key Space
+key a
+expect-node ".board-sheet[aria-label='Form is lost when the phone restarts']"
+wait 100
 type ", every time"
 key Enter
-plugins expect "before sending, every time"
+expect-node ".item-answer[aria-label='Fix: save the form before sending, every time']"
+expect-node ".foot [role=status][aria-label*='Space g sends it']"
 key j
+key Space
 key x
-plugins expect "Skipped"
+expect-node ".item.skip.on"
+expect-node ".item-answer[aria-label='Skipped']"
 wait 300
 shot changed
 key Space
-plugins expect "Send the answers and go: a worker may start"
+expect-node ".menu-row[aria-label='Send the answers and go: a worker may start']"
 key g
-plugins expect "Got: Fix: save the form before sending, every time"
-plugins expect "Skipped"
-plugins expect "Got: Delete them after 30 days"
-plugins expect "Open  ·  shop"
-plugins expect "is now in Open"
+expect-node ".comment:nth-child(3)"
+expect-node ".sub[aria-label*='Open  ·  shop']"
+expect-node ".foot [role=status][aria-label*='is now in Open']"
+wait 300
+shot sent
 key /
+expect-node ".tn-pk"
 type "new sensor"
 key Enter
+expect-node ".card.sel[aria-label='Read the new sensor']"
+wait 100
 key Space
 key g
-plugins expect "This question has no answer yet"
-key i
+expect-node ".foot [role=status][aria-label*='This question has no answer yet']"
+key Space
+key a
+expect-node ".board-sheet[aria-label='Which port is the sensor on?']"
+wait 100
 type "Port 3"
 key Enter
+expect-node ".item-answer[aria-label='Port 3']"
 key Space
 key g
-plugins expect "Got: Port 3"
-plugins expect "Sent 1 answer"
+expect-node ".foot [role=status][aria-label*='Sent 1 answer']"
+expect-node ".comment:nth-child(1)"
+expect-node ".app:not(:has(.item))"

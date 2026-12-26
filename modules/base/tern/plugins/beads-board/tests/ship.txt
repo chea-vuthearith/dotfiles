@@ -1,29 +1,35 @@
 # Space G: letters add up, the same letter takes one out, and it goes on by itself.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
-type "after a reboot"
+expect-node ".tn-pk"
+type "quiet start"
 key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
 key Space
-plugins expect "Merge and deploy to the machines you choose"
 key Shift+g
-plugins expect "☐ laptop"
+expect-node ".menu-row[aria-label='☐ laptop']"
 wait 300
 shot machines
 key s
 key d
 key l
 key d
-plugins expect "Merge #279 and deploy to server, laptop?"
+expect-node ".menu[aria-label='Merge #279 and deploy to server, laptop?']"
 wait 300
 shot question
-key Escape
-plugins expect "In review  ·  dotfiles"
+key h
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
 key Space
 key Shift+g
 key a
-plugins expect "Merge #279 and deploy to server, laptop, desktop?"
+expect-node ".menu[aria-label='Merge #279 and deploy to server, laptop, desktop?']"
 key Enter
-plugins expect "Shipped to server and laptop and desktop"
+expect-node ".foot [role=status][aria-label*='then main is deployed to server, laptop, desktop']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"

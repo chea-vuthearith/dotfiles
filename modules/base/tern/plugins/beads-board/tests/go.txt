@@ -1,39 +1,48 @@
 # Space g: a planned card is approved at once, one in review after a question.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "old build results"
 key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
 key Space
-plugins expect "Go: a worker may start"
+expect-node ".menu-row[aria-label='Go: a worker may start']"
 key g
-plugins expect "is now in Open"
-plugins expect "Open  ·  dotfiles"
+expect-node ".foot [role=status][aria-label*='is now in Open']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"
 key /
+expect-node ".tn-pk"
 type "by last reply"
 key Enter
-key Space
-plugins expect "Approve the result"
-key g
-plugins expect "Take #412 out of draft for coworker review? It is not merged."
-key Escape
-plugins expect "Checks are green."
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
 key Space
 key g
-plugins expect "Take #412 out of draft"
+expect-node ".menu[aria-label='Take #412 out of draft for coworker review? It is not merged.']"
+key h
+expect-node ".app:not(:has(.menu))"
+key Space
+key g
 wait 300
 shot question
 key Enter
-plugins expect "shop-8: #412 is out of draft"
-plugins expect "In review  ·  shop"
+expect-node ".foot [role=status][aria-label*='shop-8: #412 is out of draft']"
+expect-node ".sub[aria-label*='In review  ·  shop']"
 key /
-type "Quiet start"
+expect-node ".tn-pk"
+type "quiet start"
 key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
 key Space
 key g
-plugins expect "Merge #279 into main and close the card?"
+expect-node ".menu[aria-label='Merge #279 into main and close the card?']"
 key Enter
-plugins expect "dot-4: is being merged"
-plugins expect "Being merged"
+expect-node ".foot [role=status][aria-label*='dot-4: is being merged']"
+expect-node ".sub[aria-label*='Open  ·  dotfiles']"

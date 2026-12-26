@@ -1,0 +1,45 @@
+# tt, tm and td: a quick task that ends in review, merge or deploy, for the project that is shown or another one with Tab.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key Shift+Tab
+expect-node ".tab.on:nth-child(5)"
+key t
+expect-node ".menu-row[aria-label='Quick task, then merge and deploy']"
+wait 300
+shot menu
+key d
+expect-node ".board-sheet[aria-label='Quick task, then merge and deploy']"
+expect-node ".sheet-key[aria-label='shop']"
+wait 100
+type "Fix the footer"
+key Shift+Enter
+type "it is cut off"
+wait 300
+shot sheet
+key Enter
+expect-node ".foot [role=status][aria-label*='then merge (not deploy: user/shop is not one']"
+expect-node ".card.sel[aria-label='Fix the footer']"
+wait 300
+shot made
+key Tab
+key t
+key t
+expect-node ".board-sheet[aria-label='Quick task, ends in review']"
+key Tab
+expect-node ".tn-pk"
+wait 300
+shot projects
+type "dotf"
+key Enter
+expect-node ".sheet-key[aria-label='dotfiles']"
+expect-node ".sheet-field:focus"
+type "Louder"
+key Enter
+expect-node ".foot [role=status][aria-label*='user/dotfiles, then review']"
+key t
+key m
+expect-node ".board-sheet[aria-label='Quick task, then merge']"

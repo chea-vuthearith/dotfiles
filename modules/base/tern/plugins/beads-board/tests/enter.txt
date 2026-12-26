@@ -1,78 +1,98 @@
-# In a menu, Enter and the arrow keys are never one of its letters.
+# In a menu, Enter and the arrow keys are never one of its letters, and no letter does something to a card without Space.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
-key /
-type "after a reboot"
-key Enter
-# the Space menu: nothing is done, the labels (l) do not open
-key Space
-plugins expect "Merge and deploy to the machines you choose"
-key Enter
-key Space
-plugins expect "Merge and deploy to the machines you choose"
-key Right
+expect-node ".card.sel"
 wait 300
-plugins expect "In review  ·  dotfiles"
-shot space-menu
-# the menu of moves
+key /
+expect-node ".tn-pk"
+type "quiet start"
+key Enter
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Merge and deploy to the machines you choose']"
+key Enter
+expect-node ".app:not(:has(.menu))"
+key Space
+key Right
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
 key Space
 key m
-plugins expect "not wanted any more"
+expect-node ".moves .menu-row[aria-label='Dropped']"
 key Enter
-plugins expect "In review  ·  dotfiles"
-# Space G: Enter with nothing ticked does nothing
+expect-node ".app:not(:has(.moves))"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
 key Space
 key Shift+g
-plugins expect "☐ laptop"
+expect-node ".menu-row[aria-label='☐ laptop']"
 key Enter
 key Right
 key Left
 key Up
 key Down
+wait 400
+expect-node ".menu-row[aria-label='☐ server']"
+expect-node ".menu-row[aria-label='☐ laptop']"
+expect-node ".menu-row[aria-label='☐ desktop']"
 wait 300
-plugins expect "☐ server"
-plugins expect "☐ laptop"
-plugins expect "☐ desktop"
 shot machines
 key s
 key Right
 key Enter
-plugins expect "Merge #279 and deploy to server?"
+expect-node ".menu[aria-label='Merge #279 and deploy to server?']"
 wait 300
 shot question
-key Escape
-# Space a: the machine of before is ticked when deploy is chosen again, Enter keeps it
+key h
+expect-node ".app:not(:has(.menu))"
+key d
+key x
+key a
+key c
+key i
+key m
+key p
+key b
+key y
+key Shift+y
+key w
+key Shift+a
+wait 300
+expect-node ".app:not(:has(.menu))"
+expect-node ".card.sel[aria-label='Quiet start after a reboot']"
+expect-node ".sub[aria-label*='In review  ·  dotfiles']"
 key /
+expect-node ".tn-pk"
 type "old build results"
 key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
 key Space
-key a
-plugins expect "☐ Merge"
+key Shift+a
 key d
 key Enter
-plugins expect "Deploy it to"
+expect-node ".menu[aria-label='Deploy it to']"
 key s
 key Enter
-plugins expect "Merge it and deploy it to server without asking you again?"
+expect-node ".menu[aria-label='Merge it and deploy it to server without asking you again?']"
 key Enter
-plugins expect "auto: deploy server"
+expect-node ".sub[aria-label*='auto: deploy server']"
 key Space
-key a
-plugins expect "☑ Deploy"
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Deploy: to the machines you choose']"
 key d
-plugins expect "☐ Deploy"
+expect-node ".menu-row[aria-label='☐ Deploy: to the machines you choose']"
 key d
-plugins expect "☑ Deploy"
 key Enter
-plugins expect "☑ server"
+expect-node ".menu-row[aria-label='☑ server']"
 key Right
 key Down
+wait 400
+expect-node ".menu-row[aria-label='☑ server']"
+expect-node ".menu-row[aria-label='☐ laptop']"
 wait 300
-plugins expect "☑ server"
-plugins expect "☐ laptop"
 shot kept
 key Enter
-plugins expect "Merge it and deploy it to server without asking you again?"
-key Escape
+expect-node ".menu[aria-label='Merge it and deploy it to server without asking you again?']"

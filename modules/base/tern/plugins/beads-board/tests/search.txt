@@ -1,0 +1,76 @@
+# /: every card in Tern's menu, by title, id or project; the board goes to the chosen one and is never filtered. Ctrl+o goes back.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+wait 300
+shot all
+type "srtk"
+wait 300
+shot letters
+key Escape
+wait 100
+key j
+key k
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+expect-node ".tab.on:nth-child(1)"
+key /
+expect-node ".tn-pk"
+type "srtk"
+key Down
+key Down
+key Down
+key Enter
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+wait 100
+key /
+expect-node ".tn-pk"
+type "log-3"
+key Enter
+expect-node ".card.sel[aria-label='Read the new sensor']"
+wait 100
+key Tab
+key Tab
+key Tab
+expect-node ".tab.on:nth-child(4)"
+key /
+expect-node ".tn-pk"
+type "shop-10"
+key Enter
+expect-node ".card.sel[aria-label='Animated logo']"
+wait 100
+expect-node ".tab.on:nth-child(5)"
+expect-node ".sec:last-child .card.sel"
+wait 300
+shot dropped
+key l
+expect-node ".inside .panel[aria-label='Animated logo']"
+key /
+expect-node ".tn-pk"
+type "battery"
+key Enter
+expect-node ".inside .panel[aria-label='Show battery of my headphones in the bar']"
+expect-node ".tab.on:nth-child(2)"
+key Control+o
+expect-node ".inside .panel[aria-label='Animated logo']"
+expect-node ".tab.on:nth-child(5)"
+key h
+key Control+o
+expect-node ".tab.on:nth-child(4)"
+key Control+o
+expect-node ".tab.on:nth-child(3)"
+key Control+o
+expect-node ".tab.on:nth-child(2)"
+key Control+o
+expect-node ".tab.on:nth-child(1)"
+expect-node ".card.sel[aria-label='Read the new sensor']"
+key Control+o
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+key Control+o
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key Control+o
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"

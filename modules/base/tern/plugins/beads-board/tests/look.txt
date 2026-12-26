@@ -1,26 +1,23 @@
+# The list, an open card with questions, and the keys.
 size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
 wait 300
+expect-node ".need.redtext"
 shot board
 key }
 key }
 key }
 key l
-plugins expect "j k question"
 key j
+expect-node ".inside .item:nth-child(6).on"
 wait 300
 shot inside
 key h
-key G
-key Space
-plugins expect "Copy the link"
-wait 300
-shot actions
-key y
-plugins expect "Copied https://github.com/example/shop/pull/412"
 key ?
-plugins expect "half a page down, up"
+expect-node ".menu"
 wait 300
 shot help
+key ?

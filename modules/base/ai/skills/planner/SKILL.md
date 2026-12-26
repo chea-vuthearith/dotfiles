@@ -66,7 +66,7 @@ Each task is for a worker who has seen nothing else and gets it in one sitting:
 
 - The outcome, then the files to create or change with exact paths, then the functions, names and formats other tasks rely on.
 - What it takes from earlier tasks. Add those as `--deps` too.
-- `check`: the exact command that proves it, and what it prints when it passes. Join several with a plain `&&`, without `cd`, variables, pipes or brackets: then a command that several tasks name runs only once before the merge.
+- `check`: only the exact command that proves it, no words around it. It runs as written before the merge and passes when it exits 0; what it should print goes in the acceptance criteria. Join several with a plain `&&`, without `cd`, variables, pipes or brackets: then a command that several tasks name runs only once before the merge.
 - No "add error handling", "similar to task 2" or "to be decided". Write the content, or ask the user now.
 - Something unproven (a device, a vendor format, an outside API) is a task of its own that comes first.
 - The last task makes the proof: a demo video, an OpenReplay link for work features, and how to launch it.
@@ -120,6 +120,7 @@ Standing permissions ("always allowed in this repo") go in `AGENTS.local.md` in 
 - Status: `dispatch status` for what runs or waits, and `bd` (`bd epic status`, `bd children <epic>`, `bd show <id>`, `bd list -s mine`) and answer in a few plain lines. Do not answer from memory.
 - An idea: `bd create "<his words>" -s todo`, no questions.
 - Feedback on a feature: new tasks under its epic. If he asked for the change, release them at once with `dispatch go <epic>`; that also reopens a feature in review. Without new tasks, `dispatch go` on a feature in review means he looked and it is good: it merges the pull request or takes it out of draft, as the project is set. Only on his word, with `--yes`.
+- He wants a task changed that has started (in progress, blocked, or it was once): its worker already read the text, so `dispatch comment <card>`. Edit only tasks that have not started; their worker reads the text when it starts.
 - Urgent: priority 0 (`-p 0`). It takes the next free worker. "Urgent, now": also add the label `now`.
 - He wants a feature built on another omp profile than its project: `dispatch profile <epic> <name>`; `default` is a name too. `--clear` goes back to the project's, and without a name it shows the current one. Workers that run finish where they are; the next start follows. For a small job: `dispatch quick <finish> --profile <name> <text>`. For the whole project: `dispatch profile <list> <name>`.
 - He wants a message when a feature is finished: label `notify` on its epic. Without it, finished work waits in review silently.

@@ -1,0 +1,95 @@
+# Ctrl+o and Ctrl+i go back and forward through the jumps: cards, projects and whether the card was open. Tab stays Tab.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+wait 300
+key Control+o
+key Control+i
+expect-node ".tab.on:nth-child(1)"
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key /
+expect-node ".tn-pk"
+type "pinned tickets"
+key Enter
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+wait 100
+key g
+key d
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+key Tab
+expect-node ".tab.on:nth-child(2)"
+key Control+o
+expect-node ".tab.on:nth-child(1)"
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+key Control+o
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+key Control+o
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key Control+o
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key Control+i
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+key Control+i
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+expect-node ".tab.on:nth-child(1)"
+key Control+i
+expect-node ".tab.on:nth-child(2)"
+key Control+i
+expect-node ".tab.on:nth-child(2)"
+key Tab
+expect-node ".tab.on:nth-child(3)"
+key Control+o
+expect-node ".tab.on:nth-child(2)"
+key Control+o
+expect-node ".card.sel[aria-label='Sort tickets by last reply']"
+key k
+key k
+key j
+key Control+o
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+key g
+key g
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key Control+i
+expect-node ".tab.on:nth-child(1)"
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+key Control+o
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+key l
+key g
+key d
+expect-node ".inside .panel[aria-label='Sort tickets by last reply']"
+key h
+expect-node ".app:not(.inside) .card.sel[aria-label='Sort tickets by last reply']"
+key Control+o
+expect-node ".inside .panel[aria-label='Sort pinned tickets']"
+key Control+i
+expect-node ".app:not(.inside) .card.sel[aria-label='Sort tickets by last reply']"
+key g
+key g
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
+plugins run plugin.orders.github
+expect-node ".app:not(:has(.card[aria-label='Sort tickets by last reply']))"
+key Control+o
+expect-node ".inside .panel[aria-label='Sort pinned tickets']"
+key Control+i
+expect-node ".app:not(.inside) .card.sel[aria-label='Show battery of my headphones in the bar']"
+key o
+expect-node ".board-sheet"
+wait 100
+type "kept"
+key Control+o
+key Control+i
+expect-node ".board-sheet"
+key Escape
+expect-node ".app:not(:has(.board-sheet)) .card.sel[aria-label='Show battery of my headphones in the bar']"
+# Ctrl of a real window on Linux
+key Meta+o
+expect-node ".inside .panel[aria-label='Sort pinned tickets']"
+key Meta+i
+expect-node ".app:not(.inside) .card.sel[aria-label='Show battery of my headphones in the bar']"
+key ?
+wait 300
+shot help

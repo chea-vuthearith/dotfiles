@@ -1,52 +1,52 @@
-# Space a and Enter without another key changes nothing; where nothing can be allowed any more the menu only turns it off.
+# Space A and Enter without another key changes nothing; where nothing can be allowed any more the menu only turns it off.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+expect-node ".card.sel"
+wait 300
 key /
+expect-node ".tn-pk"
 type "old build results"
 key Enter
+expect-node ".card.sel[aria-label='Clean up old build results every week']"
+wait 100
 plugins run plugin.orders.merge
-plugins expect "auto: merge  ·  profile default"
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
 key Space
-key a
-plugins expect "☐ Approve"
-plugins expect "☑ Merge"
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Approve: start as soon as its plan is ready']"
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
 wait 300
 shot planned
 key Enter
-key Space
-plugins expect "Auto: how far it goes without you"
-key Escape
-plugins expect "auto: merge  ·  profile default"
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='auto: merge  ·  profile default']"
 key Space
 key m
 key f
-plugins expect "Deferred  ·  dotfiles  ·  auto: merge"
+expect-node ".sub[aria-label*='Deferred  ·  dotfiles  ·  auto: merge']"
 key Space
-key a
-plugins expect "☐ Off: here it can only be turned off, as a whole"
-plugins expect "☑ Merge"
+key Shift+a
+expect-node ".menu-row[aria-label='☐ Off: here it can only be turned off, as a whole']"
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
 wait 300
 shot only-off
 key Enter
+expect-node ".app:not(:has(.menu))"
 key Space
-plugins expect "Auto: how far it goes without you"
-key a
-plugins expect "☑ Merge"
+key Shift+a
+expect-node ".menu-row[aria-label='☑ Merge: when the agent review is good']"
 key o
-plugins expect "☑ Off"
-plugins expect "☐ Merge"
+expect-node ".menu-row[aria-label='☑ Off: here it can only be turned off, as a whole']"
+expect-node ".menu-row[aria-label='☐ Merge: when the agent review is good']"
 key o
-plugins expect "☐ Off"
+expect-node ".menu-row[aria-label='☐ Off: here it can only be turned off, as a whole']"
 key Enter
+expect-node ".app:not(:has(.menu))"
+expect-node ".sub[aria-label*='Deferred  ·  dotfiles  ·  auto: merge']"
 key Space
-plugins expect "Auto: how far it goes without you"
-key Escape
-plugins expect "Deferred  ·  dotfiles  ·  auto: merge"
-key Space
-key a
-plugins expect "☐ Off"
+key Shift+a
 key o
 key Enter
-plugins expect "auto: off"
+expect-node ".foot [role=status][aria-label*='auto: off']"

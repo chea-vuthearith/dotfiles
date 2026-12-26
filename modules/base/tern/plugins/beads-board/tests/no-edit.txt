@@ -1,0 +1,41 @@
+# Space i on a card whose work has started: no editor, but a menu that offers a comment, which its worker reads.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "ticket list"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
+key Space
+key i
+expect-node ".menu[aria-label='A worker already works from this text']"
+wait 300
+shot menu
+key h
+expect-node "body:not(:has(.menu))"
+key Space
+key i
+expect-node ".menu-row[aria-label='Write a comment instead']"
+key c
+expect-node ".board-sheet[aria-label='Comment on Faster search in the ticket list']"
+wait 300
+type "keep the old box"
+key Enter
+expect-node ".foot [role=status][aria-label*='Comment kept on the card']"
+expect-node ".live-log .text:last-child:nth-child(34)"
+wait 300
+shot read
+key /
+expect-node ".tn-pk"
+type "Update the desktop"
+key Enter
+expect-node ".card.sel[aria-label='Update the desktop']"
+wait 100
+key Space
+key i
+expect-node ".menu[aria-label='A worker already works from this text']"

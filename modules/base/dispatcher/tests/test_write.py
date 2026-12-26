@@ -350,6 +350,21 @@ class Write(unittest.TestCase):
         self.assertEqual(show(key).get("description", ""), "")
         self.assertEqual(list((dispatcher.STATES / "edits").iterdir()), [])
 
+    def test_edit_does_not_wait_for_a_dispatcher(self):
+        key = self.new("todo", "-d", "before")
+        pending = [dispatcher.RUNTIME / profile / "pending" for profile in dispatcher.PROFILES]
+        for path in pending:
+            path.unlink(missing_ok=True)
+        self.loop.listen()  # it takes the ring and never answers
+        try:
+            done = self.dispatch("edit", key, EDITOR=self.editor('echo new >"$2"'))
+        finally:
+            (dispatcher.RUNTIME / dispatcher.PROFILE / "ring").unlink()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(show(key)["description"], "new")
+        self.assertTrue(self.loop.events.empty(), "it asked the dispatcher and waited")
+        self.assertTrue(all(path.exists() for path in pending), "a dispatcher is not rung later")
+
     def test_edit_keeps_the_text_when_it_cannot_save(self):
         key = self.new("todo", "-d", "before")
         meanwhile = f'{shutil.which("bd", path=THROWAWAY / "bin")} @repo update {key} -d "from a planner" >/dev/null'
@@ -364,17 +379,20 @@ class Write(unittest.TestCase):
 
     # ------------------------------------------------ todo
 
-    def test_todo(self):
+    def test_todo_and_mine(self):
         long = "x" * 200
         for text, title, desc in (("- a $(x) 'b'", "- a $(x) 'b'", ""), (f"title\n\n{NASTY}\n", "title", NASTY), (long, long[:120], long)):
-            with self.subTest(title):
-                key = self.ok("todo", "repo", stdin=text).strip()
-                self.made.append(key)
-                made = card(key)
-                self.assertEqual((made["column"], made["title"], made["desc"]), ("todo", title, desc))
+            for status in ("todo", "mine"):
+                with self.subTest(title, status=status):
+                    key = self.ok(status, "repo", stdin=text).strip()
+                    self.made.append(key)
+                    made = card(key)
+                    self.assertEqual((made["column"], made["title"], made["desc"]), (status, title, desc))
+        self.assertEqual([m["to"] for m in card(self.made[1])["moves"]][:1], ["closed"])
         self.assertTrue(self.ok("todo", "personal", "buy", "milk").startswith("personal-"))
         self.assertIn("no list nowhere", self.refused("todo", "nowhere", "x"))
         self.refused("todo", "repo")
+        self.assertIn("no list nowhere", self.refused("mine", "nowhere", "x"))
 
     # ------------------------------------------------ tag
 
@@ -559,6 +577,9 @@ class Write(unittest.TestCase):
         key = self.ok("todo", "repo", f"title\n{NASTY}", **far).strip()
         self.made.append(key)
         self.assertEqual(card(key)["desc"], NASTY)
+        key = self.ok("mine", "repo", f"title\n{NASTY}", **far).strip()
+        self.made.append(key)
+        self.assertEqual((card(key)["column"], card(key)["desc"]), ("mine", NASTY))
         self.ok("tag", key, "+it's $(x)", **far)
         self.assertEqual(card(key)["tags"], ["it's $(x)"])
         self.ok("auto", epic, "approve", **far)

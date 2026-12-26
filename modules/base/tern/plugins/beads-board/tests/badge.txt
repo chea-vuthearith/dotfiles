@@ -1,0 +1,28 @@
+# The worker's name is green only while it works, in the list and in the open card, and the reason stands beside it.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "ticket list"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+wait 100
+expect-node ".card.sel .card-agent.live"
+expect-node ".why .card-agent.live"
+expect-node ".live-head .card-agent.live"
+wait 300
+shot active
+plugins run plugin.orders.rest
+expect-node ".card.sel .card-agent:not(.live)"
+expect-node ".why .card-agent:not(.live)"
+expect-node ".why .wait"
+expect-node ".live-head .card-agent:not(.live)"
+wait 300
+shot rest
+plugins run plugin.orders.work
+expect-node ".live-head .card-agent.live"
+expect-node ".card.sel .card-agent.live"

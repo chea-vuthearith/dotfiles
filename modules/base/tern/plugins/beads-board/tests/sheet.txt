@@ -1,0 +1,100 @@
+# The sheet for a longer text beside Tern's own prompt: one line, more lines, and at most half of the popup.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "new sensor"
+key Enter
+expect-node ".card.sel[aria-label='Read the new sensor']"
+wait 100
+key Space
+key m
+key b
+expect-node ".tn-pk"
+wait 300
+shot prompt
+key Escape
+wait 100
+key Space
+key c
+expect-node ".sheet-field:focus"
+wait 300
+shot one
+type "The first line"
+key Shift+Enter
+type "and a second one"
+wait 300
+shot two
+type "line 1 of a long idea"
+key Shift+Enter
+type "line 2 of a long idea"
+key Shift+Enter
+type "line 3 of a long idea"
+key Shift+Enter
+type "line 4 of a long idea"
+key Shift+Enter
+type "line 5 of a long idea"
+key Shift+Enter
+type "line 6 of a long idea"
+key Shift+Enter
+type "line 7 of a long idea"
+key Shift+Enter
+type "line 8 of a long idea"
+key Shift+Enter
+type "line 9 of a long idea"
+key Shift+Enter
+type "line 10 of a long idea"
+key Shift+Enter
+type "line 11 of a long idea"
+key Shift+Enter
+type "line 12 of a long idea"
+key Shift+Enter
+type "line 13 of a long idea"
+key Shift+Enter
+type "line 14 of a long idea"
+key Shift+Enter
+type "line 15 of a long idea"
+key Shift+Enter
+type "line 16 of a long idea"
+key Shift+Enter
+type "line 17 of a long idea"
+key Shift+Enter
+type "line 18 of a long idea"
+key Shift+Enter
+type "line 19 of a long idea"
+key Shift+Enter
+type "line 20 of a long idea"
+key Shift+Enter
+type "line 21 of a long idea"
+key Shift+Enter
+type "line 22 of a long idea"
+key Shift+Enter
+type "line 23 of a long idea"
+key Shift+Enter
+type "line 24 of a long idea"
+key Shift+Enter
+type "line 25 of a long idea"
+key Shift+Enter
+type "line 26 of a long idea"
+key Shift+Enter
+type "line 27 of a long idea"
+key Shift+Enter
+type "line 28 of a long idea"
+key Shift+Enter
+type "line 29 of a long idea"
+key Shift+Enter
+type "line 30 of a long idea"
+key Shift+Enter
+type "the end"
+wait 300
+shot long
+key Escape
+key Space
+key a
+expect-node ".board-sheet[aria-label='Which port is the sensor on?']"
+wait 300
+shot answer

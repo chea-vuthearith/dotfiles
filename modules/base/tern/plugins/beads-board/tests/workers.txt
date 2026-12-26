@@ -1,21 +1,24 @@
 # + and -: how many workers may run.
 size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "2 of 3 workers"
+expect-node ".card.sel"
+wait 300
+expect-node ".workers[aria-label='2 of 3 workers']"
 key -
 key -
-plugins expect "2 of 1 worker"
+expect-node ".workers[aria-label='2 of 1 worker']"
 key -
-plugins expect "At least 1 worker, ! stops all"
+expect-node ".foot [role=status][aria-label*='At least 1 worker, ! stops all']"
 key +
 key +
 key +
-plugins expect "2 of 4 workers"
+expect-node ".workers[aria-label='2 of 4 workers']"
 click .workers .tab:nth-child(2)
-plugins expect "2 of 3 workers"
+expect-node ".workers[aria-label='2 of 3 workers']"
 click .workers .tab:nth-child(3)
-plugins expect "2 of 4 workers"
+expect-node ".workers[aria-label='2 of 4 workers']"
 wait 300
 shot workers
 key +
@@ -25,14 +28,9 @@ key +
 key +
 key +
 key +
-plugins expect "At most 10 workers"
-plugins expect "2 of 10 workers"
+expect-node ".foot [role=status][aria-label*='At most 10 workers']"
+expect-node ".workers[aria-label='2 of 10 workers']"
 plugins run plugin.orders.memory
-plugins expect "2 of 10 workers, waiting for memory"
+expect-node ".workers[aria-label='2 of 10 workers, waiting for memory']"
 wait 300
 shot memory
-key ?
-plugins expect "let one more worker run, or one less"
-plugins expect "so more workers help when several features run"
-wait 300
-shot help
