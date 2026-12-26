@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from isolate import isolate
+
 HERE = Path(__file__).resolve().parent
-if "THROWAWAY" not in os.environ:
-    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
-    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+isolate()
 os.environ["DISPATCHER_PROFILE"] = "default"
 os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
 sys.path.insert(0, str(HERE.parent))
