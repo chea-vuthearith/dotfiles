@@ -24,6 +24,7 @@ local HIDDEN = { closed = true, dropped = true }
 
 local LINES = 200 -- of a worker that are shown
 local HALF_PAGE = 6 -- cards
+local PLACES = 100 -- that ctrl+o and ctrl+i remember
 
 export type Card = { [string]: any }
 -- What ./ui.luau scrolls after it has drawn: `reveal` a card, or `scroll` the open card or its worker.
@@ -55,6 +56,8 @@ export type Does = {
 }
 -- What `cx:pick` or `cx:prompt` takes.
 type Question = { placeholder: string, icon: string, action: string, items: { any }?, value: string? }
+-- Where the focus was. `id`: nil when no card was shown.
+type Place = { id: string?, repo: string?, show_hidden: boolean, inside: boolean }
 type Sent = { version: number, rows: { [string]: number }, cols: any?, card: Card?, live: Live? }
 export type State = {
 	does: Does,
@@ -99,7 +102,8 @@ export type State = {
 	texts: { [string]: string }, -- texts that were not sent, by the key of their mode
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
-	trail: { { id: string, repo: string?, show_hidden: boolean } }, -- for ctrl+o, the last one at the end
+	places: { Place }, -- for ctrl+o and ctrl+i, the newest at the end
+	place: number, -- where these keys are in `places`; behind its end after a jump
 	focus: number, -- grows when the bundle must take the focus back
 
 	versions: number, -- the last one given to a row, a line, a frame or a model
@@ -140,7 +144,8 @@ function board.new(does: Does): State
 		drafts = {},
 		texts = {},
 		sending = {},
-		trail = {},
+		places = {},
+		place = 1,
 		focus = 0,
 		versions = 0,
 		sent = nothing_sent(),
@@ -438,6 +443,43 @@ end
 
 -- ── the keys ───────────────────────────────────────────────────────────────
 
+local function here(s: State): Place
+	local card = selected(s)
+	return { id = if card then card.id else nil, repo = s.repo, show_hidden = s.show_hidden, inside = s.inside }
+end
+
+-- An open card is the same place as the closed one.
+local function same_place(a: Place, b: Place): boolean
+	return a.id == b.id and a.repo == b.repo and a.show_hidden == b.show_hidden
+end
+
+-- Adds a place at the end, or puts it over the last one when that is the same.
+local function remember(s: State, place: Place)
+	local last = s.places[#s.places]
+	if last and same_place(last, place) then
+		s.places[#s.places] = place
+		return
+	end
+	table.insert(s.places, place)
+	if #s.places > PLACES then
+		table.remove(s.places, 1)
+	end
+end
+
+-- Does what moves the focus further than one step, so that ctrl+o comes back.
+local function leap(s: State, move: () -> ())
+	local from = here(s)
+	move()
+	if same_place(from, here(s)) and (from.inside or not s.inside) then
+		return
+	end
+	for at = #s.places, s.place + 1, -1 do
+		s.places[at] = nil
+	end
+	remember(s, from)
+	s.place = #s.places + 1
+end
+
 local function seek(s: State, by: number, test: (Card) -> boolean)
 	for i = 1, #s.list do
 		local at = (s.at - 1 + by * i) % #s.list + 1
@@ -498,25 +540,41 @@ end
 
 -- Like `show`, and ctrl+o comes back.
 function board.jump(s: State, id: string)
-	local from = { id = s.sel, repo = s.repo, show_hidden = s.show_hidden }
 	s.note, s.help = nil, false
-	if not board.show(s, id) then
-		s.note = "This card is not on the board"
-	elseif from.id and from.id ~= id then
-		table.insert(s.trail, from :: any)
-	end
+	leap(s, function()
+		if not board.show(s, id) then
+			s.note = "This card is not on the board"
+		end
+	end)
 end
 
-local function go_back(s: State)
-	while #s.trail > 0 do
-		local from = table.remove(s.trail) :: any
-		if board.card_of(s, from.id) then
-			s.repo, s.show_hidden = from.repo, from.show_hidden
-			board.show(s, from.id)
-			return
-		end
+local function still_there(s: State, place: Place): boolean
+	if place.id then
+		return board.card_of(s, place.id) ~= nil
 	end
-	s.note = "No card to go back to"
+	return place.repo == nil or table.find(s.repos, place.repo) ~= nil
+end
+
+-- ctrl+o and ctrl+i: to the next place in that direction that is another one and still there.
+local function travel(s: State, by: number)
+	local now = here(s)
+	local at = s.place + by
+	while s.places[at] and (same_place(s.places[at], now) or not still_there(s, s.places[at])) do
+		at += by
+	end
+	local to = s.places[at]
+	if not to then
+		return
+	end
+	if by < 0 and s.place >= #s.places then
+		remember(s, now)
+	end
+	s.place = table.find(s.places, to) or 1
+	s.repo, s.show_hidden, s.inside = to.repo, to.show_hidden, to.inside
+	if not (to.id and board.show(s, to.id)) then
+		arrange(s)
+		reveal(s)
+	end
 end
 
 local function go_to_blocker(s: State)
@@ -580,6 +638,14 @@ local function next_project(s: State, by: number)
 	reveal(s)
 end
 
+local function leaps(move: (s: State) -> ()): (s: State) -> ()
+	return function(s)
+		leap(s, function()
+			move(s)
+		end)
+	end
+end
+
 local KEYS: { [string]: (s: State) -> () } = {
 	j = function(s)
 		step(s, 1, false)
@@ -593,21 +659,21 @@ local KEYS: { [string]: (s: State) -> () } = {
 	["ctrl+u"] = function(s)
 		step(s, -1, true)
 	end,
-	["}"] = function(s)
+	["}"] = leaps(function(s)
 		next_column(s, 1)
-	end,
-	["{"] = function(s)
+	end),
+	["{"] = leaps(function(s)
 		next_column(s, -1)
-	end,
-	gg = function(s)
+	end),
+	gg = leaps(function(s)
 		pick(s, 1)
-	end,
-	G = function(s)
+	end),
+	G = leaps(function(s)
 		pick(s, #s.list)
-	end,
-	l = function(s)
+	end),
+	l = leaps(function(s)
 		s.inside = selected(s) ~= nil
-	end,
+	end),
 	h = function(s)
 		s.inside, s.problem = false, nil
 		reveal(s)
@@ -618,21 +684,26 @@ local KEYS: { [string]: (s: State) -> () } = {
 	K = function(s)
 		board.frame(s, { op = "scroll", what = "live", by = -1, page = true })
 	end,
-	["]r"] = function(s)
+	["]r"] = leaps(function(s)
 		seek(s, 1, red)
-	end,
-	["[r"] = function(s)
+	end),
+	["[r"] = leaps(function(s)
 		seek(s, -1, red)
-	end,
+	end),
 	["/"] = search,
 	gd = go_to_blocker,
-	["ctrl+o"] = go_back,
-	tab = function(s)
+	["ctrl+o"] = function(s)
+		travel(s, -1)
+	end,
+	["ctrl+i"] = function(s)
+		travel(s, 1)
+	end,
+	tab = leaps(function(s)
 		next_project(s, 1)
-	end,
-	["shift+tab"] = function(s)
+	end),
+	["shift+tab"] = leaps(function(s)
 		next_project(s, -1)
-	end,
+	end),
 	["."] = function(s)
 		s.show_hidden = not s.show_hidden
 		arrange(s)
@@ -658,7 +729,7 @@ local HELP = {
 	{ "]r [r", "next, previous card that needs you" },
 	{ "/", "find a card and go to it" },
 	{ "gd", "the card it waits for" },
-	{ "ctrl+o", "back to the card you came from" },
+	{ "ctrl+o ctrl+i", "back, forward through your jumps" },
 	{ "Tab Shift+Tab", "next, previous project" },
 	{ ".", "show or hide Closed and Dropped" },
 	{ "Space", "what you can do with the card" },
@@ -698,25 +769,32 @@ function board.pick(s: State, id: string)
 	s.note, s.help = nil, false
 	for i, card in s.list do
 		if card.id == id then
-			if i == s.at then
-				s.inside = true
-			else
-				pick(s, i)
-			end
+			leap(s, function()
+				if i == s.at then
+					s.inside = true
+				else
+					pick(s, i)
+				end
+			end)
+			return
 		end
 	end
 end
 
 function board.pick_item(s: State, item: number)
 	s.note, s.help = nil, false
-	s.inside, s.item = true, item
+	leap(s, function()
+		s.inside, s.item = true, item
+	end)
 end
 
 function board.pick_repo(s: State, repo: string)
 	s.note = nil
-	s.repo = if repo ~= "" then repo else nil
-	arrange(s)
-	reveal(s)
+	leap(s, function()
+		s.repo = if repo ~= "" then repo else nil
+		arrange(s)
+		reveal(s)
+	end)
 end
 
 -- ── what is drawn ──────────────────────────────────────────────────────────

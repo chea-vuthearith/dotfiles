@@ -13,8 +13,11 @@ local PASS = 60 -- new cards in one pass: Tern gives up one that takes longer th
 local HOLDER = "app/keys"
 
 -- chord -> what ./actions.luau and ./board.luau call the key
-local CHORDS: { [string]: string } = { ["alt+w"] = "alt+w", ["ctrl+d"] = "ctrl+d", ["ctrl+u"] = "ctrl+u" }
-CHORDS["ctrl+o"] = "ctrl+o"
+local CHORDS: { [string]: string } = { ["alt+w"] = "alt+w" }
+for key in string.gmatch("duoi", ".") do
+	CHORDS["ctrl+" .. key] = "ctrl+" .. key
+	CHORDS["cmd+" .. key] = "ctrl+" .. key -- what a window on Linux calls Ctrl
+end
 for key in string.gmatch("abcdefghijklmnopqrstuvwxyz", ".") do
 	CHORDS[key] = key
 end

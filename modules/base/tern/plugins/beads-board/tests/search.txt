@@ -62,8 +62,15 @@ key h
 key Control+o
 expect-node ".tab.on:nth-child(4)"
 key Control+o
+expect-node ".tab.on:nth-child(3)"
+key Control+o
+expect-node ".tab.on:nth-child(2)"
+key Control+o
+expect-node ".tab.on:nth-child(1)"
+expect-node ".card.sel[aria-label='Read the new sensor']"
+key Control+o
 expect-node ".card.sel[aria-label='Sort tickets by last reply']"
 key Control+o
 expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
 key Control+o
-expect-node ".foot [role=status][aria-label='No card to go back to']"
+expect-node ".card.sel[aria-label='Show battery of my headphones in the bar']"
