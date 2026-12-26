@@ -639,6 +639,119 @@ class Changes(Case):
         self.adopt()
         self.refused(self.card(), f"is checked out in {REPO}")
 
+    # ------------------------------------------------ the next round of changes
+
+    def second(self):
+        """A card that went through one round and is in In review again, and its worktree."""
+        self.push(self.one)
+        self.github(pull_request(self.one))
+        self.adopt()
+        card = self.card()
+        return card, Path(self.end(card, self.release(card)))
+
+    def head(self, folder):
+        return dispatcher.git(folder, "rev-parse", "HEAD")
+
+    def stops(self, card, reason):
+        task = self.release(card)
+        self.assertEqual(self.loop.workers.jobs, {})
+        self.assertIn(reason, self.loop.refused[task][1])
+        return task
+
+    def starts(self, task):
+        self.round()
+        self.assertEqual((self.meta(task)["state"], len(self.loop.workers.jobs)), ("running", 1))
+
+    def test_again_with_a_commit_from_another_machine(self):
+        card, folder = self.second()
+        head = self.push(self.one)
+        self.starts(self.release(card))
+        self.assertEqual(self.head(folder), head)
+
+    def test_again_with_changes_that_are_not_committed(self):
+        card, folder = self.second()
+        head = self.head(folder)
+        (folder / "mine").write_text("the user's")
+        task = self.stops(card, f"{folder} has changes that are not committed")
+        self.assertEqual(((folder / "mine").read_text(), self.head(folder)), ("the user's", head))
+        bd("update", card, "--status", "planned")
+        self.round()
+        dispatcher.go(card, None, yes=True)
+        self.round()
+        self.assertEqual((self.loop.workers.jobs, self.head(folder)), ({}, head))
+        (folder / "mine").unlink()
+        self.starts(task)
+
+    def test_again_with_commits_that_are_not_pushed(self):
+        card, folder = self.second()
+        dispatcher.git(folder, "commit", "-q", "--allow-empty", "-m", "the user's")
+        head = self.head(folder)
+        task = self.stops(card, f"{folder} has commits that are not on GitHub")
+        self.assertEqual(self.head(folder), head)
+        dispatcher.git(folder, "push", "-q")
+        self.starts(task)
+        self.assertEqual(self.head(folder), head)
+
+    def test_again_with_all_tasks_taken_back(self):
+        card, folder = self.second()
+        (folder / "mine").write_text("the user's")
+        task = self.stops(card, f"{folder} has changes that are not committed")
+        bd("update", task, "--status", "dropped")
+        self.round()
+        self.assertIn("not committed", self.loop.refused[card][1])
+
+    def test_work_of_the_round_does_not_stop_it(self):
+        card, folder = self.second()
+        first = self.release(card)
+        next_one = bd("create", "The next", "--parent", card, "--silent")
+        dispatcher.git(folder, "commit", "-q", "--allow-empty", "-m", "a worker's")
+        (folder / "half").write_text("a worker's")
+        dispatcher.go(card, None, yes=True)  # also when he says once more how it ends
+        self.loop.workers.jobs.clear()
+        bd("update", first, *dispatcher.metadata(self.show(first), dict.fromkeys(("worker", "state", "since"))), "--status", "open", "--assignee", "")
+        self.starts(first)  # a crash: a fresh worker
+        self.loop.workers.jobs.clear()
+        bd("close", first, "--reason", "done")
+        bd("update", first, *dispatcher.metadata(self.show(first), dict.fromkeys(("worker", "state", "since"))))
+        self.starts(next_one)
+        self.loop.workers.jobs.clear()
+        bd("close", next_one, "--reason", "done")
+        bd("update", next_one, *dispatcher.metadata(self.show(next_one), dict.fromkeys(("worker", "state", "since"))))
+        self.starts(card)  # the review
+        self.assertEqual((folder / "half").read_text(), "a worker's")
+
+    def taken_back(self):
+        """The user stops a card while its worker has work that is not pushed and not committed."""
+        card, folder = self.second()
+        task = self.release(card)
+        dispatcher.git(folder, "commit", "-q", "--allow-empty", "-m", "a worker's")
+        (folder / "half").write_text("a worker's")
+        bd("update", card, "--status", "planned")
+        return card, folder, task
+
+    def test_taken_back_and_released_again(self):
+        card, folder, task = self.taken_back()
+        self.round()
+        self.assertEqual(self.meta(task)["state"], "parked")
+        head = self.head(folder)
+        (folder / "mine").write_text("the user's")
+        dispatcher.go(card, None, yes=True)
+        self.round()
+        self.assertIn(f"{folder} has changes that are not committed", self.loop.refused[task][1])
+        bd("update", task, "--status", "dropped")
+        self.round()
+        self.assertEqual((self.head(folder), (folder / "mine").read_text()), (head, "the user's"))
+        (folder / "mine").unlink()
+        self.round()
+        self.assertEqual((self.meta(card)["state"], self.head(folder)), ("running", head))
+
+    def test_released_again_before_the_worker_stopped(self):
+        card, folder, _ = self.taken_back()
+        dispatcher.go(card, None, yes=True)
+        self.round()
+        self.assertEqual((self.meta(card)["round"], len(self.loop.workers.jobs)), ("on", 1))
+        self.assertTrue((folder / "half").exists())
+
     # ------------------------------------------------ pull requests that take no changes
 
     def test_a_fork(self):
