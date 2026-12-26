@@ -297,13 +297,17 @@ function draw()
 	tern.ui.update(mount, actions.model(s))
 end
 
-local function show(cx: WindowCx)
+-- `card`: the one to open it on.
+local function show(cx: WindowCx, card: string?)
 	open, now = true, cx
 	mounts += 1
 	mount = "board" .. mounts
 	local under = cx.session:pane(cx.session:focused() or 0)
 	s.here = if under then under.cwd or "" else ""
 	board.opened(s)
+	if card then
+		actions.visit(s, card)
+	end
 	tern.ui.mount(mount, {
 		ui = "board",
 		slot = "overlay.panel", -- the bundle makes a layer of its own, as Tern closes a mount in `overlay.modal` at once
@@ -354,3 +358,20 @@ tern.command({
 		end
 	end,
 })
+
+-- From a badge in a reply of omp (base/ai/omp/extensions/card-badges.ts).
+tern.route.link(function(link, cx)
+	local card = string.match(link.url, "^beads%-board:show/([%w._-]+)$")
+	if not card then
+		return nil
+	end
+	if open then
+		now = cx
+		actions.visit(s, card)
+		follow()
+		draw()
+	else
+		show(cx, card)
+	end
+	return { handled = true }
+end)

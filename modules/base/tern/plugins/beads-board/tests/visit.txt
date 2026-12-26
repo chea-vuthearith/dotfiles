@@ -1,0 +1,44 @@
+# A click on a card's badge in a reply opens the board on that card: from nothing, on a closed card while another
+# project is shown, over a sheet that is being written, and on a card that is gone.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+ready
+type "clear; printf '\\033]8;;beads-board:show/shop-2\\033\\\\%s in a reply\\033]8;;\\033\\\\\\n' 'A badge'"
+key Enter
+expect "A badge in a reply"
+wait 300
+click 48 57 ctrl
+expect-node ".inside .panel[aria-label='Let users pin a dashboard']"
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 300
+shot from-nothing
+key h
+key Tab
+expect-node ".tab.on:nth-child(2)"
+key Escape
+expect-node "body:not(:has(.app))"
+wait 300
+open-url beads-board:show/shop-9
+expect-node ".inside .panel[aria-label='Fix double notifications']"
+expect-node ".tab.on:nth-child(5)"
+wait 300
+shot closed-card
+key h
+key o
+expect-node ".board-sheet"
+wait 100
+type "kept"
+open-url beads-board:show/log-1
+expect-node ".inside:not(:has(.board-sheet)) .panel[aria-label='Export recordings as CSV']"
+key Control+o
+expect-node ".app:not(.inside) .card.sel[aria-label='Fix double notifications']"
+key o
+expect-node ".board-sheet"
+key Escape
+expect-node ".foot [role=status][aria-label*='Your text is kept']"
+open-url beads-board:show/shop-99
+expect-node ".foot [role=status][aria-label*='This card is not on the board']"
+expect-node ".card.sel[aria-label='Fix double notifications']"
+wait 300
+shot not-there

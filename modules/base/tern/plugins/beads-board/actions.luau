@@ -1166,6 +1166,13 @@ function actions.jump(s: State, id: string)
 	board.jump(s, id)
 end
 
+-- A click on the badge of a card outside the board.
+function actions.visit(s: State, id: string)
+	clicked(s)
+	s.note, s.help, s.pending = nil, false, nil
+	board.visit(s, id)
+end
+
 function actions.write(s: State)
 	clicked(s)
 	local card = selected(s)

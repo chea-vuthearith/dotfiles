@@ -146,6 +146,15 @@ def apply(board, order):
                 c["agent"], c["wait"] = agent("worker-2", "waiting" if order == "rest" else "running"), "the answer of a coworker" if order == "rest" else None
             case "finish":
                 next(c for c in board["cards"] if c["id"] == "shop.6")["agent"] = None
+            case "limit" | "unlimit":
+                until = "personal, until 29 December 23:00" if order == "limit" else None
+                board["limits"] = [{"profile": "personal", "text": "personal is at its limit until 29 December 23:00"}] if until else []
+                for c in board["cards"]:
+                    if c["id"] in ("log-2", "shop.6"):
+                        c["profile"] = {"name": "personal", "override": True}
+                        c["wait"] = until and f"waits for the limit of the profile {until}"
+                        if c["agent"]:
+                            c["agent"] = agent(c["agent"]["name"], "parked" if until else "running")
             case "error":
                 board["errors"], board["stopped"] = [{"list": "logger", "error": "its database is locked"}], ["personal"]
         return ""
@@ -297,6 +306,7 @@ def first():
         "cards": many if "many" in orders() else json.loads(json.dumps(CARDS)),
         "errors": [],
         "stopped": [],
+        "limits": [],
         "paused": None,
         "workers": {"running": 2, "limit": 3, "most": 10, "waits": None},
         "lists": [{"name": name, "repo": name, "works": name != "personal"} for name in names],

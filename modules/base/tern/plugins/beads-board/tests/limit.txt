@@ -1,0 +1,27 @@
+# A profile at its usage limit: a line until it ends, and the reason on the cards that wait for it.
+size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+expect-node ".app:not(:has(.limit))"
+wait 300
+shot before
+plugins run plugin.orders.limit
+expect-node ".limit[aria-label='personal is at its limit until 29 December 23:00']"
+wait 300
+key /
+expect-node ".tn-pk"
+type "faster search"
+key Enter
+expect-node ".card.sel[aria-label='Faster search in the ticket list']"
+expect-node ".panel .why .wait"
+wait 300
+shot at-limit
+size 700 900
+wait 300
+shot narrow
+plugins run plugin.orders.unlimit
+expect-node ".app:not(:has(.limit))"
+wait 300
+shot gone

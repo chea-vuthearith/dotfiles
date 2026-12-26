@@ -64,6 +64,7 @@ export type State = {
 	cards: { Card },
 	errors: { any },
 	stopped: { string },
+	limits: { { profile: string, text: string } },
 	paused: string?,
 	pausing: boolean, -- asked for, and `dispatch watch` does not say it yet
 	workers: { running: number, limit: number, most: number, waits: string? }?,
@@ -102,6 +103,7 @@ export type State = {
 	texts: { [string]: string }, -- texts that were not sent, by the key of their mode
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
+	visit: string?, -- open this card as soon as the server has told its cards
 	places: { Place }, -- for ctrl+o and ctrl+i, the newest at the end
 	place: number, -- where these keys are in `places`; behind its end after a jump
 	focus: number, -- grows when the bundle must take the focus back
@@ -122,6 +124,7 @@ function board.new(does: Does): State
 		cards = {},
 		errors = {},
 		stopped = {},
+		limits = {},
 		pausing = false,
 		setting = false,
 		lists = {},
@@ -386,11 +389,12 @@ function board.opened(s: State)
 end
 
 function board.closed(s: State)
-	s.help, s.pending, s.note = false, nil, nil
+	s.help, s.pending, s.note, s.visit = false, nil, nil, nil
 end
 
 function board.got(s: State, now: any)
-	s.cards, s.errors, s.stopped = now.cards, now.errors, now.stopped
+	s.cards, s.errors = now.cards, now.errors
+	s.stopped, s.limits = now.stopped, now.limits
 	s.paused, s.workers, s.lists = now.paused, now.workers, now.lists
 	s.pausing = s.pausing and not s.paused
 	for _, card in s.cards do
@@ -405,6 +409,9 @@ function board.got(s: State, now: any)
 	arrange(s)
 	if not s.inside then
 		reveal(s)
+	end
+	if s.visit then
+		board.visit(s, s.visit)
 	end
 end
 
@@ -543,6 +550,22 @@ function board.jump(s: State, id: string)
 	s.note, s.help = nil, false
 	leap(s, function()
 		if not board.show(s, id) then
+			s.note = "This card is not on the board"
+		end
+	end)
+end
+
+-- Like `jump`, and opens the card. One that is not here yet is waited for until the server has told its cards.
+function board.visit(s: State, id: string)
+	s.visit = nil
+	if not board.card_of(s, id) and (s.old or s.lost or not s.loaded) then
+		s.visit = id
+		return
+	end
+	leap(s, function()
+		if board.show(s, id) then
+			s.inside = true
+		else
 			s.note = "This card is not on the board"
 		end
 	end)
@@ -929,6 +952,7 @@ function board.model(s: State): any
 		old = s.old,
 		paused = s.paused ~= nil or s.pausing,
 		banner = banner(s),
+		limits = s.limits,
 		repo = s.repo,
 		show_hidden = s.show_hidden,
 		repos = s.repos,

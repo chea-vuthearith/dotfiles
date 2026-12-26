@@ -50,7 +50,7 @@ local going: { [string]: any } = {} -- what the last model lacks and still fades
 local glides = 0 -- how often the cards were set to glide
 local gliding: { string } = {} -- nodes that glide when they get another place
 local sheets = 0 -- how many were opened
-local warned = 0 -- lines in the banner
+local warned = 0 -- lines above the list
 local holder = HOLDER -- what gets the focus back after a click
 local focus = 0 -- grows in the model when something else had the focus
 local keys: { card: string?, live: string?, moves: string?, cards: { [string]: string } } = { cards = {} } -- of nodes
@@ -506,6 +506,9 @@ local function draw(root: any, m: any)
 			box(node, i, "banner-line", { text = line })
 		end
 	end
+	for _, limit in m.limits do
+		box(app, "limit:" .. limit.profile, "wait limit", { text = limit.text, ["aria-label"] = limit.text })
+	end
 	local body = box(app, "body", "body")
 	if m.loaded then
 		list(body, m)
@@ -575,8 +578,8 @@ local function paint(ui: any)
 		end)
 		return
 	end
-	if #m.banner ~= warned then -- the list got another height
-		warned = #m.banner
+	if #m.banner + #m.limits ~= warned then -- the list got another height
+		warned = #m.banner + #m.limits
 		if m.sel and keys.cards[m.sel] then
 			ui.scroll_into_view(keys.cards[m.sel], "nearest")
 		end

@@ -27,6 +27,8 @@ for _, what in
     "offline",
     "memory",
     "github",
+    "limit",
+    "unlimit",
   }
 do
   tern.command({
