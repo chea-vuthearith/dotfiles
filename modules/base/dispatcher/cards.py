@@ -53,7 +53,12 @@ FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this roun
 ON_GITHUB = {  # values of `review` that the user has to act on
     "closed": "Closed on GitHub, drop it?",
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
+    "changes asked": "Changes asked on GitHub: plan the fixes",
+    "ready to merge": "Merge it on GitHub",
 }
+NOT_LABELS = ("closed", "unmerged")  # values of `review` that the card does not also show as a label
+NOT_TOLD = {"mine": "Yours to do", "planned": "Approve the plan"}  # red without a message: he put it there or was told already
+NOT_WORKED_ON = ("todo", "deferred", "closed", "dropped")
 WORKING = ("open", "in_progress", "blocked")
 PUT_AWAY = ("deferred", "dropped")
 
@@ -151,7 +156,7 @@ def card(name, row, issue, children, known):
         "from": m.get("from"),
         "red": red,
         "wait": wait,
-        "review": m.get("review") if place == "in_review" and m.get("review") not in ON_GITHUB else None,
+        "review": m.get("review") if place == "in_review" and m.get("review") not in NOT_LABELS else None,
         # to ask before `dispatch go ID --yes QUESTION`
         "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
         "starts": len(starts),  # new tasks that this go starts, instead of ending the card
@@ -290,13 +295,16 @@ def still_needed(children, place, known):
 
 
 def needs_user(issue, children, place, known):
+    """What the user has to do, when the work can't be finished without it. This makes the card red, and nothing else does."""
+    if place in NOT_WORKED_ON:
+        return None
     if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
         return "Approve the plan for the feedback"
     if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
-    if place not in ("deferred", "closed", "dropped") and (place != "in_review" or "below" in meta(issue)):
+    if place != "in_review" or "below" in meta(issue):
         left = [issue, *still_needed(children, place, known)]
         gone = []
         for other in (other for i in left for other in unfinished(i, known)):
@@ -304,6 +312,8 @@ def needs_user(issue, children, place, known):
             gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
         if gone:
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    if place in NOT_TOLD and not (place == "planned" and may_approve_itself(issue)):
+        return NOT_TOLD[place]
     if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
         return ON_GITHUB[meta(issue)["review"]]
     if place == "in_review" and "review" not in meta(issue):

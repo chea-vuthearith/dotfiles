@@ -48,6 +48,12 @@ def derive(card):
     card["go"], card["starts"] = None, 0
     if place != "in_review":
         card["review"] = None
+    if place == "mine":
+        card["red"] = "Yours to do"
+    elif place == "planned" and not card["red"] and "approve" not in (card["auto"] or {"steps": []})["steps"]:
+        card["red"] = "Approve the plan"
+    elif card["red"] == "Approve the plan":
+        card["red"] = None
     if place == "in_review":
         number = card["pr"]["number"]
         card["go"] = f"Merge #{number} into main and close the card?" if ends else f"Take #{number} out of draft for coworker review? It is not merged."
@@ -78,7 +84,7 @@ LONG = "## Goal\n\n" + "\n".join(f"- Point {i} of a long plan, with `code` in it
 CARDS = [
     card("dot-1", "todo", "dotfiles", "Show battery of my headphones in the bar", "Saw this on someone's setup.", tags=["preworked"]),
     card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
-    card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Only you can do this"),
+    card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Yours to do"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
     card("shop-3", "planning", "shop", "Dark mode for reports", tags=["feedback 1"], auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
          planner_pane="elsewhere:7"),
@@ -110,9 +116,9 @@ CARDS = [
 REVIEWED = [  # one for each thing a card in review can wait for
     card("dot-6", "in_review", "dotfiles", "Wake the desktop from the bar", red="Look at the result", pr=pr(301)),
     card("shop-12", "in_review", "shop", "Pick a colour for each team", pr=pr(431), review="coworker review"),
-    card("shop-13", "in_review", "shop", "Sum of the open orders (stack of 3)", pr=pr(420), review="changes asked"),
+    card("shop-13", "in_review", "shop", "Sum of the open orders (stack of 3)", pr=pr(420), red="Changes asked on GitHub: plan the fixes", review="changes asked"),
     card("shop-14", "in_review", "shop", "Print a packing list", pr=pr(415), review="QA"),
-    card("shop-15", "in_review", "shop", "Remember the last filter", pr=pr(409), review="ready to merge"),
+    card("shop-15", "in_review", "shop", "Remember the last filter", pr=pr(409), red="Merge it on GitHub", review="ready to merge"),
 ]
 
 

@@ -77,14 +77,32 @@ class Table(unittest.TestCase):
         self.assertEqual(self.column(issue("t", "pinned")), "todo")
         self.assertIn("pinned", self.colour(issue("t", "pinned"))[1])
 
-    def test_red_plan_only_from_feedback(self):
-        self.assertEqual(self.colour(epic("planned"), issue("a", "planned", "e")), (None, None))
-        self.assertTrue(self.colour(epic("planned", labels=["feedback 1"]))[0])
+    def test_red_plan(self):
+        task, other = issue("a", "planned", "e", needs=["o"]), issue("o", "open")
+        self.assertEqual(self.colour(epic("planned"), issue("a", "planned", "e")), ("Approve the plan", None))
+        self.assertEqual(self.colour(epic("open"), issue("a", "open", "e")), ("Approve the plan", None))
+        self.assertEqual(self.colour(epic("planned"), task, other), ("Approve the plan", "waits for O"))
+        self.assertEqual(self.colour(epic("planned", {"auto": "approve"}), task, other), (None, "waits for O"))
+        self.assertEqual(self.colour(epic("planned", {"finish": "merge"}))[0], "Approve the plan")
+        self.assertEqual(self.colour(epic("planned", labels=["feedback 1"]))[0], "Approve the plan for the feedback")
+
+    def test_red_in_mine(self):
+        self.assertEqual(self.colour(issue("t", "mine")), ("Yours to do", None))
+        self.assertEqual(self.colour(epic("mine"), issue("a", "open", "e")), ("Yours to do", None))
+
+    def test_never_red_where_nobody_works(self):
+        for status in ("todo", "deferred", "closed", "dropped"):
+            for metadata in ({}, GO, GO | {"review": "changes asked"}, {"auto": "approve"}):
+                with self.subTest(status, metadata=metadata):
+                    card = epic(status, metadata, labels=["feedback 1"])
+                    needing = issue("a", "open", "e", needs=["d"])
+                    self.assertIsNone(self.colour(card, needing, issue("q", "mine", "e"), issue("d", "dropped"))[0])
 
     def test_red_question(self):
         asked = issue("q", "mine", "e")
         self.assertEqual(self.colour(epic("open", GO), asked)[0], "Q")
-        self.assertIsNone(self.colour(epic("planned"), asked)[0])
+        self.assertEqual(self.colour(epic("planned"), asked)[0], "Approve the plan")
+        self.assertEqual(self.colour(epic("planned", {"auto": "approve"}), asked)[0], "Q")
         self.assertIsNone(self.colour(epic("deferred", GO), asked)[0])
         later = issue("q", "mine", "e", needs=["a"])
         self.assertIsNone(self.colour(epic("open", GO), later, issue("a", "open", "e"))[0])
@@ -92,7 +110,11 @@ class Table(unittest.TestCase):
 
     def test_red_review_only_when_it_waits_for_him(self):
         self.assertTrue(self.colour(epic("in_review", GO))[0])
-        self.assertEqual(self.colour(epic("in_review", GO | {"review": "QA"})), (None, None))
+        for label in ("QA", "coworker review"):
+            self.assertEqual(self.colour(epic("in_review", GO | {"review": label})), (None, None))
+        for label, must in {"changes asked": "Changes asked on GitHub: plan the fixes", "ready to merge": "Merge it on GitHub"}.items():
+            card = made(epic("in_review", GO | {"review": label}))["e"]
+            self.assertEqual((card["red"], card["review"]), (must, label))
         unreviewed = epic("in_review", GO | {"unreviewed": 1})
         self.assertIn("agent review was not finished", self.colour(unreviewed)[0])
         self.assertEqual(self.colour(unreviewed, issue("a", "blocked", "e", notes="no device")), ("See why it is not done: no device", None))
@@ -108,7 +130,7 @@ class Table(unittest.TestCase):
         def red(*names):
             return f"Waits for what was dropped: {', '.join(names)}. Drop this too or remove the dependency"
 
-        plan = {"planned": {}, "open": GO, "in_progress": GO}
+        plan = {"planned": {"auto": "approve"}, "open": GO, "in_progress": GO}
         for place, metadata in plan.items():
             for other in ("dropped", "deferred"):
                 with self.subTest(place=place, other=other):
@@ -132,14 +154,14 @@ class Table(unittest.TestCase):
             coloured = (None, "waits for W") if need is other else (dropped(title), mock.ANY)
             with self.subTest(need["id"]):
                 for place in ("planned", "open", "in_progress"):
-                    self.assertEqual(self.colour(epic(place, GO), later, goes_on, need, *others), (None, None))
+                    self.assertEqual(self.colour(epic(place, GO | {"auto": "approve"}), later, goes_on, need, *others), (None, None))
                 for status in ("open", "planned", "in_progress", "blocked", "deferred"):
                     self.assertEqual(self.colour(epic("open", GO), later | {"status": status}, goes_on, need, *others), coloured)
                 between = issue("b", "todo", "e", needs=["a"])
                 self.assertEqual(self.colour(epic("open", GO), later, between, need, *others), (None, None))
                 self.assertEqual(self.colour(epic("open", GO), later, between, issue("c", "open", "e", needs=["b"]), need, *others), coloured)
-                self.assertEqual(self.colour(epic("todo"), later, need, *others), coloured)
-                self.assertEqual(self.colour(issue("t", "todo", needs=[need["id"]]), need, *others), coloured)
+                self.assertEqual(self.colour(epic("todo"), later, need, *others), (None, mock.ANY))
+                self.assertEqual(self.colour(issue("t", "todo", needs=[need["id"]]), need, *others), (None, mock.ANY))
 
     def test_yellow_blocked(self):
         self.assertEqual(self.colour(issue("t", "blocked", notes="tried\nthe sensor is not here")), (None, "the sensor is not here"))
@@ -147,7 +169,7 @@ class Table(unittest.TestCase):
         self.assertTrue(self.colour(epic("blocked", GO))[1])
 
     def test_no_colour(self):
-        for status in ("todo", "mine", "planning", "open", "in_progress", "deferred", "closed", "dropped"):
+        for status in ("todo", "planning", "open", "in_progress", "deferred", "closed", "dropped"):
             with self.subTest(status):
                 self.assertEqual(self.colour(issue("t", status)), (None, None))
 

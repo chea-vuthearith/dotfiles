@@ -3,7 +3,7 @@
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+plugins expect "5 need you"
 down 200 221
 move 210 235
 move 210 280

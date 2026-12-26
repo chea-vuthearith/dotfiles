@@ -1516,6 +1516,8 @@ def adopt(words):
 
 
 def status():
+    import cards  # it imports this module
+
     if since := paused():
         print(since)
     for limit in limits():
@@ -1530,8 +1532,9 @@ def status():
         for epic in epics.values():
             if "profile" in meta(epic) and epic["status"] != "closed":
                 print(f"{epic['id']}  {profile_of(epic, row)}  {epic['title']}")
-        for issue in bd_json(name, "list", "--status", "mine", "--limit", "0"):
-            print(f"{issue['id']}  waits for you  {issue['title']}")
+    for card in cards.board()["cards"]:
+        if card["red"]:
+            print(f"{card['id']}  needs you: {card['red']}  {card['title']}")
     return 0
 
 
@@ -1633,11 +1636,11 @@ class Request:
 
 
 class RedCards:
-    """Tells the user on Telegram which cards turned red. One service does it for all; when it ends, another goes on."""
+    """Tells the user on Telegram which cards turned red, except those in NOT_TOLD. One service does it for all; when it ends, another goes on."""
 
     def __init__(self):
         self.telling = Lock("telling")
-        self.path = STATES / "red.json"  # list -> its red cards the user knows of; null: it could not be read yet
+        self.path = STATES / "red.json"  # list -> key() of its red cards the user knows of; null: it could not be read yet
         self.due = None  # when the cards that turned red are told, all in one message
 
     def run(self):
@@ -1657,14 +1660,14 @@ class RedCards:
 
     def look(self):
         """Whether every list could be read."""
-        from cards import board  # it imports this module
+        from cards import NOT_TOLD, board  # it imports this module
 
         found = board()
         unread = [error["list"] for error in found["errors"]]
         red = defaultdict(dict)
         for card in found["cards"]:
-            if card["red"]:
-                red[card["list"]][card["id"]] = card
+            if card["red"] and card["red"] != NOT_TOLD.get(card["column"]):
+                red[card["list"]][self.key(card)] = card
         names = {*unread, *(card["list"] for card in found["cards"])}
         if self.path.exists():
             before = json.loads(self.path.read_text())
@@ -1683,9 +1686,14 @@ class RedCards:
             sh("telegram-send", stdin="\n\n".join(map(self.lines, new))[:4000], timeout=60)
             self.due = None
             for card in new:
-                known[card["list"]].append(card["id"])
+                known[card["list"]].append(self.key(card))
         self.save(known)
         return not unread
+
+    @staticmethod
+    def key(card):
+        """What is told once. GitHub can go from one label to the next without a time in which the card is not red."""
+        return f"{card['id']} {card['review']}" if card["review"] else card["id"]
 
     def lines(self, card):
         return "\n".join(" ".join(text.split())[:300] for text in (f"🔴 {card['repo']}", card["title"], card["red"]))
