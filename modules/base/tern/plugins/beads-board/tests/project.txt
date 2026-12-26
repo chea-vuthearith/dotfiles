@@ -1,0 +1,101 @@
+# P: the profile and the ending of the shown project, and a new one from a link. By key, then by click.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+# on All it asks for the project
+key shift+p
+expect-node ".tn-pk input[placeholder='Which project?']"
+wait 300
+shot which
+type "dotf"
+key Enter
+expect-node ".menu[aria-label='dotfiles'] .menu-row[aria-label='Profile of omp: default']"
+expect-node ".menu .menu-row[aria-label='Ending: approving merges the pull request']"
+wait 300
+shot menu
+key p
+expect-node ".tn-pk input[placeholder='Profile of omp for dotfiles']"
+wait 300
+shot profile
+type "pers"
+key Enter
+expect-node ".foot [role=status][aria-label='Profile of dotfiles: personal']"
+# on a project it does not ask
+key Tab
+expect-node ".tab.on:nth-child(2)"
+key shift+p
+expect-node ".menu[aria-label='dotfiles'] .menu-row[aria-label='Profile of omp: personal']"
+key e
+expect-node ".menu .menu-row[aria-label='☑ approving merges the pull request']"
+expect-node ".menu .menu-row[aria-label='☐ approving only takes it out of draft']"
+wait 300
+shot ending
+key d
+expect-node ".foot [role=status][aria-label='dotfiles: approving only takes it out of draft']"
+# the same by click
+key j
+expect-node ".foot:not(:has([role=status]))"
+click .hint.can:nth-child(8)
+expect-node ".menu .menu-row[aria-label='Ending: approving only takes it out of draft']"
+click ".menu .menu-row[aria-label='Ending: approving only takes it out of draft']"
+expect-node ".menu .menu-row[aria-label='☑ approving only takes it out of draft']"
+click ".menu .menu-row[aria-label='☐ approving merges the pull request']"
+expect-node ".foot [role=status][aria-label='dotfiles: approving merges the pull request']"
+# a link that fails comes back with the reason
+key shift+p
+expect-node ".menu[aria-label='dotfiles']"
+click ".menu .menu-row[aria-label='Add a project']"
+expect-node ".tn-pk input[placeholder='Link to a repo on GitHub, or OWNER/REPO']"
+type "them/fail"
+key Enter
+expect-node ".tn-pk input[placeholder='Profile of omp for the new project']"
+key Enter
+expect-node ".problem[aria-label='them/fail is not a repo on GitHub']"
+expect-node ".tn-pk input[placeholder='Link to a repo on GitHub, or OWNER/REPO']"
+wait 300
+shot failed
+# a clone takes longer than other commands may, and the board goes on, also closed
+key cmd+a
+type "them/slow-site"
+key Enter
+expect-node ".tn-pk input[placeholder='Profile of omp for the new project']"
+type "pers"
+key Enter
+expect-node "[role=status][aria-label='Adding them/slow-site, this can take minutes']"
+key j
+wait 300
+shot adding
+key shift+p
+expect-node ".menu[aria-label='dotfiles']"
+key a
+expect-node ".foot [role=status][aria-label='Still adding them/slow-site']"
+key Escape
+wait 200
+plugins run plugin.beads-board.open
+expect-node "[role=status][aria-label='Adding them/slow-site, this can take minutes']"
+wait 4000
+expect-node ".foot [role=status][aria-label='Added slow-site']"
+expect-node ".tab.on:nth-child(6)"
+wait 300
+shot added
+key shift+p
+expect-node ".menu[aria-label='slow-site'] .menu-row[aria-label='Profile of omp: personal']"
+expect-node ".menu .menu-row[aria-label='Ending: approving only takes it out of draft']"
+key h
+key ?
+wait 300
+shot help
+key Escape
+wait 200
+size 700 900
+plugins run plugin.beads-board.open
+expect-node ".tab.on:nth-child(6)"
+key shift+Tab
+expect-node ".tab.on:nth-child(5)"
+key shift+p
+expect-node ".menu[aria-label='shop']"
+wait 300
+shot narrow

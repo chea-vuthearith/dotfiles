@@ -43,7 +43,12 @@ export type Mode = { kind: string, id: string?, [string]: any }
 export type Move = { from: string, to: string, done: boolean, undo: boolean }
 -- What ./window.luau does for the board. `open` shows a program of the card, or the pane it is in; else it says why not.
 export type Does = {
-	run: (args: { string }, stdin: string?, done: (status: number, out: string, err: string) -> ()) -> (),
+	run: (
+		args: { string },
+		stdin: string?,
+		done: (status: number, out: string, err: string) -> (),
+		slow: boolean? -- it may take minutes
+	) -> (),
 	after: (ms: number, act: () -> ()) -> () -> (), -- returns what stops it
 	draw: () -> (),
 	failed: (why: string) -> (),
@@ -67,6 +72,11 @@ export type Write = {
 	says: string?, -- about the last one
 	bad: boolean, -- its worker did not get it
 }
+-- A project of the user, and what its cards start with. `ending`: what approving a card does, "merge" or "review".
+-- `works`: workers take tasks from it.
+export type List = { name: string, repo: string, works: boolean, profile: string, ending: string }
+-- The project that is being added, or that could not be.
+export type Adding = { link: string, profile: string?, running: boolean }
 type Sent = { version: number, rows: { [string]: number }, cols: any?, card: Card?, live: Live? }
 export type State = {
 	does: Does,
@@ -79,7 +89,8 @@ export type State = {
 	workers: { running: number, limit: number, most: number, waits: string? }?,
 	limit: number?, -- the number of workers asked for, until `dispatch workers` answered
 	setting: boolean, -- `dispatch workers` runs
-	lists: { { name: string, repo: string, works: boolean } }, -- `works`: workers take tasks from it
+	lists: { List },
+	profiles: { string }, -- of omp, that a project may be set to
 	here: string, -- the folder of the pane under the popup
 	loaded: boolean,
 	old: boolean, -- the cards are from before the popup was opened
@@ -115,6 +126,8 @@ export type State = {
 	reasons: { [string]: string }, -- why a card is blocked, when that was not sent, by card
 	sending: { [string]: boolean }, -- cards whose answers are on their way
 	follow: string?, -- select this card as soon as it is in the list
+	adding: Adding?,
+	added: string?, -- show this project as soon as the server has told of it
 	visit: string?, -- open this card as soon as the server has told its cards
 	places: { Place }, -- for ctrl+o and ctrl+i, the newest at the end
 	place: number, -- where these keys are in `places`; behind its end after a jump
@@ -140,6 +153,7 @@ function board.new(does: Does): State
 		pausing = false,
 		setting = false,
 		lists = {},
+		profiles = {},
 		here = "",
 		loaded = false,
 		old = false,
@@ -357,6 +371,12 @@ function board.arrange(s: State)
 			table.insert(s.repos, card.repo)
 		end
 	end
+	for _, list in s.lists do
+		if list.works and not repos[list.repo] then -- a project without cards
+			repos[list.repo] = true
+			table.insert(s.repos, list.repo)
+		end
+	end
 	table.sort(s.repos)
 	if s.repo and not repos[s.repo] and s.loaded then
 		s.repo = nil
@@ -448,6 +468,7 @@ function board.got(s: State, now: any)
 	s.cards, s.errors = now.cards, now.errors
 	s.stopped, s.limits = now.stopped, now.limits
 	s.paused, s.workers, s.lists = now.paused, now.workers, now.lists
+	s.profiles = now.profiles
 	s.pausing = s.pausing and not s.paused
 	for _, card in s.cards do
 		local move = s.moving[card.id]
@@ -464,6 +485,9 @@ function board.got(s: State, now: any)
 	end
 	if s.visit then
 		board.visit(s, s.visit)
+	end
+	if s.added then
+		board.show_project(s, s.added)
 	end
 end
 
@@ -621,6 +645,25 @@ function board.visit(s: State, id: string)
 			s.note = "This card is not on the board"
 		end
 	end)
+end
+
+-- Shows a project that was just added, unless he does something with a card. The server may tell of it only later.
+function board.show_project(s: State, name: string)
+	s.added = nil
+	if s.mode and s.mode.id then
+		return
+	end
+	for _, list in s.lists do
+		if list.name == name then
+			leap(s, function()
+				s.repo = list.repo
+				arrange(s)
+				reveal(s)
+			end)
+			return
+		end
+	end
+	s.added = name
 end
 
 local function still_there(s: State, place: Place): boolean
@@ -807,6 +850,7 @@ local HELP = {
 	{ "gd", "the card it waits for" },
 	{ "ctrl+o ctrl+i", "back, forward through your jumps" },
 	{ "Tab Shift+Tab", "next, previous project" },
+	{ "P", "the project: its profile, its ending, or add one" },
 	{ ".", "show or hide Closed and Dropped" },
 	{ "Space", "what you can do with the card" },
 	{ "o", "new idea, or a card for yourself" },
@@ -966,6 +1010,7 @@ local function hints(s: State): { { string } }
 		{ "/", "/ search" },
 		{ "", "]r next red" },
 		{ "tab", "Tab project" },
+		{ "P", "P its settings" },
 		{ "!", if s.paused or s.pausing then "! go on" else "! stop all" },
 		{ "?", "? all keys" },
 	}
@@ -1008,6 +1053,7 @@ function board.model(s: State): any
 		paused = s.paused ~= nil or s.pausing,
 		banner = banner(s),
 		limits = s.limits,
+		adding = if s.adding and s.adding.running then `Adding {s.adding.link}, this can take minutes` else nil,
 		repo = s.repo,
 		show_hidden = s.show_hidden,
 		repos = s.repos,

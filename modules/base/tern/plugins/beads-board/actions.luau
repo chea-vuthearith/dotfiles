@@ -1,5 +1,5 @@
 --!strict
--- All that changes a card or the workers, on top of ./board.luau: the menus, the questions, the texts and the calls of
+-- All that changes a card, a project or the workers, on top of ./board.luau: the menus, the questions, the texts and the calls of
 -- `dispatch`. It knows no rules about cards: `dispatch` says what a card can do.
 local board = require("./board")
 
@@ -49,7 +49,8 @@ local function run(
 	args: { string },
 	stdin: string?,
 	done: ((out: string) -> ())?,
-	failed: ((why: string, refused: boolean) -> boolean?)?
+	failed: ((why: string, refused: boolean) -> boolean?)?,
+	slow: boolean?
 )
 	s.problem = nil
 	s.does.run(args, stdin, function(status, out, err)
@@ -72,7 +73,7 @@ local function run(
 			s.does.failed(problem)
 		end
 		s.does.draw()
-	end)
+	end, slow)
 end
 
 local function keep_text(s: State, mode: Mode)
@@ -851,6 +852,130 @@ local function quick_task(s: State, ending: Ending)
 	)
 end
 
+-- ── projects ───────────────────────────────────────────────────────────────
+
+local function list_named(s: State, name: string?): board.List?
+	for _, list in s.lists do
+		if list.name == name then
+			return list
+		end
+	end
+	return nil
+end
+
+local function profile_items(s: State, current: string?): { any }
+	local items = {}
+	for _, name in s.profiles do
+		table.insert(items, { label = name, current = name == current })
+	end
+	return items
+end
+
+local function choose_profile(s: State, list: board.List)
+	s.does.pick({
+		placeholder = "Profile of omp for " .. list.name,
+		icon = "user",
+		action = "use it",
+		items = profile_items(s, list.profile),
+	}, function(item)
+		run(s, { "profile", list.name, item.label }, nil, function()
+			local now = list_named(s, list.name)
+			if now then
+				now.profile = item.label
+			end
+			s.note = `Profile of {list.name}: {item.label}`
+		end)
+	end)
+end
+
+local add_project: (s: State) -> ()
+
+local function clone(s: State, adding: board.Adding)
+	adding.running = true
+	local presses = s.presses
+	run(s, { "project", "add", adding.link, "--profile", adding.profile :: string }, nil, function(out)
+		s.adding = nil
+		local name = first_line(out) :: string
+		s.note = "Added " .. name
+		board.show_project(s, name)
+	end, function()
+		adding.running = false
+		if s.presses == presses and not s.mode then
+			add_project(s)
+		else
+			s.note = "The link is kept, P a opens it"
+		end
+		return false
+	end, true)
+end
+
+-- Asks for the link, then for the profile. The link stays until its project is there.
+function add_project(s: State)
+	local before = s.adding
+	if before and before.running then
+		s.note = `Still adding {before.link}`
+		return
+	end
+	s.does.prompt({
+		placeholder = "Link to a repo on GitHub, or OWNER/REPO",
+		icon = "folder",
+		action = "choose its profile",
+		value = if before then before.link else nil,
+	}, function(text)
+		local link = string.match(text, "^%s*(.-)%s*$") or ""
+		if link == "" then
+			s.adding = nil
+			return
+		end
+		local adding: board.Adding = { link = link, profile = if before then before.profile else nil, running = false }
+		s.adding = adding
+		s.does.pick({
+			placeholder = "Profile of omp for the new project",
+			icon = "user",
+			action = "add the project",
+			items = profile_items(s, adding.profile or "default"),
+		}, function(item)
+			adding.profile = item.label
+			clone(s, adding)
+		end)
+	end)
+end
+
+-- The menu of the shown project. On All, or when two projects have the same name on the board, he chooses one first.
+local function project_menu(s: State)
+	if not s.loaded then
+		s.note = "The projects are not read yet"
+		return
+	end
+	local lists = {}
+	for _, list in s.lists do
+		if list.repo == s.repo or (s.repo == nil and list.works) then
+			table.insert(lists, list)
+		end
+	end
+	if s.repo and #lists == 1 then
+		set_mode(s, { kind = "project", list = lists[1].name })
+		return
+	end
+	local items = {}
+	for _, list in lists do
+		table.insert(items, { label = list.name, icon = "folder", list = list.name })
+	end
+	table.insert(items, { label = "Add a project", icon = "plus" })
+	s.does.pick(
+		{ placeholder = "Which project?", icon = "folder", action = "open its settings", items = items },
+		function(item)
+			if item.list then
+				set_mode(s, { kind = "project", list = item.list })
+			else
+				add_project(s)
+			end
+		end
+	)
+end
+
+-- ── the workers ────────────────────────────────────────────────────────────
+
 -- The kill switch.
 local function pause(s: State)
 	if s.paused or s.pausing then
@@ -928,6 +1053,7 @@ local KEYS: { [string]: (s: State) -> () } = {
 	t = function(s)
 		set_mode(s, { kind = "quick" })
 	end,
+	P = project_menu,
 	u = undo,
 	["+"] = function(s)
 		change_workers(s, 1)
@@ -964,6 +1090,11 @@ local function tick(on: boolean?): string
 end
 
 local BACK = { "h", "h back" }
+
+local PROJECT_ENDINGS = {
+	{ key = "m", ending = "merge", name = "approving merges the pull request" },
+	{ key = "d", ending = "review", name = "approving only takes it out of draft" },
+}
 
 local MODES: { [string]: Kind } = {
 	card = {
@@ -1160,6 +1291,60 @@ local MODES: { [string]: Kind } = {
 			end
 		end,
 	},
+	project = {
+		hints = { BACK },
+		view = function(s, mode)
+			local rows = {}
+			local list = list_named(s, mode.list)
+			if list and list.works then
+				table.insert(rows, { "p", "Profile of omp: " .. list.profile })
+				for _, choice in PROJECT_ENDINGS do
+					if choice.ending == list.ending then
+						table.insert(rows, { "e", "Ending: " .. choice.name })
+					end
+				end
+			end
+			table.insert(rows, { "a", "Add a project" })
+			return { title = mode.list, rows = rows }
+		end,
+		key = function(s, mode, key)
+			set_mode(s, nil)
+			local list = list_named(s, mode.list)
+			if key == "a" then
+				add_project(s)
+			elseif key == "p" and list and list.works then
+				choose_profile(s, list)
+			elseif key == "e" and list and list.works then
+				set_mode(s, { kind = "ending", list = list.name })
+			end
+		end,
+	},
+	ending = {
+		hints = { BACK },
+		view = function(s, mode)
+			local rows = {}
+			local list = list_named(s, mode.list)
+			for _, choice in PROJECT_ENDINGS do
+				local on = list ~= nil and list.ending == choice.ending
+				table.insert(rows, { choice.key, tick(on) .. choice.name })
+			end
+			return { title = "Ending of the cards of " .. mode.list, rows = rows }
+		end,
+		key = function(s, mode, key)
+			set_mode(s, nil)
+			for _, choice in PROJECT_ENDINGS do
+				if choice.key == key then
+					run(s, { "project", "ending", mode.list, choice.ending }, nil, function()
+						local list = list_named(s, mode.list)
+						if list then
+							list.ending = choice.ending
+						end
+						s.note = `{mode.list}: {choice.name}`
+					end)
+				end
+			end
+		end,
+	},
 }
 
 local WRITE_HINTS =
@@ -1280,6 +1465,7 @@ function actions.got(s: State, now: any)
 end
 
 function actions.closed(s: State)
+	s.presses += 1 -- what fails now must not open its field over something else
 	set_mode(s, nil)
 	board.closed(s)
 end

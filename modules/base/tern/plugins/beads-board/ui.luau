@@ -21,7 +21,7 @@ end
 for key in string.gmatch("abcdefghijklmnopqrstuvwxyz", ".") do
 	CHORDS[key] = key
 end
-for key in string.gmatch("agjky", ".") do
+for key in string.gmatch("agjkpy", ".") do
 	CHORDS["shift+" .. key] = string.upper(key)
 end
 for key in string.gmatch("{}[]/.?!+-", ".") do
@@ -616,6 +616,10 @@ local function draw(root: any, m: any)
 	for _, limit in m.limits do
 		box(app, "limit:" .. limit.profile, "wait limit", { text = limit.text, ["aria-label"] = limit.text })
 	end
+	if m.adding then
+		local node = box(app, "adding", "", { role = "status", ["aria-label"] = m.adding })
+		worker(node, "what", { name = m.adding, active = true })
+	end
 	local body = box(app, "body", "body")
 	if m.loaded then
 		list(body, m)
@@ -685,8 +689,9 @@ local function paint(ui: any)
 		end)
 		return
 	end
-	if #m.banner + #m.limits ~= warned then -- the list got another height
-		warned = #m.banner + #m.limits
+	local lines = #m.banner + #m.limits + (if m.adding then 1 else 0)
+	if lines ~= warned then -- the list got another height
+		warned = lines
 		if m.sel and keys.cards[m.sel] then
 			ui.scroll_into_view(keys.cards[m.sel], "nearest")
 		end

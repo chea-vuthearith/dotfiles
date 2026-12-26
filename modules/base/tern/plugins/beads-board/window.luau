@@ -173,11 +173,11 @@ local function ask(question: Awaitable<any>, done: (answer: any) -> ())
 end
 
 s = board.new({
-	run = function(args, stdin, done)
+	run = function(args, stdin, done, slow)
 		link.run(now, args, stdin, function(status, out, err, cx)
 			now = cx
 			done(status, out, err)
-		end)
+		end, slow)
 	end,
 	after = function(ms, act)
 		local timer = tern.timer(ms, function(cx)

@@ -90,6 +90,7 @@ def board():
             {"name": name, "repo": repo_of(row), "works": name != "personal", "profile": wanted_profile({}, row), "ending": ending_of_list(name)}
             for name, row in rows.items()
         ],
+        "profiles": PROFILES,  # what a project may be set to
     }
 
 

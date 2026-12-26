@@ -171,7 +171,7 @@ for dir in "$root/a/plugins/beads-board" "$root/b/plugins/beads-board" "$root/pl
   cp "$here"/../{*.luau,*.css,plugin.toml} "$dir"
   cat >"$dir/dispatch.luau" <<END
 local dispatch = "$root/bin/dispatch"
-return { host = "$ip:${port[a]}", dispatch = dispatch, plan = { "$root/bin/plan" }, pair = { dispatch, "pair" }, answer_ms = 3000 }
+return { host = "$ip:${port[a]}", dispatch = dispatch, plan = { "$root/bin/plan" }, pair = { dispatch, "pair" }, answer_ms = 3000, slow_ms = 600000 }
 END
 done
 mv "$root/plugin/window.luau" "$root/plugin/popup.luau"
