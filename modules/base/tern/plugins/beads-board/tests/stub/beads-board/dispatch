@@ -249,6 +249,18 @@ def apply(board, order):
             c = find(id)
             c["tags"] = [t for t in c["tags"] if t != change[1:]] + ([change[1:]] if change[0] == "+" else [])
             return "\n".join(c["tags"]) or " "
+        case ["profile", name, profile] if row := next((row for row in board["lists"] if row["name"] == name), None):
+            row["profile"] = profile
+            return name
+        case ["project", "ending", name, ending]:
+            next(row for row in board["lists"] if row["name"] == name)["ending"] = ending
+            return f"{name}  {ending}"
+        case ["project", "add", link, "--profile", profile]:
+            if "fail" in link:
+                raise Refused(f"{link} is not a repo on GitHub")
+            name = link.rsplit("/", 1)[-1]
+            board["lists"].append({"name": name, "repo": name, "works": True, "profile": profile, "ending": "review"})
+            return name
         case ["profile", id, name]:
             find(id)["profile"] = {"name": "default" if name == "--clear" else name, "override": name != "--clear"}
             return id
@@ -287,6 +299,8 @@ def command(*words, text=""):
         with LATE.open("a") as file:
             file.write(text + "\0")
         time.sleep(3600)
+    if words[:2] == ("project", "add") and "slow" in words[2]:
+        time.sleep(4)  # longer than `answer_ms`
     board = first()
     for order in orders():
         apply(board, order)
@@ -350,7 +364,8 @@ def first():
         "limits": [],
         "paused": None,
         "workers": {"running": 2, "limit": 3, "most": 10, "waits": None},
-        "lists": [{"name": name, "repo": name, "works": name != "personal"} for name in names],
+        "lists": [{"name": name, "repo": name, "works": name != "personal", "profile": "default", "ending": "merge" if name == "dotfiles" else "review"} for name in names],
+        "profiles": ["default", "personal"],
     }
 
 

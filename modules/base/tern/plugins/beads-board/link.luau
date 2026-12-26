@@ -74,24 +74,26 @@ local function reach(cx: WindowCx, go: (id: number?, why: string?, cx: WindowCx)
 	end
 end
 
--- Runs `dispatch` with `args`. `done` gets the status -1 when it is not known whether it ran, or when it did not.
+-- Runs `dispatch` with `args`; `slow` ones may take minutes. `done` gets the status -1 when it is not known whether it ran, or when it did not.
 function link.run(
 	cx: WindowCx,
 	args: { string },
 	stdin: string?,
-	done: (status: number, out: string, err: string, cx: WindowCx) -> ()
+	done: (status: number, out: string, err: string, cx: WindowCx) -> (),
+	slow: boolean?
 )
+	local limit = if slow then programs.slow_ms else programs.answer_ms
 	reach(cx, function(id, why, cx)
 		if not id then
 			done(-1, "", why :: string, cx)
 			return
 		end
-		local message = { op = "run", args = args, stdin = stdin }
-		cx.hosts:send(id, message, { timeout_ms = programs.answer_ms }):next(function(answer: any, err, cx)
+		local message = { op = "run", args = args, stdin = stdin, timeout_ms = limit }
+		cx.hosts:send(id, message, { timeout_ms = limit }):next(function(answer: any, err, cx)
 			if answer then
 				done(answer.status, answer.stdout, answer.stderr, cx :: WindowCx)
 			elseif string.find(err :: string, "timed out", 1, true) then
-				local seconds = programs.answer_ms // 1000
+				local seconds = limit // 1000
 				done(
 					-1,
 					"",

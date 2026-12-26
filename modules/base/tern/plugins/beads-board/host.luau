@@ -131,7 +131,7 @@ local function run_for(ev: any)
 	local ok, why = pcall(
 		tern.process.run :: any,
 		{ dispatch, table.unpack(ev.data.args) },
-		{ stdin = ev.data.stdin or "", timeout_ms = programs.answer_ms },
+		{ stdin = ev.data.stdin or "", timeout_ms = ev.data.timeout_ms },
 		function(result)
 			if not result.timed_out then -- else the window has stopped waiting too
 				ev:reply({ status = result.status, stdout = result.stdout, stderr = result.stderr })
