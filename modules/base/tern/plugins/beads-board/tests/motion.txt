@@ -19,7 +19,7 @@ key Escape
 type " echo not lost"
 expect "echo not lost"
 wait 500
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 freeze-anims
 plugins run plugin.beads-board.open
 expect-node ".veil.back"
@@ -55,4 +55,4 @@ expect-node ".sheet-field:focus"
 key Escape
 expect-node "body:not(:has(.board-sheet))"
 key Escape
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"

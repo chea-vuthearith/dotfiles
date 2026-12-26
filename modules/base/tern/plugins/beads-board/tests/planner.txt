@@ -15,6 +15,7 @@ wait 100
 key Space
 expect-node ".menu-row[aria-label='Plan it with a planner']"
 key o
+expect-node "body:not(:has(.veil.back)) .beside .card.here"
 expect "This is the plan of shop-2"
 wait 300
 shot pane
@@ -25,6 +26,7 @@ wait 300
 key Space
 expect-node ".menu-row[aria-label='Go to its planner']"
 key o
+expect-node "body:not(:has(.veil.back))"
 expect "This is the plan of shop-2"
 plugins run plugin.beads-board.open
 expect-node ".card.sel"

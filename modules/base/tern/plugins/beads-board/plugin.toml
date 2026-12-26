@@ -7,6 +7,12 @@ icon = "box"
 host = "host.luau"
 window = "window.luau"
 
+[[blocks]]
+id = "list"
+title = "Board"
+palette = false
+ui = "board"
+
 [ui.board]
 entry = "ui.luau"
 styles = ["board.css"]

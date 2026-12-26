@@ -25,6 +25,7 @@ for _, what in
     "merge",
     "silent",
     "offline",
+    "takes",
     "memory",
     "github",
     "limit",
@@ -41,3 +42,24 @@ do
     end,
   })
 end
+
+-- As ctrl+h does; the scenarios have no key for it.
+tern.command({
+  id = "to-list",
+  title = "Focus the list",
+  run = function(cx)
+    for _, pane in cx.session:panes() do
+      if pane.block == "beads-board.list" and pane.tab == cx.session:tab_of(cx.session:focused() :: number) then
+        cx.layout:focus(pane.pane)
+      end
+    end
+  end,
+})
+
+tern.command({
+  id = "close",
+  title = "Close the pane with the focus",
+  run = function(cx)
+    cx.layout:close(cx.session:focused() :: number)
+  end,
+})

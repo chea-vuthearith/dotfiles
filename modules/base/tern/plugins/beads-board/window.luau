@@ -7,6 +7,9 @@ local programs = require("./dispatch")
 
 local LEAVE_MS = 140 -- --leave-modal of Tern, how long the popup takes to go
 local HOST_IDS = 2 ^ 46 -- a pane of a remote host has its id there plus a multiple of this
+local LIST = "beads-board.list" -- the block of ./host.luau
+local LIST_SHARE = 0.35
+local MIN_COLS = 100 -- of a tab with a list
 local FOLLOW_MS = 200 -- how long a card must be open before its worker is followed
 
 local open = false
@@ -69,9 +72,47 @@ local function show_pane(cx: WindowCx, where: string): string?
 		.. (if connected then "in a pane that this window does not have" else "which this window is not connected to")
 end
 
--- Where the user was when he opened an editor, by its pane.
-type Place = { session: number, pane: number?, card: string }
-local edits: { [number]: Place } = {}
+local function host_with(cx: WindowCx, pane: number): ManagedHost?
+	for _, host in cx.hosts:list() do
+		if table.find(host.panes, pane) then
+			return host
+		end
+	end
+	return nil
+end
+
+-- The columns of a tab with two panes, which Tern does not tell: from the share that some of them are.
+local function columns(cx: WindowCx, tab: number, left: number): number
+	local function split(): any
+		return (cx.session:layout(tab) :: any).root
+	end
+	local before = split().ratio
+	cx.layout:resize(left, "right", 10)
+	local after = split()
+	cx.layout:set_ratio(tab, after.id, before)
+	return 10 / (after.ratio - before)
+end
+
+-- The cards on the left of a program that was just opened on `card`, which keeps the focus.
+local function put_list(cx: WindowCx, pane: number, card: string): number?
+	local host = host_with(cx, pane)
+	if not host then
+		return nil
+	end
+	local args = { card, `{own_name(host)}:{pane % HOST_IDS}` }
+	local where = { target = pane, dir = "left", ratio = LIST_SHARE, focus = false }
+	local list = cx:new_block(LIST, args, "split", where :: any)
+	if columns(cx, cx.session:tab_of(pane) :: number, list) < MIN_COLS then
+		cx.layout:close(list)
+		return nil
+	end
+	return list
+end
+
+-- Where the user was when he opened a program, by its pane.
+type Place = { session: number, pane: number?, card: string, list: number? }
+local places: { [number]: Place } = {}
+local focused = 0 -- the pane that had the focus until now
 
 local function go_back(cx: WindowCx, place: Place)
 	for _, session in cx.sessions:list() do
@@ -153,11 +194,10 @@ s = board.new({
 			end
 			local argv = table.clone(PROGRAMS[what])
 			table.insert(argv, card)
-			local place = { session = now.sessions:current().id, pane = now.session:focused(), card = card }
+			local place: Place = { session = now.sessions:current().id, pane = now.session:focused(), card = card }
 			local opened = now.hosts:terminal(server, { command = command(argv) })
-			if what == "edit" then
-				edits[opened] = place
-			end
+			place.list = put_list(now, opened, card)
+			places[opened] = place
 		end
 		hide()
 		return nil
@@ -333,10 +373,20 @@ local function show(cx: WindowCx, card: string?)
 	end)
 end
 
+tern.on("focus", function(ev, cx)
+	focused = ev.pane
+	local pane = cx.session:pane(ev.pane)
+	local host = if pane and pane.block == LIST then host_with(cx, ev.pane) else nil
+	if host then -- a block with a bundle gets no keys when its pane gets the focus: the bundle must take them
+		cx.hosts:send(host.id, { op = "focus", pane = ev.pane % HOST_IDS })
+	end
+end)
+
+-- Tern tells of the new focus after this. A program that ends while he is elsewhere leaves him there.
 tern.on("pane_closed", function(ev, cx)
-	local place = edits[ev.pane]
-	edits[ev.pane] = nil
-	if not place or open then
+	local place = places[ev.pane]
+	places[ev.pane] = nil
+	if not place or open or not (focused == ev.pane or focused == place.list) then
 		return
 	end
 	go_back(cx, place)
@@ -358,6 +408,21 @@ tern.command({
 		end
 	end,
 })
+
+-- From the list beside a program: shows a pane, or the card when this window can't.
+tern.route.link(function(link, cx)
+	local card, where = string.match(link.url, "^beads%-board:pane/([%w._-]+)/(.+)$")
+	if not card then
+		return nil
+	end
+	local why = show_pane(cx, where :: string)
+	if why and not open then
+		show(cx, card)
+		s.note = why
+		draw()
+	end
+	return { handled = true }
+end)
 
 -- From a badge in a reply of omp (base/ai/omp/extensions/card-badges.ts).
 tern.route.link(function(link, cx)

@@ -23,7 +23,7 @@ key Escape
 expect-node "body:not(:has(.board-sheet))"
 expect-node ".foot [role=status][aria-label*='Space c opens it']"
 key Escape
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 plugins run plugin.beads-board.open
 expect-node ".card.sel[aria-label='Faster search in the ticket list']"
 wait 300

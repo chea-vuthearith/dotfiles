@@ -16,7 +16,7 @@ expect-node ".tab.on:nth-child(5)"
 expect-node ".card.sel[aria-label='Sort pinned tickets']"
 key Alt+w
 key b
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 type "echo typed"
 expect "echo typed"
 shot closed
@@ -27,7 +27,7 @@ expect-node ".tab.on:nth-child(5)"
 key j
 expect-node ".card:not(.sel)[aria-label='Sort pinned tickets']"
 key Escape
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"
 plugins run plugin.beads-board.open
 plugins run plugin.beads-board.open
-expect-node "body:not(:has(.plugin-mount .app))"
+expect-node "body:not(:has(.veil.back))"

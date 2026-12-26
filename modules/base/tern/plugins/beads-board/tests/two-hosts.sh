@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Tests ../link.luau, its half in ../host.luau and the programs the popup opens (Space i, o and w) between two throwaway
-# Tern hosts on this machine, a (the "server") and b (the one that is looked at), with the stub `dispatch`. It takes three minutes, never touches the user's Tern and
-# removes all it made: bash modules/base/tern/plugins/beads-board/tests/two-hosts.sh
+# Tern hosts on this machine, a (the "server") and b (the one that is looked at), with the stub `dispatch` and the real
+# omp. It takes four minutes, never touches the user's Tern and removes all it made. With DIR it leaves its shots there:
+# bash modules/base/tern/plugins/beads-board/tests/two-hosts.sh [DIR]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$HOME/.local/state/board-test
+shots=${1:-$root/out}
 log=$root/said
 data=$root/a/plugin/data/board
 declare -A port=([a]=18376 [b]=18377)
@@ -88,13 +90,13 @@ on() { press shown; said 5 "shown $ip:${port[$1]}"; }
 # on_card TITLE: opens the popup and selects the card
 on_card() {
   press open
-  ctl expect-node ".card.sel"
+  ctl expect-node '".veil.back .card.sel"'
   ctl wait 300
   ctl key /
   ctl expect-node ".tn-pk"
   ctl type "\"$1\""
   ctl key Enter
-  ctl expect-node "\".card.sel[aria-label='$1']\""
+  ctl expect-node "\".veil.back .card.sel[aria-label='$1']\""
   ctl wait 300
 }
 
@@ -104,24 +106,37 @@ action() {
   ctl key "$1"
 }
 
-# back_on_b TITLE TEXT: the popup is open on that card and shows TEXT, over the pane of b
-back_on_b() {
-  ctl expect-node "\".card.sel[aria-label='$1']\""
-  on b
-  ctl expect '"I am on b"'
-  for _ in {1..50}; do
-    if tern ctl --control "$root/ctl.sock" boxes | grep -F -- "$2" >/dev/null; then return 0; fi
+# shows TEXT: also what `ctl expect` does not see, as it only reads terminals
+shows() {
+  for _ in {1..100}; do
+    if tern ctl --control "$root/ctl.sock" boxes | grep -F -- "$1" >/dev/null; then return 0; fi
     sleep 0.1
   done
-  fail "the popup does not show '$2'"
+  fail "nothing shows '$1'"
 }
+
+# back_on_b TITLE TEXT: the popup is open on that card and shows TEXT, over the pane of b
+back_on_b() {
+  ctl expect-node "\".veil.back .card.sel[aria-label='$1']\""
+  on b
+  ctl expect '"I am on b"'
+  shows "$2"
+}
+
+in_list() {
+  press to-list
+  ctl expect-node '".beside .keys:focus"'
+}
+
+# beside TITLE CLASSES: the list beside the program shows that card with these classes
+beside() { ctl expect-node "\".beside .card$2[aria-label='$1']\""; }
 
 noted() { grep -c "\"$1\"" "$data/do" || true; }
 
 children() { pids a | xargs -rI{} sh -c 'tr "\0" " " </proc/{}/cmdline 2>/dev/null; echo' | grep -c "/dispatch $1" || true; }
 
 clean_up
-mkdir -p "$root/bin" "$root/stub" "$root/window" "$data"
+mkdir -p "$root/bin" "$root/stub" "$root/home" "$root/window" "$data"
 cp "$here/stub/beads-board/dispatch" "$root/stub"
 cat >"$root/bin/ssh" <<END
 #!/bin/sh
@@ -133,13 +148,22 @@ cat >"$root/bin/dispatch" <<END
 #!/bin/sh
 TERN_CONFIG_DIR="$root/a" BOARD_TEST_DATA="$data" exec "$root/stub/dispatch" "\$@"
 END
+# the real omp for one card, without the user's settings, sessions and logins
+cat >"$root/bin/plan" <<END
+#!/bin/sh
+if [ "\$1" != dot-1 ]; then exec "$root/bin/dispatch" plan "\$1"; fi
+"$root/bin/dispatch" note "\$1" planner_pane "\$(uname -n):\$TERN_PANE" </dev/null
+cd "$root/home" && exec env HOME="$root/home" OMP_PROFILE= omp --offline --no-session
+END
 chmod +x "$root/bin"/*
+mkdir -p "$root/home/.omp/agent"
+echo "setupVersion: 3" >"$root/home/.omp/agent/config.yml"
 for dir in "$root/a/plugins/beads-board" "$root/b/plugins/beads-board" "$root/plugin"; do
   mkdir -p "$dir"
   cp "$here"/../{*.luau,*.css,plugin.toml} "$dir"
   cat >"$dir/dispatch.luau" <<END
 local dispatch = "$root/bin/dispatch"
-return { host = "$ip:${port[a]}", dispatch = dispatch, plan = { dispatch, "plan" }, pair = { dispatch, "pair" }, answer_ms = 3000 }
+return { host = "$ip:${port[a]}", dispatch = dispatch, plan = { "$root/bin/plan" }, pair = { dispatch, "pair" }, answer_ms = 3000 }
 END
 done
 mv "$root/plugin/window.luau" "$root/plugin/popup.luau"
@@ -148,7 +172,7 @@ for dir in a b window; do echo '{"auto_update":false}' >"$root/$dir/settings.jso
 
 serve a
 serve b
-in_host window setsid tern serve --control "$root/ctl.sock" --out "$root/out" >"$root/window/log" 2>&1 </dev/null &
+in_host window setsid tern serve --control "$root/ctl.sock" --out "$shots" >"$root/window/log" 2>&1 </dev/null &
 for _ in {1..600}; do [[ ! -S $root/ctl.sock ]] || break; sleep 0.1; done
 tern ctl --control "$root/ctl.sock" plugins load "$root/plugin" >/dev/null
 
@@ -180,6 +204,7 @@ said 5 "limit 7"
 [[ $(children watch) == 1 ]] || fail "$(children watch) times dispatch watch for two watchers"
 
 card="Let users pin a dashboard"
+ctl size 1500 900
 ctl type '" echo I am on b"' # with a space, as the shell has the user's history
 ctl key Enter
 ctl expect '"I am on b"'
@@ -199,7 +224,14 @@ action i
 ctl expect '"Written in nvim"'
 on a
 ctl wait 500
-ctl type '":q"'
+ctl type oSecond
+ctl key Escape
+ctl click 541 58 # the start of the first line
+ctl type '"iClicked, "'
+ctl expect '"Clicked, Written in nvim"'
+ctl shot nvim
+ctl key Escape
+ctl type '":q!"'
 ctl key Enter
 back_on_b "$card" "Written in nvim"
 [[ $(noted desc) == 1 ]] || fail "a text that did not change was saved"
@@ -231,6 +263,67 @@ ctl expect '"This is the plan of shop-2"'
 on a
 [[ $(noted planner_pane) == 1 ]] || fail "a second planner was started"
 
+other="Clean up old build results every week"
+echo '"takes"' >>"$data/do"
+beside "$card" .sel.here
+beside "$other" .here
+in_list
+for _ in j j j; do ctl key "$_"; done
+beside "$other" .sel.here
+ctl key Enter
+ctl wait 300
+ctl type '"typed after Enter"'
+ctl expect '"typed after Enter"'
+press to-b
+on b
+on_card "$other"
+action o
+ctl expect '"typed after Enter"'
+on a
+[[ $(noted planner_pane) == 1 ]] || fail "a second planner was started"
+ctl key Enter
+back_on_b "$card" "Let users pin a dashboard"
+
+ctl wait 300
+ctl size 740 900 # about 90 columns
+action i
+ctl expect '"Written in nvim"'
+sleep 2
+ctl expect-node '"body:not(:has(.beside))"'
+ctl shot narrow
+ctl type '":q"'
+ctl key Enter
+back_on_b "$card" "Let users pin a dashboard"
+ctl size 1500 900
+ctl key Escape
+
+planned="Show battery of my headphones in the bar"
+on_card "$planned"
+action o
+beside "$planned" .sel.here
+on a
+sleep 5
+ctl type '"jk in omp"'
+shows "jk in omp"
+ctl shot omp
+in_list
+ctl key j
+beside "$planned" .here
+beside "Renew the domain" .sel
+ctl shot omp-list
+ctl key k
+beside "$planned" .sel.here
+ctl key Enter
+ctl wait 300
+ctl type '" and more"'
+shows "jk in omp and more"
+for _ in {1..18}; do ctl key Backspace; done
+ctl type /exit
+shows "Exit the application"
+ctl key Enter
+back_on_b "$planned" "Saw this on"
+ctl key Escape
+
 press to-b
 on b
 on_card "Quiet start after a reboot"
@@ -244,8 +337,9 @@ action w
 ctl expect '"This is the pair of dot-4"'
 on a
 [[ $(noted pair_pane) == 1 ]] || fail "a second session was started"
-press to-b
-on b
+ctl key Enter
+back_on_b "Quiet start after a reboot" "Quiet start after a reboot"
+ctl key Escape
 
 stop a || fail "a did not stop"
 said 15 "lost "

@@ -1,11 +1,14 @@
 --!strict
--- What ./link.luau of any window asks: `dispatch` on the machine this runs on.
+-- What ./link.luau of any window asks: `dispatch` on the machine this runs on. And the block "list", the cards beside a
+-- program that ./window.luau opened here.
+local board = require("./board")
 local programs = require("./dispatch")
 local dispatch = programs.dispatch
 
 local LINES = 200 -- of a worker that are kept
 local HOLD_MS = 8000 -- until an answer without lines, so that a window notices when none come
 local UNASKED_MS = 60000
+local RETRY_MS = 5000
 
 type Line = { at: number, text: string, head: boolean }
 type Waiting = { ev: any, seen: number, timer: TimerHandle? }
@@ -140,6 +143,150 @@ local function run_for(ev: any)
 	end
 end
 
+-- ── the list beside a program ──────────────────────────────────────────────
+
+-- `where`: HOST:PANE of the program, as in `planner_pane`.
+type Beside = { s: board.State, cx: BlockCx, card: string, where: string, focus: number, stop: () -> () }
+
+local lists: { [number]: Beside } = {} -- by their pane
+local OPENS = { enter = true, l = true, right = true }
+
+local function runs(pane: number?): boolean
+	for _, other in tern.pane.list() do
+		if other.pane == pane then
+			return true
+		end
+	end
+	return false
+end
+
+local function pane_of(where: string): number?
+	return tonumber(string.match(where, ":(%d+)$"))
+end
+
+local function host_of(where: string?): string?
+	return string.match(where or "", "^(.*):%d+$")
+end
+
+-- Every board that `dispatch watch` prints, until the returned function is called.
+local function watch(got: (now: any) -> (), lost: (why: string) -> ()): () -> ()
+	local stopped = false
+	local data = { seen = 0 }
+	local ask: () -> ()
+	local ev = { data = data }
+	function ev.reply(_, answer: any)
+		if stopped then
+			return
+		elseif answer.error then
+			tern.timer(RETRY_MS, ask)
+			lost(answer.error)
+			return
+		end
+		data.seen = answer.seen
+		ask()
+		if #answer.lines > 0 then
+			got(tern.json.decode(answer.lines[#answer.lines]))
+		end
+	end
+	function ask()
+		if not stopped then
+			listen(ev, { "watch" })
+		end
+	end
+	ask()
+	return function()
+		stopped = true
+	end
+end
+
+-- Whether the program of this tab is about the card: it was opened on it, or the planner took it up later.
+local function is_here(list: Beside, card: board.Card): boolean
+	return card.id == list.card or card.planner_pane == list.where or card.pair_pane == list.where
+end
+
+-- ./window.luau does it in the windows that show this list.
+local function go_to(list: Beside, card: board.Card)
+	local id, there = card.id, card.planner_pane
+	local function to(pane: string)
+		list.cx:open(`beads-board:pane/{id}/{pane}`)
+	end
+	local function popup()
+		list.cx:open("beads-board:show/" .. id)
+	end
+	if is_here(list, card) then
+		to(list.where)
+	elseif there and host_of(there) == host_of(list.where) then
+		-- `planner_pane` outlives the planner; `dispatch plan` refuses while one is in that pane
+		tern.process.run({ dispatch, "plan", id, "-", "--check" }, { stdin = "" }, function(result)
+			if result.status ~= 0 and string.find(result.stderr, there, 1, true) then
+				to(there)
+			else
+				popup()
+			end
+		end)
+	else
+		popup()
+	end
+end
+
+local block: BlockDef<Beside> = {
+	init = function(cx, args)
+		local s = board.new({} :: any) -- no key that ./ui.luau takes here needs a window
+		local list: Beside = { s = s, cx = cx, card = args[1], where = args[2], focus = 0, stop = function() end }
+		if not runs(pane_of(list.where)) then
+			cx:exit(0)
+			return list
+		end
+		lists[cx.pane] = list
+		list.stop = watch(function(now)
+			local first = not s.loaded
+			board.got(s, now)
+			if first then
+				board.show(s, list.card)
+			end
+			cx:render()
+		end, function(why)
+			board.lose(s, why)
+			cx:render()
+		end)
+		return list
+	end,
+	model = function(list)
+		local marks = {}
+		for _, card in list.s.cards do
+			if is_here(list, card) then
+				marks[card.id] = true
+			end
+		end
+		return board.beside(list.s, marks, list.focus)
+	end,
+	event = function(list, ev)
+		local s = list.s
+		local card = if ev.ev == "press" then board.selected(s) else board.card_of(s, ev.value)
+		if ev.ev == "press" and not OPENS[ev.value] then
+			board.press(s, ev.value)
+		elseif card and ev.ev == "jump" then
+			board.jump(s, card.id)
+		elseif card then
+			board.show(s, card.id)
+			go_to(list, card)
+		end
+	end,
+	unmount = function(list, cx)
+		list.stop()
+		lists[cx.pane] = nil
+	end,
+}
+tern.block.define("list", block)
+
+tern.on("pane_exited", function(ev)
+	for _, list in lists do
+		if pane_of(list.where) == ev.pane then
+			list.cx:exit(0)
+		end
+	end
+end)
+
 tern.on("message", function(ev)
 	local data = ev.data
 	if data.op == "run" then
@@ -148,6 +295,12 @@ tern.on("message", function(ev)
 		listen(ev, { "watch" })
 	elseif data.op == "follow" then
 		listen(ev, { "follow", data.card })
+	elseif data.op == "focus" then
+		local list = lists[data.pane]
+		if list then
+			list.focus += 1
+			list.cx:render()
+		end
 	end
 end)
 

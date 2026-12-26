@@ -31,6 +31,14 @@ for _, key in { "down", "up", "right", "left", "enter", "space" } do
 	CHORDS[key] = key
 end
 
+-- What the list beside a program takes. Every other key stays with Tern.
+local BESIDE: { [string]: string } = {}
+for chord, key in CHORDS do
+	if string.find(" j k g G { } [ ] r . l up down right enter ctrl+d ctrl+u ctrl+o ctrl+i ", ` {key} `, 1, true) then
+		BESIDE[chord] = key
+	end
+end
+
 local MARK = { closed = "✓", in_progress = "●" }
 
 local rows: { [string]: any } = {}
@@ -190,7 +198,10 @@ local function list(body: any, m: any)
 				fresh += 1
 				ready[id] = true
 			end
-			local class = "card " .. row.tone .. (if id == m.sel then " sel" else "")
+			local class = "card "
+				.. row.tone
+				.. (if id == m.sel then " sel" else "")
+				.. (if m.marks and m.marks[id] then " here" else "")
 			local on = {
 				click = function(ui: any, ev: any)
 					if not string.find(ev.target or "", "/to%d+$") then -- not on the name of another card
@@ -203,7 +214,7 @@ local function list(body: any, m: any)
 				class = class,
 				["aria-label"] = row.title,
 				on = on,
-				drag = { payload = id, axis = "both" },
+				drag = if m.beside then nil else { payload = id, axis = "both" },
 			})
 			keys.cards[id] = item.key
 			if not kit.memo(item, row.version) then
@@ -479,7 +490,33 @@ end
 
 -- ── the board ──────────────────────────────────────────────────────────────
 
+local function draw_banner(app: any, m: any)
+	if #m.banner > 0 then
+		local node = box(app, "banner", "banner")
+		for i, line in m.banner do
+			box(node, i, "banner-line", { text = line })
+		end
+	end
+end
+
+-- The list alone, in a block beside a program.
+local function draw_beside(root: any, m: any)
+	local app = box(root, "app", "app beside", { keys = BESIDE, on = { shortcut = pressed, click = keep_focus } })
+	el(app, "keys", "button", { class = "keys", ["aria-label"] = "Board" })
+	draw_banner(app, m)
+	local body = box(app, "body", "body")
+	if m.loaded then
+		list(body, m)
+	elseif #m.banner == 0 then
+		box(body, "wait", "dim", { text = "Reading the cards" })
+	end
+end
+
 local function draw(root: any, m: any)
+	if m.beside then
+		draw_beside(root, m)
+		return
+	end
 	local back = box(root, "back", "veil back" .. fading(not m.leaving), { on = { dismiss = send("hide", "") } })
 	local app = kit.place(root, "app", back, "div", {
 		class = "app" .. (if m.inside then " inside" else ""),
@@ -500,12 +537,7 @@ local function draw(root: any, m: any)
 		box(app, "paused", "paused", { text = "Paused, ! to go on", on = press("!") })
 	end
 	bar(app, m)
-	if #m.banner > 0 then
-		local node = box(app, "banner", "banner")
-		for i, line in m.banner do
-			box(node, i, "banner-line", { text = line })
-		end
-	end
+	draw_banner(app, m)
 	for _, limit in m.limits do
 		box(app, "limit:" .. limit.profile, "wait limit", { text = limit.text, ["aria-label"] = limit.text })
 	end
@@ -629,6 +661,9 @@ end
 
 local function render(ui: any, m: any)
 	local shown_before, was_shown = shown ~= nil, shown or {}
+	if m.beside and m.order == was_shown.order then
+		m.cols = nil -- a block is sent whole each time, as more than one window may show it
+	end
 	local moved = m.cols ~= nil and same_view(was_shown, m)
 	if moved then
 		glide(ui)
@@ -684,7 +719,11 @@ local function render(ui: any, m: any)
 	end
 	shown = m
 	paint(ui)
-	if not shown_before then
+	if m.beside then
+		if m.focus ~= focus then
+			ui.focus(holder) -- Tern refuses it while another pane has the focus
+		end
+	elseif not shown_before then
 		lay(ui, "back", holder)
 	elseif m.sheet and not was_shown.sheet then
 		lay(ui, "sheet" .. sheets, holder)

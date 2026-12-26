@@ -146,6 +146,11 @@ def apply(board, order):
                 derive(c)
             case "github":
                 board["cards"] = [c for c in board["cards"] if c["column"] != "in_review"] + REVIEWED
+            case "takes":  # the planner of shop-2 plans this one too
+                pane = next(c for c in board["cards"] if c["id"] == "shop-2")["planner_pane"]
+                c = next(c for c in board["cards"] if c["id"] == "dot-2")
+                c["planner_pane"], c["column"] = pane, "planning"
+                derive(c)
             case "memory":
                 board["workers"]["waits"] = "memory"
             case "rest" | "work":

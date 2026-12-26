@@ -11,6 +11,8 @@
 .leaving .app,.leaving .board-sheet{animation:tnModalOut var(--leave-modal) var(--ease) both}
 .menu.leaving,.moves.leaving{animation:leaveOut var(--leave-pop) var(--ease) both}
 .app{position:relative;container:board / inline-size;box-sizing:border-box;width:90vw;height:90vh;padding:14px 16px 4px;border:1px solid var(--l1);border-radius:12px;background:var(--bg-3);box-shadow:0 16px 48px rgb(0 0 0 / .3);display:flex;flex-direction:column;gap:12px;font-size:14px;line-height:20px;color:var(--t1)}
+.app.beside{width:100%;height:100%;padding:10px 12px 0;border:none;border-radius:0;box-shadow:none;background:transparent;animation:none}
+.app.beside .cols{width:100%}
 .bar{display:flex;gap:12px;align-items:center;justify-content:space-between}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
 .tab{border:1px solid transparent;background:transparent;color:var(--t2);border-radius:6px;padding:3px 9px}
@@ -42,6 +44,7 @@
 .sec.empty .rows{padding-bottom:0}
 .card{display:flex;gap:12px;align-items:center;border:1px solid var(--l1);background:var(--bg-4);border-radius:8px;padding:8px 10px;cursor:pointer;min-width:0}
 .card.sel{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.card.here{background:color-mix(in srgb,var(--accent) 16%,var(--bg-4))}
 .card.red .card-title{color:var(--bad)}
 .card.yellow .card-title{color:var(--warn)}
 .card-main{display:flex;flex-direction:column;align-items:flex-start;gap:6px;flex:1;min-width:0}

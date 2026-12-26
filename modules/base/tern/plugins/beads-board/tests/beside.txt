@@ -1,0 +1,97 @@
+# The list beside a planner: its cards marked, keys on the side with the focus, Enter and a click on other cards, and
+# nothing left of it when the planner ends or its pane is closed.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+ready
+type "clear; echo I was here"
+key Enter
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "pin a dashboard"
+key Enter
+expect-node ".card.sel[aria-label='Let users pin a dashboard']"
+wait 100
+key Space
+expect-node ".menu-row"
+key o
+expect-node ".beside .card.here[aria-label='Let users pin a dashboard']"
+expect "This is the plan of shop-2"
+expect-node ".beside .card.sel.here[aria-label='Let users pin a dashboard']"
+expect-node "body:not(:has(.veil.back))"
+wait 300
+type "jj typed in the planner"
+expect "jj typed in the planner"
+expect-node ".beside .card.sel[aria-label='Let users pin a dashboard']"
+plugins run plugin.orders.takes
+expect-node ".beside .card.here[aria-label='Clean up old build results every week']"
+wait 300
+shot planner
+plugins run plugin.orders.to-list
+expect-node ".beside .keys:focus"
+key j
+expect-node ".beside .card.sel[aria-label='Export recordings as CSV']"
+key j
+key j
+expect-node ".beside .card.sel.here[aria-label='Clean up old build results every week']"
+wait 300
+shot list
+key Enter
+wait 500
+type " and again"
+expect "jj typed in the planner and again"
+plugins run plugin.orders.to-list
+expect-node ".beside .keys:focus"
+key j
+key j
+expect-node ".beside .card.sel[aria-label='Warn when the disk is nearly full']"
+key Enter
+expect-node ".veil.back .inside .panel[aria-label='Warn when the disk is nearly full']"
+wait 300
+shot popup
+key Escape
+expect-node "body:not(:has(.veil.back))"
+wait 300
+click ".beside .card[aria-label='Renew the domain']"
+expect-node ".veil.back .inside .panel[aria-label='Renew the domain']"
+key Escape
+expect-node "body:not(:has(.veil.back))"
+wait 300
+click ".beside .card[aria-label='Let users pin a dashboard']"
+wait 500
+key Enter
+expect-node ".veil.back .card.sel[aria-label='Let users pin a dashboard']"
+expect-node "body:not(:has(.beside))"
+expect "I was here"
+wait 500
+shot after
+click ".veil.back .card[aria-label='Export recordings as CSV']"
+key Space
+expect-node ".menu-row"
+key o
+expect-node ".beside .card.here[aria-label='Export recordings as CSV']"
+expect "This is the plan of log-1"
+type "the first"
+expect "the first"
+plugins run plugin.beads-board.open
+expect-node ".veil.back .card.sel"
+wait 300
+click ".veil.back .card[aria-label='Show battery of my headphones in the bar']"
+key Space
+expect-node ".menu-row"
+key o
+expect-node ".beside .card.here[aria-label='Show battery of my headphones in the bar']"
+expect "This is the plan of dot-1"
+expect-node ".beside .card.sel.here[aria-label='Show battery of my headphones in the bar']"
+wait 500
+click ".beside .card[aria-label='Export recordings as CSV']"
+expect "the first"
+expect-node "body:not(:has(.veil.back))"
+wait 300
+shot other-planner
+plugins run plugin.orders.close
+expect-node ".veil.back .card.sel[aria-label='Export recordings as CSV']"
+wait 300

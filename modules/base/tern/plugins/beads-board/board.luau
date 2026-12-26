@@ -85,6 +85,7 @@ export type State = {
 	rows: { [string]: Row },
 	repos: { string },
 	need: number,
+	arranged: number, -- how often
 
 	sel: string?,
 	inside: boolean,
@@ -139,6 +140,7 @@ function board.new(does: Does): State
 		rows = {},
 		repos = {},
 		need = 0,
+		arranged = 0,
 		inside = false,
 		item = 1,
 		help = false,
@@ -295,6 +297,7 @@ function board.arrange(s: State)
 	local repos: { [string]: boolean } = {}
 	local rows = s.rows
 	s.list, s.cols, s.rows, s.repos, s.need = {}, {}, {}, {}, 0
+	s.arranged += 1
 	s.sent.card = nil -- it may have changed in place
 	local wanted = board.card_of(s, s.follow)
 	if wanted and (s.show_hidden or not HIDDEN[wanted.column]) then
@@ -992,6 +995,31 @@ function board.model(s: State): any
 		out.live = { id = live.id, head = live.head, lines = live.lines, lost = live.lost }
 	end
 	return out
+end
+
+-- The model of the list beside a program, with these cards marked. Always whole, as each window that shows it draws it.
+function board.beside(s: State, marks: { [string]: boolean }, focus: number): any
+	local rows = {}
+	for id, row in s.rows do
+		rows[id] = row.row
+	end
+	s.versions += 1
+	return {
+		beside = true,
+		marks = marks,
+		sel = s.sel,
+		loaded = s.loaded,
+		repo = s.repo,
+		show_hidden = s.show_hidden,
+		banner = banner(s),
+		limits = {},
+		cols = s.cols,
+		rows = rows,
+		order = s.arranged,
+		focus = focus,
+		frames = { s.frames[#s.frames] },
+		version = s.versions,
+	}
 end
 
 -- The bundle has drawn the model with this version.
