@@ -88,7 +88,7 @@ class Quick(unittest.TestCase):
         self.addCleanup((bin / "ssh").unlink)
         far = {"DISPATCHER_HOST": "elsewhere"}
         self.assertEqual(self.quick("review", "--list", "quick-shop", stdin="x", **far).stdout.splitlines()[1:], ["elsewhere", "dispatch quick review --list quick-shop"])
-        self.assertRegex(self.quick("review", "quick-shop", "--list", **far).stdout, r"\nquick-shop-\S+ in ")
+        self.assertRegex(self.quick("review", "quick-shop", "--list", **far).stdout, r"(?m)^quick-shop-\S+ in ")
 
 
 if __name__ == "__main__":
