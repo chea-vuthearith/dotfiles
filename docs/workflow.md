@@ -1,6 +1,14 @@
 # How to step through every workflow
 
-You write down what you want. A planner plans it with you, workers build it, and you look at the result. Every piece of work is a card on the board. You need to act only on cards with a red title.
+You write down what you want. A planner plans it with you, workers build it, and you look at the result. Every piece of work is a card on the board.
+
+A card with a red title needs you now. Other cards need you too, but are not red:
+
+- those in Todo, Mine, Planned and Blocked
+- those in In review with the tag "changes asked" or "ready to merge"
+- some in Planning and In progress
+
+[The board](#cards-that-need-you-but-are-not-red) says what to do with each.
 
 `<card>` in a command is the id of the card, such as `dotfiles-abc`. `<project>` is a name from `bd lists`.
 
@@ -54,11 +62,27 @@ A quick task (`t`) skips Todo, Planning and Planned.
 
 The first time on a new machine, open Switch host with `alt+w h`, choose `server` and trust its key. Until then the board tells you to.
 
-A red title needs you, and the card says why. A yellow title waits for something else. The top right corner counts the red cards; `]r` and `[r` jump between them. A planned card is not red, so look in Planned yourself.
+A red title needs you, and the card says why. A yellow title waits, and the card says for what. The top right corner counts the red cards; `]r` and `[r` jump between them.
 
 In the menus `h` goes back. When a question asks for a yes, `Enter` is yes and `h` is no.
 
 The mouse works too: click a card, a menu line or a question, or drag a card to another column.
+
+### Cards that need you but are not red
+
+The number in the corner does not count these cards, and `]r` does not stop at them. Look for them yourself, for example once a day: `Tab` to All projects, then `}` from column to column.
+
+| Column | Which cards | What to do |
+| --- | --- | --- |
+| Todo | all: nothing starts by itself | plan it: [2](#2-plan-a-feature-with-a-planner) |
+| Mine | all: only you can do them | do it, then `Space m c`: [11](#11-mine-blocked-deferred-dropped-and-undo) |
+| Planning | the planner is closed, or runs on another machine than the server | `Space o`, or answer it on that machine: [2](#2-plan-a-feature-with-a-planner) |
+| Planned | those you did not approve yet | `Space g`: [5](#5-approve-a-plan-and-auto) |
+| In progress | "you were working on this": you closed a live session before its end | `Space w`: [8](#8-ask-for-changes) |
+| Blocked | something outside holds it, and nothing tells the board when that ends | `Space m i` when it ends: [11](#11-mine-blocked-deferred-dropped-and-undo) |
+| In review | the tag "changes asked" or "ready to merge" | [9](#9-reviews-by-coworkers-and-qa) |
+
+Telegram is silent about them, with two exceptions: a card that comes to Blocked by itself, and a failed deploy, which makes a card in Mine. See [16](#16-telegram-messages).
 
 ## 1. Note an idea
 
@@ -268,8 +292,12 @@ Use it in projects that end in review. The board asks GitHub every 5 minutes.
    | QA | Approved; the QA label is missing | wait |
    | ready to merge | Everything is there | merge it on GitHub, or wait for who merges there |
 
+   None of these tags turns the card red or sends a message, not even "changes asked" and "ready to merge". `]r` does not find them. Look at the tags in In review yourself, on All projects.
+
 3. For changes, press `Space b` to read them, then `Space o` or `Space w` as in [8](#8-ask-for-changes). `Space w` works only on cards that our workers built. Answer your coworkers on GitHub yourself.
-4. When the changes are done, the card is red again. Look, and press `Space g`.
+4. When the changes are done, the card turns red. Look, and press `Space g`.
+
+In a project that merges, a card gets the tag "changes asked" too when somebody asks for changes. It is then no longer red.
 
 How it ends: when the pull request is merged on GitHub, the card closes. If the project uses QA labels, it closes when QA passed. If somebody closes the pull request without a merge, the card turns red and asks whether to drop it.
 
@@ -401,7 +429,18 @@ A deploy failed. The merge is done, and the deploy is not tried again by itself:
 | 🔴 The dispatcher of the omp profile ... has not answered for 10 minutes | Its projects get no new work | Restart it: [15](#15-stop-everything-and-repair) |
 | 🔴 server: ... failed | A service on the server failed | Read the log it names |
 
-No message comes for a planner that waits for you, or while everything is paused.
+No message comes for a planner that waits for you, or for the other [cards that need you but are not red](#cards-that-need-you-but-are-not-red).
+
+While everything is paused with `!` or `dispatch pause`:
+
+| Message | During the pause |
+| --- | --- |
+| 🔴 project, title, reason | Held back. It comes about a minute after you go on, if the card is still red |
+| 🟠 ... is blocked | Held back until you go on |
+| 🟢 ... is finished | Comes only for a merge or deploy that ran when you paused and is finished first. Others come after you go on |
+| 🔴 ... is merged, but not deployed everywhere | Comes: a deploy that ran when you paused is finished |
+| 🔴 The dispatcher ... has not answered for 10 minutes | Comes |
+| 🔴 server: ... failed | Comes |
 
 ## Keys and commands
 
