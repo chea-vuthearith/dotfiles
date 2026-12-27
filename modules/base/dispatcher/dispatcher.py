@@ -601,6 +601,23 @@ def has_commit(folder, branch, commit):
     return not git(folder, "rev-list", "--max-count=1", f"{branch}..{commit}")
 
 
+def join_remote(folder, branch, known="HEAD"):
+    """After a merge in a stack GitHub may rebase the branches above it. A merge that changes no file makes such a branch
+    part of the local one, so that a push needs no force. False when the one on GitHub has work that `known`, a commit of
+    the local one, has not."""
+    git(folder, "fetch", "--quiet", "origin")
+    theirs = f"origin/{branch}"
+    if not git(folder, "for-each-ref", f"refs/remotes/{theirs}") or has_commit(folder, "HEAD", theirs):
+        return True
+    try:
+        if git(folder, "merge-tree", "--write-tree", known, theirs) != git(folder, "rev-parse", f"{known}^{{tree}}"):
+            return False
+    except CommandError:  # a conflict
+        return False
+    git(folder, "merge", "--quiet", "--ff-only", git(folder, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"))
+    return True
+
+
 def waits_to_merge(epic):
     """It may not be merged before the card it is built on."""
     return "below" in meta(epic) and meta(epic)["go"] != "review"
@@ -1247,6 +1264,12 @@ def pair_done(card_id):
         if left := [f"{c['id']} {c['title']} ({c['status']})" for c in children if c["status"] not in NOT_NEEDED]:
             sys.exit(f"dispatch: close these first, or ask the user whether to drop them: {', '.join(left)}")
         if on_github(row):
+            if not join_remote(folder, m["branch"], m["together"]):
+                sys.exit(
+                    f"dispatch: origin/{m['branch']} has commits that the local branch does not have. GitHub may have rebased it after the card below was merged. "
+                    f"Merge origin/{m['branch']} into the branch and run this again; never force a push. In a conflict git may show the work of the card below, "
+                    f"squashed by the merge, as other work: there the version of origin counts, except for what this card itself changed. {KEEP_BOTH}"
+                )
             git(folder, "push", "origin", m["branch"])
     bd(name, "update", card_id, "--set-metadata", f"done={text}")
     lock = pair_lock(card_id)
@@ -2502,7 +2525,7 @@ class Dispatcher:
                 log(f"{epic['id']}: nothing changed together")
                 return self.update(epic, "--status", "in_review", **left)
             title, _, text = m["done"].partition("\n")
-            commits = git(folder, "log", "--reverse", "--format=- %h %s", f"{m['together']}..HEAD")
+            commits = git(folder, "log", "--reverse", "--first-parent", "--format=- %h %s", f"{m['together']}..HEAD")
             text = f"{text.strip()}\n\nCommits:\n{commits}".strip()
             task = bd(epic["list"], "create", f"--title={title.strip()[:120]}", "--parent", epic["id"], "--body-file", "-", "--silent", stdin=text).strip()
             bd(epic["list"], "close", task, "--reason", "Changed together with the user")
@@ -2917,9 +2940,8 @@ class Dispatcher:
             self.wait_for_base(epic, folder, below, base)
         git(folder, "fetch", "--quiet", "origin")
         clean = self.take_merged(epic, folder, below, base)
-        joined = self.join_remote(folder, meta(epic)["branch"])
+        joined = self.change_base(epic, folder, base)
         clean = clean and joined
-        self.change_base(epic, folder, base, push=joined)
         head = git(folder, "rev-parse", "HEAD")
         fields = {"base": base, "below": meta(below).get("below"), "below_at": meta(below).get("below_at"), "update": None}
         if head != before and meta(epic).get("reviewed") == before:
@@ -2975,23 +2997,29 @@ class Dispatcher:
         folder = self.folder(epic)
         had = meta(epic)["below_at"]
         base = self.main_branch(epic["repo"]["checkout"])
-        self.change_base(epic, folder, base)
+        pr = own_pull_request(epic, epic["repo"])
+        if pr and pr["state"] == "OPEN":
+            self.set_base(epic, pr, base)  # without a push: the task replaces the branch on GitHub
         self.add_update(
             epic, children, f"Take the work of {below['title']} out of the branch",
             f"This feature was built on {below['id']} and does not depend on it any more, so it may not bring in its work. "
             f"The commits up to {had} and those of origin/{base} are not of this feature. Its own are what "
             f"git rev-list --reverse --no-merges HEAD --not {had} origin/{base} prints. List them first, then put only these on origin/{base}, "
-            f"for example with git reset --hard origin/{base} and git cherry-pick, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
+            f"for example with git reset --hard origin/{base} and git cherry-pick, make them work without the others and push with --force-with-lease. "
+            f"Before that, fetch and look at origin/{meta(epic)['branch']}: GitHub may have rebased it, and copies of commits that HEAD has are no new work, but take over any other commit of this feature. {KEEP_BOTH}",
         )
         self.update(epic, base=base, below=None, below_at=None)
         return False
 
-    def change_base(self, epic, folder, base, push=True):
+    def change_base(self, epic, folder, base):
+        """False when the branch on GitHub has other work and is not pushed; the last push() of the card makes a task of that."""
+        joined = join_remote(folder, meta(epic)["branch"])
         pr = own_pull_request(epic, epic["repo"])
         if pr and pr["state"] == "OPEN":
-            if push:
+            if joined:
                 git(folder, "push", "origin", meta(epic)["branch"])
             self.set_base(epic, pr, base)
+        return joined
 
     def set_base(self, epic, pr, base):
         """GitHub changes the base itself after a merge in a stack, and refuses another one while the pull request is in it."""
@@ -3057,26 +3085,10 @@ class Dispatcher:
         sh("omp-stack", epic["repo"]["checkout"], "unlink", str(number))
         self.linked.pop(epic["list"], None)
 
-    def join_remote(self, folder, branch):
-        """After a merge in a stack GitHub may rebase the branches above it. A merge that changes no file makes such a branch
-        part of the local one, so that a push needs no force. False when the one on GitHub has other work."""
-        git(folder, "fetch", "--quiet", "origin")
-        theirs = f"origin/{branch}"
-        if not git(folder, "for-each-ref", f"refs/remotes/{theirs}") or has_commit(folder, "HEAD", theirs):
-            return True
-        tree = git(folder, "rev-parse", "HEAD^{tree}")
-        try:
-            if git(folder, "merge-tree", "--write-tree", "HEAD", theirs) != tree:
-                return False
-        except CommandError:  # a conflict
-            return False
-        git(folder, "merge", "--quiet", "--ff-only", git(folder, "commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"))
-        return True
-
     def push(self, epic, folder, branch):
         """Whether the branch on GitHub is the local one now; if not, there is a task for it."""
         head = git(folder, "rev-parse", "HEAD")
-        if not self.join_remote(folder, branch):
+        if not join_remote(folder, branch):
             self.add_fix(epic, f"Merge origin/{branch} into the branch", f"The branch {branch} has commits on GitHub that the local one does not have. GitHub may have rebased it after a merge below it. Merge origin/{branch} into it and push, never with force. {KEEP_BOTH}")
             return False
         if meta(epic).get("reviewed") == head:

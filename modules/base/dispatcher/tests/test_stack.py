@@ -1005,6 +1005,102 @@ class Stack(unittest.TestCase):
         self.assertIn(f"origin/{branch} has commits", show(task)["description"])
         self.assertEqual(self.pull_request(second)["baseRefName"], "main")
 
+    def paired(self):
+        """The second is changed with `pair` while the first is merged and GitHub rebases the second."""
+        second = self.both()
+        head = self.head(second)
+        for value in ("state=together", "since=1", f"together={head}", "go=review", "finish=review"):
+            bd("update", second, "--set-metadata", value)
+        bd("update", second, "-s", "in_progress")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((self.head(second), field(second, "below")), (head, self.first))
+        self.assertNotEqual(dispatcher.git(REMOTE, "rev-parse", field(second, "branch")), head)
+        return second
+
+    def pair_done(self, epic):
+        return subprocess.run([sys.executable, HERE.parent / "dispatcher.py", "pair", epic, "--done"], input="changed together\n", text=True, capture_output=True)
+
+    def comes_back(self, second, text):
+        self.round()
+        [task] = self.titled(second, "changed together")
+        self.assertNotIn("squashed", show(task)["description"])
+        self.to_review(second)
+        self.assertEqual((field(second, "base"), field(second, "below")), ("main", None))
+        self.assertEqual(self.text(field(second, "branch"), self.own()), text)
+        self.dispatch("go", second, "--yes")
+        self.round()
+        self.assertEqual((show(second)["status"], self.text(name=self.own()), self.text()), ("closed", text, "first"))
+
+    def test_pair_after_a_merge(self):
+        second = self.paired()
+        self.commit(second, "changed together\n", self.own())
+        done = self.pair_done(second)
+        self.assertEqual(field(second, "done"), "changed together", done.stderr)
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", field(second, "branch")), self.head(second))
+        self.comes_back(second, "changed together")
+
+    def test_pair_after_a_merge_with_other_work_on_github(self):
+        second = self.paired()
+        branch, folder = field(second, "branch"), field(second, "worktree")
+        clone = THROWAWAY / "someone"
+        self.addCleanup(shutil.rmtree, clone)
+        dispatcher.sh("git", "clone", "-q", "-b", branch, str(REMOTE), str(clone))
+        (clone / self.own()).write_text("of someone else\n")
+        dispatcher.git(clone, "commit", "-q", "-am", "of someone else")
+        dispatcher.git(clone, "push", "-q")
+        theirs = dispatcher.git(REMOTE, "rev-parse", branch)
+        self.commit(second, "changed together\n", self.own())
+        head = self.head(second)
+        refused = self.pair_done(second)
+        self.assertEqual(refused.returncode, 1)
+        for part in ("GitHub may have rebased", f"Merge origin/{branch}", "never force"):
+            self.assertIn(part, refused.stderr)
+        self.assertEqual((self.head(second), dispatcher.git(REMOTE, "rev-parse", branch), field(second, "done")), (head, theirs, None))
+        with self.assertRaises(dispatcher.CommandError):
+            dispatcher.git(folder, "merge", f"origin/{branch}")
+        self.commit(second, "both\n", self.own())
+        done = self.pair_done(second)
+        self.assertEqual(field(second, "done"), "changed together", done.stderr)
+        self.assertTrue(dispatcher.has_commit(REMOTE, branch, theirs))
+        self.comes_back(second, "both")
+
+    def test_a_rebased_third_that_leaves_the_second(self):
+        second = self.both()
+        third, _ = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.to_review(third)
+        bd("update", third, "--set-metadata", "state=together")  # nobody takes the rebased branch in
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        theirs = dispatcher.git(REMOTE, "rev-parse", field(third, "branch"))
+        self.assertNotEqual(theirs, self.head(third))
+        bd("dep", "remove", third, second)
+        bd("update", third, "--unset-metadata", "state")
+        self.round()
+        [task] = self.titled(third, "Take the work of second")
+        command = show(task)["description"].partition("git rev-list ")[2].partition(" prints")[0]
+        folder = field(third, "worktree")
+        own = dispatcher.git(folder, "rev-list", *command.split()).split()
+        self.assertEqual([dispatcher.git(folder, "log", "-1", "--format=%s", commit) for commit in own], ["third"])
+        self.assertEqual((self.pull_request(third)["baseRefName"], field(third, "below")), ("main", None))
+
+    def test_a_rebased_card_takes_in_another(self):
+        second = self.both()
+        other, _ = self.card("other")
+        self.build(other, "other\n", f"{self.first}-other.txt")
+        self.to_review(other)
+        branch, folder = field(second, "branch"), Path(field(second, "worktree"))
+        before = self.head(second)
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        dispatcher.git(folder, "reset", "-q", "--hard", before)
+        epic = show(second) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        below = show(other) | {"list": "repo", "repo": epic["repo"]}
+        self.loop.take_in(epic, self.tasks(second), below)
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", branch), self.head(second))
+        self.assertEqual(self.pull_request(second)["baseRefName"], field(other, "branch"))
+
     def test_the_first_is_dropped_and_comes_back(self):
         second = self.both()
         self.dispatch("move", self.first, "dropped")
