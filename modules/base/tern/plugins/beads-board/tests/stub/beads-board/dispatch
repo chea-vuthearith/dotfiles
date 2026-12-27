@@ -89,9 +89,9 @@ CARDS = [
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Yours to do"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),
     card("shop-3", "planning", "shop", "Dark mode for reports", feedback="feedback 1", auto={"steps": ["approve", "merge"], "hosts": []}, agent=agent("preparer", "parked"),
-         planner_pane="elsewhere:7"),
+         planner_pane="elsewhere:7", items=[item("coworker", says, None, None) | {"open": False} for says in ("The title is too dark", "Does it print well?")]),
     card("shop-4", "planned", "shop", "Offline mode: feedback from testing", "The tester set Tested - Fail with three comments.",
-         red="3 comments wait for your answer", feedback="feedback 1", items=[
+         red="Approve the plan for the feedback", feedback="feedback 1", items=[
              item("tester", "Form is lost when the phone restarts", "Right, I could repeat it", "Fix: save the form before sending"),
              item("tester", "Button should be blue", "Disagree, all buttons are grey", "Reply: this follows our style, keep it"),
              item("reviewer", "Should old forms be deleted?", "Question for you", "Delete them after 30 days")]),

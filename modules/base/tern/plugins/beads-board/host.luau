@@ -1343,6 +1343,17 @@ local function auto_text(auto: any): string
 	return "auto: " .. last .. (if last == "deploy" and #hosts > 0 then " " .. table.concat(hosts, " ") else "")
 end
 
+-- Feedback can also be a fix or a reply, so only what an agent asks counts as a question.
+local function items_text(card: Card): string
+	local word = "question"
+	for _, item in card.items do
+		if item.verdict or not item.open then
+			word = "comment"
+		end
+	end
+	return plural(#card.items, if card.unpushed then "answer" else word)
+end
+
 local function labels(card: Card): { Node }
 	local out = { txt("tag", card.repo) }
 	for _, tag in card.tags do
@@ -1370,7 +1381,7 @@ local function labels(card: Card): { Node }
 		table.insert(out, txt("tag", done .. " of " .. plural(#card.tasks, "task")))
 	end
 	if #card.items > 0 then
-		table.insert(out, txt("tag asks", plural(#card.items, if card.unpushed then "answer" else "question")))
+		table.insert(out, txt(if card.red then "tag asks" else "tag", items_text(card)))
 	end
 	if card.wait then
 		table.insert(out, txt("tag waits", card.wait))
