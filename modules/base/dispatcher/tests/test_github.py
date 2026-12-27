@@ -58,7 +58,7 @@ def who(login, kind="User"):
 
 def review(state, login="coworker", kind="User", at="2026-12-25T10:00:00Z", body="", inside=()):
     """`inside`: the texts of its comments on lines."""
-    lines = [{"id": f"line {at} {text}", "url": "https://line", "body": text, "path": "a.py", "line": 3, "originalLine": 3} for text in inside]
+    lines = [{"id": f"line {at} {text}", "fullDatabaseId": "71", "replyTo": None, "url": "https://line", "body": text, "path": "a.py", "line": 3, "originalLine": 3} for text in inside]
     return {"id": f"review {at}", "url": "https://review", "state": state, "body": body, "submittedAt": at, "author": who(login, kind), "comments": {"nodes": lines}}
 
 

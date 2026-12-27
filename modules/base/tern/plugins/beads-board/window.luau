@@ -95,8 +95,8 @@ tern.route.link(function(link, cx)
 		show(cx, open)
 	elseif what == "planner" then
 		cx:toast("info", "Its planner is in a pane this window does not have", where)
-	elseif what == "edit" then
-		local pane = cx.layout:split(link.pane, "right", { command = command({ programs.dispatch, "edit", card }) })
+	elseif what == "edit" or what == "diff" then
+		local pane = cx.layout:split(link.pane, "right", { command = command({ programs.dispatch, what, card }) })
 		if pane then
 			editors[pane] = link.pane
 		end

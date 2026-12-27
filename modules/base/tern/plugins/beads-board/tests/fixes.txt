@@ -1,0 +1,31 @@
+# Fixes for feedback that are not pushed: Space v shows them, a reply can be changed, and Space g pushes and posts.
+size 1500 1300
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "5 need you"
+plugins run plugin.orders.github
+plugins expect "2 answers"
+key /
+type "bigger buttons"
+key Enter
+plugins expect "Look at the fixes"
+plugins expect "Renamed it to visible_rows."
+key Space
+plugins expect "Look at the fixes in nvim, they are not pushed yet"
+plugins expect "Push the fixes and post the replies"
+wait 300
+shot actions
+key v
+expect "The fixes of shop-16"
+key Enter
+wait 500
+key l
+key i
+type " Thanks!"
+key Enter
+plugins expect "Renamed it to visible_rows. Thanks!"
+key Space
+key g
+plugins expect "Push the fixes for #433 and post the replies to them? It is not merged."
+wait 300
+shot asked

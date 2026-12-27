@@ -31,7 +31,7 @@ Study those without a verdict as above. The worktree may be behind the pull requ
 
 - `fix`: they are right. The planned fix: which files, what changes, how it is checked.
 - `disagree`: they are wrong, or it is not worth it. The reply to them, word for word, polite and with the reason. It is posted as you write it once the user approves.
-- `question`: only the user can decide it (scope, looks, access, risk), or they ask something that only he knows. Your suggested answer, and what follows from it and from the other choices.
+- `question`: only the user can decide it (scope, looks, access, risk), or they ask something that only he knows. The reply you suggest, word for word as the user would write it: it is posted as it stands once he approves. What follows from it and from the other choices goes in `why`, which only he sees.
 - `nothing`: it asks for nothing, such as "looks good". Why. This takes it off the list, so not for something you only think is unimportant.
 
 Several pieces about the same thing each get a verdict; the later ones name the first. One that the user answered himself (`by_user`) stays as it is. Then `card` with `note`: in a few lines, what the round asks for and what you could not check.

@@ -10,14 +10,14 @@ from dispatcher import OWNER, QUIET, CommandError, bd, bd_json, closed_by_drop, 
 PULL_REQUEST = """
   number state isDraft reviewDecision headRefOid baseRefName
   labels(first: 50) { nodes { name } }
-  latestOpinionatedReviews(first: 50) { nodes { state author { login __typename } } }
+  latestOpinionatedReviews(first: 50) { nodes { state submittedAt author { login __typename } } }
   reviewRequests(first: 50) { nodes { requestedReviewer { ... on User { login } } } }
 """
 NEWS = """
   url
   reviews(last: 20) { nodes {
     id url state body submittedAt author { login __typename }
-    comments(first: 100) { nodes { id url body path line originalLine } }
+    comments(first: 100) { nodes { id fullDatabaseId replyTo { fullDatabaseId } url body path line originalLine } }
   } }
   comments(last: 20) { nodes { id url body createdAt author { login __typename } } }
   timelineItems(last: 20, itemTypes: LABELED_EVENT) { nodes { ... on LabeledEvent { id createdAt actor { login __typename } label { name } } } }
@@ -55,6 +55,7 @@ class News(NamedTuple):
     text: str
     url: str
     place: str = ""  # file and line
+    reply_to: str = ""  # how reply() answers it: `thread ID`, `quote` or `comment`; nothing for a check
 
 
 def poll(cards):
@@ -90,9 +91,13 @@ def read(card, pr, only_label=False):
     names = {label["name"] for label in pr["labels"]["nodes"]}
     passed = not qa or qa["pass"] in names
     failed = not passed and qa["fail"] in names
+    fail = qa["fail"] if failed else None
+    if failed and not only_label:
+        labeled = [event["createdAt"] for event in pr["timelineItems"]["nodes"] if event["label"]["name"] == fail]
+        failed = max(labeled, default="9") > taken_up(card, pr["number"])
     state = pr["state"].lower()
     if state == "merged":
-        label = None if passed else "changes asked" if failed else "QA"
+        label = None if passed or "unpushed" in meta(card) else "changes asked" if failed else "QA"
         state = "merged" if passed else "open"
     elif state == "closed":
         # `dispatch go` opens one again that only a drop closed
@@ -100,17 +105,18 @@ def read(card, pr, only_label=False):
         state, label = ("open", None) if by_drop else ("closed", "closed")
     else:
         label = waits_for(card, pr, people, passed, failed)
-    return Found(state, label, [] if only_label else news(card, pr, people, qa["fail"] if failed else None), pr)
+    return Found(state, label, [] if only_label else news(card, pr, people, fail), pr)
 
 
 def waits_for(card, pr, people, passed, failed):
-    """What an open pull request waits for."""
-    if pr["isDraft"] or "look" in meta(card) or "unreviewed" in meta(card):
+    """What an open pull request waits for. What a card in review took up was answered: that waits for others."""
+    if pr["isDraft"] or {"look", "unreviewed", "unpushed"} & meta(card).keys():
         return None
-    said = {r["author"]["login"]: r["state"] for r in pr["latestOpinionatedReviews"]["nodes"] if by_other(r["author"], people)}
+    reviews = {r["author"]["login"]: r for r in pr["latestOpinionatedReviews"]["nodes"] if by_other(r["author"], people)}
+    said = {who: r["state"] for who, r in reviews.items()}
     again = {(request["requestedReviewer"] or {}).get("login") for request in pr["reviewRequests"]["nodes"]}
     refused = {who for who, state in said.items() if state == "CHANGES_REQUESTED"}
-    if failed or refused - again:
+    if failed or any(reviews[who]["submittedAt"] > taken_up(card, pr["number"]) for who in refused - again):
         return "changes asked"
     if merges(card["list"]):  # his go merges it
         return None
@@ -121,10 +127,15 @@ def waits_for(card, pr, people, passed, failed):
     return "ready to merge" if passed else "QA"
 
 
-def since(card, number):
-    """The time of the last news that the card took up, or when the dispatcher began to follow it."""
+def taken_up(card, number):
+    """The time of the last news that the card took up; empty without any."""
     taken, _, at = str(meta(card).get("seen", "")).partition(" ")
-    return at if taken == str(number) else meta(card).get("watched") or beginning()
+    return at if taken == str(number) else ""
+
+
+def since(card, number):
+    """The same, or when the dispatcher began to follow it."""
+    return taken_up(card, number) or meta(card).get("watched") or beginning()
 
 
 def beginning():
@@ -140,14 +151,17 @@ def news(card, pr, people, fail):
             continue
         # GitHub dates its comments when they were typed, before the review was sent
         at, who, inside = review["submittedAt"], review["author"]["login"], review["comments"]["nodes"]
-        if review["body"].strip() or (review["state"] == "CHANGES_REQUESTED" and not inside):
-            found.append(News(review["id"], at, who, review["body"].strip() or "Asked for changes, without a text", review["url"]))
+        if text := review["body"].strip():
+            found.append(News(review["id"], at, who, text, review["url"], reply_to="quote"))
+        elif review["state"] == "CHANGES_REQUESTED" and not inside:
+            found.append(News(review["id"], at, who, "Asked for changes, without a text", review["url"], reply_to="comment"))
         for c in inside:
             line = c["line"] or c["originalLine"]
-            found.append(News(c["id"], at, who, c["body"], c["url"], f"{c['path']}:{line}" if line else c["path"]))
-    found += [News(c["id"], c["createdAt"], c["author"]["login"], c["body"], c["url"]) for c in pr["comments"]["nodes"] if by_other(c["author"], people)]
+            first = (c["replyTo"] or c)["fullDatabaseId"]  # GitHub takes replies only to the first comment of a thread
+            found.append(News(c["id"], at, who, c["body"], c["url"], f"{c['path']}:{line}" if line else c["path"], f"thread {first}"))
+    found += [News(c["id"], c["createdAt"], c["author"]["login"], c["body"], c["url"], reply_to="quote") for c in pr["comments"]["nodes"] if by_other(c["author"], people)]
     labeled = [e for e in pr["timelineItems"]["nodes"] if fail and e["label"]["name"] == fail and by_other(e["actor"], people)]
-    found += [News(e["id"], e["createdAt"], e["actor"]["login"], f"QA failed: {fail}", pr["url"]) for e in labeled[-1:]]
+    found += [News(e["id"], e["createdAt"], e["actor"]["login"], f"QA failed: {fail}", pr["url"], reply_to="comment") for e in labeled[-1:]]
     found += failed_checks(pr)
     return sorted((one for one in found if one.at > since(card, pr["number"])), key=lambda one: one.at)
 
@@ -169,6 +183,22 @@ def failed_checks(pr):
             key = (name, run and run["event"])
         last[key] = (state, News(check["id"], at, name, f"The check {name} failed", url or pr["url"]))
     return [one for state, one in last.values() if state in FAILED]
+
+
+def reply(repo, to, says, text, since, taken):
+    """Posts the user's reply and returns its id. `to`: number of the pull request and `reply_to` of the news; `says`: the
+    first line of what it answers. One of his with the same text, there since `since`, was posted before a crash,
+    unless its id is in `taken`."""
+    number, kind, *thread = to.split()
+    path = f"repos/{repo}/{'pulls' if thread else 'issues'}/{number}/comments"
+    body = f"> {says}\n\n{text}" if kind == "quote" else text
+    for page in json.loads(sh("gh", "api", "--paginate", "--slurp", f"{path}?per_page=100&since={since}", timeout=60)):
+        for c in page:
+            same = c["body"].split() == body.split() and (not thread or str(c.get("in_reply_to_id")) == thread[0])
+            if same and (c["user"] or {}).get("login") == OWNER and c["created_at"] >= since and str(c["id"]) not in taken:
+                return str(c["id"])
+    path = f"{path}/{thread[0]}/replies" if thread else path
+    return str(json.loads(sh("gh", "api", "--method", "POST", path, "--input", "-", stdin=json.dumps({"body": body}), timeout=60))["id"])
 
 
 def by_other(who, people):

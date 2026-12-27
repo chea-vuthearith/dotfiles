@@ -78,7 +78,7 @@ class Feedback(unittest.TestCase):
         for title, piece in self.pieces(card).items():
             if "verdict" not in dispatcher.meta(piece) and piece["status"] == "planned":
                 verdict = verdicts.get(title.split()[0], "fix")
-                done = self.call("card", card=card, action="verdict", id=piece["id"], verdict=verdict, text=f"plan, for {title}\nline two")
+                done = self.call("card", card=card, action="verdict", id=piece["id"], verdict=verdict, text=f"plan, for {title}\nline two", why="else nothing")
                 self.assertIn("ran", done)
 
     def end(self, card, line=None):

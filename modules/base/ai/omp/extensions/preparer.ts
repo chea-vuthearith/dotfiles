@@ -43,7 +43,8 @@ export default function (pi: ExtensionAPI) {
   const parameters = z.object({
     action: z.enum(["show", "note", "feedback", "verdict"]),
     id: z.string().optional().describe("Default: your card. verdict: the piece of feedback"),
-    text: z.string().optional().describe("note: what to add. verdict: the planned fix, the drafted reply or the suggested answer"),
+    text: z.string().optional().describe("note: what to add. verdict: the planned fix, or the reply word for word"),
+    why: z.string().optional().describe("verdict `question`: what follows from the suggested reply and from the other choices, for the user only"),
     verdict: z.enum(["fix", "disagree", "question", "nothing"]).optional(),
   });
   pi.registerTool({
@@ -82,8 +83,10 @@ export default function (pi: ExtensionAPI) {
       if ("answered" in (piece.metadata ?? {})) throw new Error(`the user answered ${id} himself`);
       if (!params.verdict) throw new Error("verdict needs `verdict`");
       if (!params.text?.trim()) throw new Error("verdict needs `text`");
+      if (params.verdict === "question" && !params.why?.trim()) throw new Error("a question needs `why`");
+      const why = params.verdict === "question" ? ["--set-metadata", `why=${params.why}`] : [];
       const close = params.verdict === "nothing" ? ["--status", "closed"] : [];
-      return answer(await bd("update", id, "--set-metadata", `verdict=${params.verdict}`, "--set-metadata", `answer=${params.text}`, ...close));
+      return answer(await bd("update", id, "--set-metadata", `verdict=${params.verdict}`, "--set-metadata", `answer=${params.text}`, ...why, ...close));
     },
   });
 }
