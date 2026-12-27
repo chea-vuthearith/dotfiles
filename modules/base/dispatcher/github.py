@@ -134,12 +134,15 @@ def taken_up(card, number):
 
 
 def since(card, number):
-    """The same, or when the dispatcher began to follow it."""
-    return taken_up(card, number) or meta(card).get("watched") or beginning()
+    """The same. Before the first: everything counts on a pull request that the card's own workers opened, and on one that was
+    there before the card only what came after the dispatcher began to follow it."""
+    m = meta(card)
+    own = "branch" in m and "adopted" not in m
+    return taken_up(card, number) or ("" if own else m.get("watched") or beginning())
 
 
 def beginning():
-    """What is older when a card is followed for the first time is no news."""
+    """What is older when a pull request from before its card is followed for the first time is no news."""
     return datetime.fromtimestamp(time.time() - QUIET, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

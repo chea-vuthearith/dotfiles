@@ -131,6 +131,25 @@ class Feedback(unittest.TestCase):
         self.assertGreater(self.loop.clock, time.time() + 200)
         self.assertEqual(self.pieces(card), {})
 
+    def test_what_came_before_the_first_review_counts_on_a_pull_request_of_the_workers(self):
+        pr = pull_request(comments=[(who("coworker"), ago(60))], checks=[check(at=ago(20)), check("fixed", at=ago(50)), check("fixed", "SUCCESS", at=ago(40))])
+        both = [f"said {pr['comments']['nodes'][0]['createdAt']}", "The check CI / test failed"]
+        for fields, titles in (({"branch": "ours"}, both), ({"branch": "theirs", "adopted": 1}, [])):
+            for watched in (None, ago(10)):  # the first look, and one after it
+                with self.subTest(fields=fields, watched=watched):
+                    card = self.card(base="main", **fields)
+                    bd("update", card, *(["--unset-metadata", "watched"] if watched is None else [f"--set-metadata=watched={watched}"]))
+                    self.look(pr)
+                    self.assertEqual(sorted(self.pieces(card)), sorted(titles))
+                    self.assertEqual(self.place(card)[::2], ("planning", "feedback 1") if titles else ("in_review", None))
+                    if titles:
+                        self.loop.round()
+                        self.study(card, The="nothing", said="nothing")
+                        self.end(card)
+                        self.look(pr)
+                        self.assertEqual((self.place(card)[0], len(self.pieces(card))), ("in_review", 2))  # only one round
+                    bd("update", card, "--status", "closed", "--force")
+
     def test_changes_asked_before_the_card_are_the_users(self):
         card = self.card()
         self.look(pull_request(reviews=[review("CHANGES_REQUESTED", at=ago(700), body="old")]))

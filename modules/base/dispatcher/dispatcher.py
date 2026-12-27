@@ -95,7 +95,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 drafts = 1: `dispatch adopt` put it in Deferred because all of these are drafts, and it leaves when one is
                 ready; every move by the user removes this;
                 closed_pr = the pull requests that a drop closed;
-                watched = since when its pull requests are followed: what is older is no news;
+                watched = since when its pull requests are followed: what is older is no news, except on one its own workers
+                opened (`branch` without `adopted`);
                 seen = the number of the pull request and the time of the newest feedback there that the card took up;
                 unpushed = look: it has fixes for feedback that are only in its worktree, and nothing is pushed before the user
                 looked at them; `go`: he did, and finish() pushes them;
