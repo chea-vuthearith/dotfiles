@@ -295,6 +295,8 @@ Use it in projects that end in review. The board asks GitHub every 5 minutes.
    None of these tags turns the card red or sends a message, not even "changes asked" and "ready to merge". `]r` does not find them. Look at the tags in In review yourself, on All projects.
 
 3. For changes, press `Space b` to read them, then `Space o` or `Space w` as in [8](#8-ask-for-changes). `Space w` works only on cards that our workers built. Answer your coworkers on GitHub yourself.
+
+   When QA fails after the pull request is merged, the tag is "changes asked" too, but `Space w` is refused with "is merged already". Use `Space o`: the changes then get a new pull request.
 4. When the changes are done, the card turns red. Look, and press `Space g`.
 
 In a project that merges, a card gets the tag "changes asked" too when somebody asks for changes. It is then no longer red.
@@ -324,10 +326,30 @@ If you drop the earlier card, the later one turns red. Drop it too, or remove th
 | --- | --- | --- | --- |
 | Mine | what only you can do | `o`, write, `Alt+Enter` | `Space m c` when it is done |
 | Blocked | something outside holds a card in In progress | `Space m b`, write what holds it, `Enter` | `Space m i` |
-| Deferred | not now | `Space m f` | `Space m`, then the column it came from |
-| Dropped | never | `Space d` | `Space m`, then the column it came from |
+| Deferred | not now | `Space m f` | `Space m`, then the key in the next table |
+| Dropped | never | `Space d` | `Space m`, then the key in the next table |
 
-In a terminal: `dispatch mine <project> "text"`, `dispatch move <card> blocked "what holds it"`, and `dispatch move <card>` with `in_progress`, `deferred` or `dropped`. `closed` works only for a card in Mine.
+A card in Deferred or Dropped goes back only to where it came from:
+
+| It came from | Key | Terminal | Where it is then |
+| --- | --- | --- | --- |
+| Todo | `Space m t` | `dispatch move <card> todo` | Todo |
+| Mine | `Space m m` | `dispatch move <card> mine` | Mine |
+| Planning | `Space m l` | `dispatch move <card> planning` | Planning |
+| Planned | `Space m e` | `dispatch move <card> planned` | Planned |
+| Open, In progress or Blocked | `Space m o` | `dispatch move <card> open` | Open, or In progress if work on it had started |
+| In review | `Space m v` | `dispatch move <card> in_review` | In review |
+| Deferred, and then dropped | `Space m f` | `dispatch move <card> deferred` | Deferred; bring it back from there |
+
+`Space m` shows the key that works for the card. A card that you had moved to Blocked is not held any more when it comes back. If something still holds it, press `Space m b` again. A card that came to Blocked by itself goes there again while all that is left still waits.
+
+The other moves in a terminal:
+
+- `dispatch mine <project> "text"` makes a card in Mine, and `dispatch move <card> closed` closes it.
+- `dispatch move <card> blocked "what holds it"` puts a card in Blocked, and `dispatch move <card> in_progress` gets it out.
+- `dispatch move <card> deferred` and `dispatch move <card> dropped` put a card away.
+
+What else to know:
 
 - Deferred and Dropped save the work and stop the workers. The card goes on where it stopped.
 - A card also comes to Blocked by itself when all that is left needs you or something outside. A question in it is red. After your answer it goes on.
