@@ -219,7 +219,10 @@ class Notify(unittest.TestCase):
         self.card("My plan", "planned", "-t", "epic")
         self.pass_a_minute()
         self.assertEqual(self.sent(), [])
-        self.card("From comments", "planned", "-t", "epic", "--labels", "feedback 1")
+        self.card("My plan after comments", "planned", "-t", "epic", "--labels", "feedback 1")
+        self.pass_a_minute()
+        self.assertEqual(self.sent(), [])
+        self.card("From comments", "planned", "-t", "epic", "--labels", "feedback 1", "--metadata", '{"feedback": 1}')
         self.pass_a_minute()
         self.assertEqual(self.sent(), [told(("From comments", "Approve the plan for the feedback"))])
 

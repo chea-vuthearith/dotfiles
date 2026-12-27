@@ -277,6 +277,20 @@ class Feedback(unittest.TestCase):
             self.assertNotIn(card, [c["id"] for c in self.loop.followed])
             bd("update", card, "--status", "closed", "--force")
 
+    def test_his_own_plan_after_a_round_is_not_one_for_feedback(self):
+        card = self.card()
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0")]))
+        self.loop.round()
+        self.study(card)
+        self.end(card)
+        self.assertEqual(self.place(card), ("planned", "Approve the plan for the feedback", "feedback 1"))
+        dispatcher.move(card, "open", [])
+        bd("update", card, "--status", "in_review")
+        dispatcher.plan(card, "-", False)
+        bd("create", "his own", "--parent", card, "-s", "planned", "--silent")
+        bd("update", card, "--status", "planned")
+        self.assertEqual(self.place(card), ("planned", cards.NOT_TOLD["planned"], "feedback 1"))  # red without a message
+
     def test_a_planner_has_the_card_alone(self):
         def ends(card):  # its end is read in the same round as the planner's move
             worker = show(card)["metadata"]["worker"]

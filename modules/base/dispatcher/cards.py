@@ -51,7 +51,7 @@ from dispatcher import (
 COLUMNS = ("todo", "mine", "planning", "planned", "open", "in_progress", "blocked", "deferred", "in_review", "closed", "dropped")
 NAMES = {status: status.replace("_", " ").capitalize() for status in COLUMNS}
 OWN_LABELS = {"parallel", "quick", "feedback", "notify", "now"}  # they steer the dispatcher and are not the user's tags
-FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this round of comments
+FEEDBACK = re.compile(r"feedback \d+")  # counts the rounds and stays; the metadata `feedback` says that one is on
 ON_GITHUB = {  # values of `review` that the user has to act on
     "closed": "Closed on GitHub, drop it?",
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
@@ -167,7 +167,7 @@ def card(name, row, issue, children, known):
         "steps": steps(name, row, issue, own) or (["off"] if can_stop else []),
         "machines": machines(name, row, issue, own),
         "tags": [label for label in labels(issue) if is_tag(label)],
-        "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its round
+        "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its last round
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
         "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed") or (look and has_reply(c))],
@@ -303,7 +303,7 @@ def needs_user(issue, children, place, known):
     """What the user has to do, when the work can't be finished without it. This makes the card red, and nothing else does."""
     if place in NOT_WORKED_ON:
         return None
-    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))) and not may_approve_itself(issue):
+    if place == "planned" and "feedback" in meta(issue) and not may_approve_itself(issue):
         return "Approve the plan for the feedback"
     asks = ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue))
     asks = asks or (place == "in_review" and any(map(FEEDBACK.fullmatch, labels(issue))))  # a reply that could not be posted

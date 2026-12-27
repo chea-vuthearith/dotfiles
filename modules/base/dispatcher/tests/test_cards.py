@@ -84,7 +84,7 @@ class Table(unittest.TestCase):
         self.assertEqual(self.colour(epic("planned"), task, other), ("Approve the plan", "waits for O"))
         self.assertEqual(self.colour(epic("planned", {"auto": "approve"}), task, other), (None, "waits for O"))
         self.assertEqual(self.colour(epic("planned", {"finish": "merge"}))[0], "Approve the plan")
-        self.assertEqual(self.colour(epic("planned", labels=["feedback 1"]))[0], "Approve the plan for the feedback")
+        self.assertEqual(self.colour(epic("planned", {"feedback": 1}, labels=["feedback 1"]))[0], "Approve the plan for the feedback")
 
     def test_red_in_mine(self):
         self.assertEqual(self.colour(issue("t", "mine")), ("Yours to do", None))
