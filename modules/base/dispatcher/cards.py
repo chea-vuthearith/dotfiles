@@ -23,6 +23,7 @@ from dispatcher import (
     can_go_on,
     ending,
     go_question,
+    has_reply,
     held_back,
     labels,
     limit_text,
@@ -39,6 +40,7 @@ from dispatcher import (
     released,
     sh,
     start_question,
+    stays_local,
     steps,
     transcript_of,
     waiting_start,
@@ -144,6 +146,7 @@ def card(name, row, issue, children, known):
     wait = waits(issue, children, place, known, profile)
     pr = m.get("pr")
     starts = new_tasks(children) if place == "in_review" else []
+    look = place == "in_review" and stays_local(issue)
     auto = None if place in ("closed", "dropped") else auto_of(issue)
     can_stop = auto and "merged" not in m
     made = {
@@ -164,9 +167,11 @@ def card(name, row, issue, children, known):
         "steps": steps(name, row, issue, own) or (["off"] if can_stop else []),
         "machines": machines(name, row, issue, own),
         "tags": [label for label in labels(issue) if is_tag(label)],
+        "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its round
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
         "tasks": [{"id": c["id"], "title": c["title"], "state": c["status"]} for c in children if "feedback" not in labels(c)],
-        "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed")],
+        "items": [item(c) for c in children if c["status"] == "mine" or ("feedback" in labels(c) and c["status"] != "closed") or (look and has_reply(c))],
+        "unpushed": look,  # `dispatch diff` shows the fixes, and `items` has the replies to them
         "agent": agent([issue, *children]),
         "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
         "auto": auto,
@@ -183,7 +188,7 @@ def card(name, row, issue, children, known):
 
 def machines(name, row, issue, place):
     """Where the card can be deployed, now with `dispatch ship` or later with `dispatch auto`."""
-    ships = place == "in_review" and row["source"] == DEPLOY_REPO and merges(name)
+    ships = place == "in_review" and row["source"] == DEPLOY_REPO and merges(name) and not stays_local(issue)
     return HOSTS if ships or "deploy" in steps(name, row, issue, place) else ()
 
 
@@ -298,9 +303,11 @@ def needs_user(issue, children, place, known):
     """What the user has to do, when the work can't be finished without it. This makes the card red, and nothing else does."""
     if place in NOT_WORKED_ON:
         return None
-    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))):
+    if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))) and not may_approve_itself(issue):
         return "Approve the plan for the feedback"
-    if ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue)):
+    asks = ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue))
+    asks = asks or (place == "in_review" and any(map(FEEDBACK.fullmatch, labels(issue))))  # a reply that could not be posted
+    if asks or (place == "planning" and "feedback" in meta(issue)):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
@@ -314,13 +321,16 @@ def needs_user(issue, children, place, known):
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
     if place in NOT_TOLD and not (place == "planned" and may_approve_itself(issue)):
         return NOT_TOLD[place]
-    if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
-        return ON_GITHUB[meta(issue)["review"]]
+    review = meta(issue).get("review")
+    if place == "in_review" and review in ON_GITHUB and not (review == "changes asked" and "news" in meta(issue)):
+        return ON_GITHUB[review]
     if place == "in_review" and "review" not in meta(issue):
         undone = next((c for c in children if c["status"] == "blocked"), None)
         if undone:
             return f"See why it is not done: {reason(undone) or 'no reason noted'}"
-        return "The agent review was not finished: check the result yourself" if "unreviewed" in meta(issue) else "Look at the result"
+        if "unreviewed" in meta(issue):
+            return "The agent review was not finished: check the result yourself"
+        return "Look at the fixes" if stays_local(issue) else "Look at the result"
     return None
 
 
@@ -370,7 +380,8 @@ def item(issue):
         "from": m.get("from"),
         "says": text,
         "verdict": m.get("verdict"),
-        "answer": m.get("answer"),
+        "answer": m["reply"] if has_reply(issue) else m.get("answer"),
+        "why": m.get("why"),
         "skip": "skip" in m,
         "open": issue["status"] == "mine",  # `dispatch answer` takes it
     }

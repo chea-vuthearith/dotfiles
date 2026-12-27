@@ -11,6 +11,7 @@
   dispatch move CARD COLUMN [REASON]
                                     the moves the user may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
+  dispatch diff CARD                shows the fixes for feedback that are not pushed yet, in nvim
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
                                     --check: only prints its repo and omp profile, or why not (../beads/plan.sh)
   dispatch pair CARD PANE           opens a worker to talk to, in the worktree of a card in review, or goes on with the
@@ -18,7 +19,8 @@
   dispatch pair CARD --done         run by that worker, with what changed on stdin: pushes the branch, closes the session
                                     and gives the changes to the reviewer
   dispatch answer ITEM [TEXT | --skip]
-                                    answers a question, or closes it without an answer; its worker goes on
+                                    answers a question, or closes it without an answer; its worker goes on. On a piece of
+                                    feedback: changes the planned answer, or leaves it out
   dispatch comment CARD [TEXT]      kept on the card, and its workers read it; never on GitHub
   dispatch edit ID                  the description in $EDITOR
   dispatch todo LIST [TEXT]         a new card in Todo; the first line is its title
@@ -75,15 +77,29 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
-  card          review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
+  feedback      a child of the card with this label: one comment, or a QA or check that failed. from = who; source = its id on
+                GitHub; verdict = fix | disagree | question, or nothing when it asks for nothing (it is closed then);
+                answer = the planned fix or the reply; answered = 1: that is the user's; skip = 1: he wants neither;
+                why = what follows from the answer to a question; reply_to = where a reply goes, see reply() in ./github.py;
+                reply = the text for that, of a fix from its worker; post = the user approved it, and since when it may be on
+                GitHub; posted = its id there, or that the user was asked to do it
+  card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
+                It has the fields of a worker above, on the card itself; work the user approved goes before it;
+                review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
+                news = 1: there is feedback that is taken up as soon as no more comes, so `changes asked` is not his yet;
                 look = 1: he has to look although the pull request is no draft any more;
                 stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
                 merged, the next one takes its place;
                 drafts = 1: `dispatch adopt` put it in Deferred because all of these are drafts, and it leaves when one is
                 ready; every move by the user removes this;
                 closed_pr = the pull requests that a drop closed;
-                seen = the number of the pull request and the time of the newest thing somebody else did there;
+                watched = since when its pull requests are followed: what is older is no news;
+                seen = the number of the pull request and the time of the newest feedback there that the card took up;
+                unpushed = look: it has fixes for feedback that are only in its worktree, and nothing is pushed before the user
+                looked at them; `go`: he did, and finish() pushes them;
+                feedback = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
+                Its label is `feedback N`. Goes when he approves, or when a planner takes the card up;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
@@ -138,11 +154,13 @@ UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 LATER = ("planned", "deferred")  # a task in these waits until it is opened again
+PREPARED_IN = ("todo", "planning")  # a card is only studied in these
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
+QUIET = 600  # seconds without news on a pull request before the feedback is taken up
 LIMIT_MINUTES = 5  # a usage limit that ends sooner is sat out
 LIMIT_POLL = 300  # seconds between two looks at the usage or the logins of a profile
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
@@ -604,12 +622,39 @@ def has_commit(folder, branch, commit):
 
 
 def waits_to_merge(epic):
-    """It may not be merged before the card it is built on."""
-    return "below" in meta(epic) and meta(epic)["go"] != "review"
+    """It may not be merged before the card it is built on. Fixes for feedback go to the user before that."""
+    return "below" in meta(epic) and meta(epic)["go"] != "review" and "unpushed" not in meta(epic)
+
+
+def stays_local(epic):
+    """Nothing of it may be pushed before the user looked at it."""
+    return meta(epic).get("unpushed") == "look"
+
+
+def has_reply(piece):
+    """A fix whose reply is not posted and waits for the user's go on the fix."""
+    m = meta(piece)
+    return "feedback" in labels(piece) and piece["status"] == "closed" and "reply" in m and not {"post", "posted"} & m.keys()
 
 
 def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
+
+
+def role_of(issue):
+    """The agent that works on it."""
+    if "job" in meta(issue):
+        return "preparer"
+    return "feature-reviewer" if issue["issue_type"] == "epic" else "worker"
+
+
+def to_prepare(card):
+    return "job" in meta(card) and card["status"] in PREPARED_IN
+
+
+def in_round(card):
+    """The plan for feedback is being made or waits for the user."""
+    return "feedback" in meta(card) and card["status"] in ("planning", "planned")
 
 
 def unchecked(epic):
@@ -829,6 +874,8 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     known_profile(meta(epic).get("profile") or lists()[name]["profile"])
     if epic["status"] in ("deferred", "dropped", "blocked"):
         sys.exit(f"dispatch: {epic_id} is {epic['status']}; bring it back first with dispatch move")
+    if in_round(epic) and epic["status"] == "planning":
+        sys.exit(f"dispatch: the feedback on {epic_id} is still being studied; approve the plan when the card is in Planned")
     children = to_release(name, epic_id)
     if not children:
         sys.exit(f"dispatch: {epic_id} has no tasks to release")
@@ -840,8 +887,11 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     source = row["source"]
     if finish == "deploy" and source != DEPLOY_REPO:
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
-    release(name, row, epic, children, finish, auto, note)
-    print(f"{epic_id} released: {len(children)} tasks, then {finish}")
+    started = release(name, row, epic, children, finish, auto, note)
+    if started is None:
+        print(f"{epic_id} is back in In review: there is nothing to fix, and the approved replies are posted")
+    else:
+        print(f"{epic_id} released: {started} tasks, then {finish}")
     tell_paused()
     return ring_command()
 
@@ -861,18 +911,41 @@ def to_release(name, epic_id):
 
 
 def release(name, row, epic, children, finish, auto, note):
-    """`auto`: the steps that are left."""
-    planned = [c["id"] for c in children if c["status"] == "planned"]
+    """`auto`: the steps that are left. Returns how many tasks may start; None when a round of feedback has nothing to fix
+    and the card is back in In review."""
+    import github  # it imports this module
+
+    work = []
+    for child in children:
+        m = meta(child)
+        if "feedback" not in labels(child) or child["status"] != "planned" or ("skip" not in m and m.get("verdict") not in ("disagree", "question")):
+            work.append(child)
+            continue
+        said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
+        bd(name, "update", child["id"], "--status", "closed", *metadata(child, said))
+    notes = ["--append-notes", note] if note else []
+    if not work and in_round(epic):
+        fields = dict.fromkeys(("feedback", "from", "to", "back")) | {"auto": auto}
+        if meta(epic).get("review") == "changes asked":
+            fields["review"] = None if merges(name) or "unpushed" in meta(epic) else "coworker review"
+        bd(name, "update", epic["id"], "--status", "in_review", *notes, *metadata(epic, fields))
+        return None
+    planned = [c["id"] for c in work if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
+    if "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
+        fields["unpushed"] = "look"
     # a worker that still holds the worktree goes on in the same round
     if "adopted" in meta(epic) and not released(epic) and all(meta(i).get("state") not in HOLDS for i in (epic, *children)):
-        fields["round"] = "again" if meta(epic).get("round") in ("on", "again") else "new"
+        # fixes that wait for his look are commits that GitHub does not have, and so far nobody else's
+        local = "unpushed" in meta(epic) and "round" not in meta(epic)
+        fields["round"] = "again" if local or meta(epic).get("round") in ("on", "again") else "new"
     if note:
         fields |= {"from": "planned", "to": "open"}
-    bd(name, "update", epic["id"], "--status", "open", *(["--append-notes", note] if note else []), *metadata(epic, fields))
+    bd(name, "update", epic["id"], "--status", "open", *notes, *metadata(epic, fields))
+    return len(work)
 
 
 def metadata(issue, fields):
@@ -943,6 +1016,10 @@ def approve(found, yes, hosts=()):
         sys.exit(f"dispatch: {key} is not finished: {', '.join(unfinished)}")
     found_prs = pull_requests(epic, row)
     closed = closed_pull_request(epic, found_prs)
+    if "unpushed" in meta(epic):
+        if closed:
+            sys.exit(f"dispatch: #{closed['number']} is closed on GitHub; open it again there before the fixes go to it")
+        return push_fixes(found, yes, hosts)
     pr = closed or own(found_prs)
     merge = merges(name)
     other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request." if "branch" in meta(epic) and "adopted" not in meta(epic) else ""
@@ -990,10 +1067,35 @@ def approve(found, yes, hosts=()):
     return ring_command()
 
 
+def push_fixes(found, yes, hosts):
+    """The user looked at the fixes for feedback. The loop pushes them and posts their replies."""
+    name, row, card, epic, *_ = found
+    key = epic["id"]
+    if hosts:
+        sys.exit(f"dispatch: {key} has fixes that are not pushed; approve them first with dispatch go {key}")
+    folder = worktree_of(epic, row)
+    if git(folder, "status", "--porcelain"):
+        sys.exit(f"dispatch: {folder} has changes that are not committed, so they would not be pushed")
+    head = git(folder, "rev-parse", "HEAD")
+    if not yes:
+        confirm(card["go"], f"as: dispatch go {key} --yes {shlex.quote(card['go'])}")
+        still_asks(find_card(key), card["go"])
+    fields = dict.fromkeys(("from", "to", "back", "unreviewed", "look", "review", "merged", "deploy", "fixes"))
+    fields |= {"unpushed": "go", "go": "review", "reviewed": head, "runs_on": owner(epic, row)}
+    if "adopted" in meta(epic):
+        fields["round"] = "on"
+    bd(name, "update", key, "--status", "open", *metadata(epic, fields))
+    print(f"{key}: the fixes are being pushed, then their replies are posted")
+    tell_paused()
+    return ring_command()
+
+
 def go_question(name, issue, hosts=()):
     """What the user is asked before his go on a card in review."""
     m = meta(issue)
     pr = f"#{m['pr']}" if "pr" in m else "its pull request"
+    if "unpushed" in m:
+        return f"Push the fixes for {pr} and post the replies to them? It is not merged."
     if merges(name):
         base = m.get("base", "the main branch")
         wake = " The desktop is woken if it is off." if "desktop" in hosts else ""
@@ -1013,7 +1115,7 @@ def start_question(issue, tasks):
         "review": "Then the card comes back to In review.",
         "merge": "After them the feature is merged without asking you again.",
         "deploy": "After them the feature is merged and deployed without asking you again.",
-    }[ending(issue)]
+    }["review" if "unpushed" in meta(issue) else ending(issue)]
     return f"Start {many}: {', '.join(t['title'] for t in tasks)}? {after}"
 
 
@@ -1091,7 +1193,7 @@ def plan(card_id, pane, check):
         where = {"list": name, "source": row["source"], "checkout": row["checkout"]}
         print(json.dumps(where | {"column": cards.NAMES[place], "profile": wanted_profile(issue, row)}))
         return
-    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane})
+    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane, "feedback": None})
     if issue["issue_type"] != "epic":  # the changes become tasks under it
         fields += ["--type", "epic"]
     if place != "planning":
@@ -1219,7 +1321,7 @@ def pair_done(card_id):
     if git(folder, "rev-parse", "HEAD") != m["together"]:
         if left := [f"{c['id']} {c['title']} ({c['status']})" for c in children if c["status"] not in NOT_NEEDED]:
             sys.exit(f"dispatch: close these first, or ask the user whether to drop them: {', '.join(left)}")
-        if on_github(row):
+        if on_github(row) and not stays_local(issue):
             git(folder, "push", "origin", m["branch"])
     bd(name, "update", card_id, "--set-metadata", f"done={text}")
     lock = pair_lock(card_id)
@@ -1275,6 +1377,9 @@ def put(found, to, note=None, undone=False, fields=()):
             moved["go"] = None
             if undone and place not in away:
                 note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
+        for child in children:
+            if "post" in meta(child) and meta(child)["verdict"] != "fix":  # not on GitHub yet
+                bd(name, "update", child["id"], "--status", "planned", *metadata(child, {"post": None, "reply": None}))
     if place == "blocked" and to == "in_progress":
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
@@ -1308,7 +1413,17 @@ def answer(item_id, words):
     skip = words == ["--skip"]
     text = None if skip else needed_text(words, f"dispatch answer {item_id}")
     name = find_list(item_id, personal=True)
-    if bd_json(name, "show", item_id)[0]["status"] != "mine":
+    item = bd_json(name, "show", item_id)[0]
+    if "feedback" in labels(item) and item["status"] in ("planned", "mine"):  # it stays, as a part of the plan
+        fields = {"answered": 1, "skip": 1} if skip else {"answered": 1, "skip": None, "answer": text}
+        bd(name, "update", item_id, "--status", "planned", *metadata(item, fields))
+        print(f"{item_id}: {'skipped' if skip else 'answered'}")
+        return ring_command()
+    if has_reply(item):  # it is posted when he approves the fix
+        bd(name, "update", item_id, *metadata(item, {"skip": 1} if skip else {"skip": None, "reply": text}))
+        print(f"{item_id}: {'no reply' if skip else 'reply changed'}")
+        return ring_command()
+    if item["status"] != "mine":
         sys.exit(f"dispatch: {item_id} is not an open question")
     note = f"Skipped by the user without an answer, {today()}" if skip else f"Answer from the user, {today()}:\n{text}"
     bd(name, "update", item_id, "--append-notes", note, "--status", "closed")
@@ -1339,6 +1454,20 @@ def comment(card_id, words):
     if answered != "ok":
         sys.exit(f"dispatch: the comment is on the card, but the agent did not get it: {answered or 'its dispatcher stopped'}")
     return 0
+
+
+def diff(card_id):
+    _, row, _, issue, *_ = find_card(card_id)
+    if "unpushed" not in meta(issue):
+        sys.exit(f"dispatch: {card_id} has no fixes that wait for your look")
+    folder = worktree_of(issue, row)
+    theirs = f"refs/remotes/origin/{meta(issue)['branch']}"
+    if not git(folder, "for-each-ref", theirs):
+        theirs = f"refs/remotes/origin/{meta(issue)['base']}"
+    with tempfile.NamedTemporaryFile("w", prefix=f"{card_id}-", suffix=".diff") as file:
+        file.write(git(folder, "diff", "--no-color", "--no-ext-diff", "--patch-with-stat", f"{theirs}...HEAD") or "Nothing changed")
+        file.flush()
+        return subprocess.run([*shlex.split(os.environ.get("EDITOR") or "nvim"), "-R", file.name]).returncode
 
 
 def edit(issue_id):
@@ -1735,7 +1864,7 @@ class Dispatcher:
         self.refused = {}  # issue id -> (starts that failed in a row, the last error)
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
         self.adopting = {}  # this service's lists where every pull request of the user gets a card
-        self.in_review = []  # this service's cards in review that have a pull request
+        self.followed = []  # this service's cards whose pull request is asked about: in review, or in a round of feedback
         self.drafts = []  # those that wait in Deferred until a draft is ready
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
@@ -1853,9 +1982,9 @@ class Dispatcher:
                     self.halting = True
                     return
                 worker = meta(issue)["worker"]
-                if worker in self.workers.jobs or not released(issue["epic"]):  # the first round puts these away
+                if worker in self.workers.jobs or not (released(issue["epic"]) or to_prepare(issue)):  # the first round puts these away
                     continue
-                if taken_back(issue):
+                if taken_back(issue) and not to_prepare(issue):
                     self.update(issue, state="waiting", since=int(time.time()))
                     continue
                 text = with_said(issue, "Your process was stopped and is back. Look at what is done and do only what is missing.")
@@ -1888,7 +2017,7 @@ class Dispatcher:
             if errors:
                 self.look_again(time.time() + 5)
         waiting = []
-        self.in_review = []
+        self.followed = []
         self.drafts = []
         self.adopting = {}
         for name, row in lists().items():
@@ -1932,21 +2061,21 @@ class Dispatcher:
             lock.free()
 
     def follow_pull_requests(self):
-        """Brings the cards in review, and those in Deferred that wait for a draft, up to date with GitHub."""
+        """Brings the cards in review, and those in Deferred that wait for a draft, up to date with GitHub and takes up feedback."""
         import github  # it imports this module
 
-        if not self.in_review and not self.drafts and not self.adopting:
+        if not self.followed and not self.drafts and not self.adopting:
             return
         if time.time() >= self.poll_at:
             self.poll_at = time.time() + POLL
             if self.adopting:
                 self.adopt()
             try:
-                found = github.poll(self.in_review + self.drafts)
+                found = github.poll(self.followed + self.drafts)
             except (CommandError, ValueError, KeyError) as error:  # the last two: a broken settings.json
                 log(f"pull requests not read: {error!r}")
                 found = {}
-            for card in self.in_review + self.drafts:
+            for card in self.followed + self.drafts:
                 if card["id"] in found:
                     try:
                         if card["status"] == "deferred":
@@ -1958,9 +2087,13 @@ class Dispatcher:
         self.look_again(self.poll_at)
 
     def follow_pull_request(self, card, found):
+        import github  # it imports this module
+
         now = self.fresh(card)
-        if now["status"] != "in_review" or meta(now) != meta(card):  # the user did something meanwhile
+        if now["status"] != card["status"] or meta(now) != meta(card):  # the user did something meanwhile
             return
+        if in_round(card):
+            return self.follow_feedback(card, found)
         if "adopted" in meta(card) and found.pr["baseRefName"] != meta(card)["base"]:
             self.update(card, base=found.pr["baseRefName"])
         label = found.label
@@ -1973,12 +2106,116 @@ class Dispatcher:
             if self.close_merged(card, found.pr):
                 return
             label = "unmerged"
-        fields = {"review": label, "seen": found.seen}
+        fields = {"review": label, "watched": meta(card).get("watched") or github.beginning()}
+        fields["news"] = 1 if found.state == "open" and found.news else None
         if found.pr["state"] == "MERGED" and "merged" not in meta(card) and not stack_of(card):
             fields["merged"] = 1  # what is built on it does not wait for QA
         if changed := {key: value for key, value in fields.items() if meta(card).get(key) != value}:
             log(f"{card['id']}: #{found.pr['number']} on GitHub: {changed}")
             self.update(card, **changed)
+        self.follow_feedback(card, found)
+
+    # ------------------------------------------------ feedback on pull requests
+
+    def follow_feedback(self, card, found):
+        """Takes up the news after some quiet minutes. Without any, a round that was studied to the end goes on."""
+        news = found.news if found.state == "open" else []
+        if news:
+            quiet = datetime.fromisoformat(news[-1].at).timestamp() + QUIET
+            if time.time() < quiet:
+                self.poll_at = min(self.poll_at, quiet)
+            else:
+                self.take_up(card, found.pr["number"], news)
+        elif card["status"] == "planning" and "job" not in meta(card):
+            self.end_round(card)
+
+    def take_up(self, card, number, news):
+        """Every piece of news becomes a child of the card, and the card goes to Planning for the preparer. The children
+        come first: after a crash in between the same news is found again, and `source` tells what is there already."""
+        there = {meta(child).get("source") for child in self.tasks(card)}
+        for one in news:
+            if one.id in there:
+                continue
+            first, _, rest = one.text.strip().partition("\n")
+            if len(first) > 200:  # `bd` has a limit for titles
+                first, rest = f"{first[:199]}…", one.text
+            bd(
+                card["list"], "create", f"--title={first.strip() or '(no text)'}", "--parent", card["id"], "--status", "planned", "--labels", "feedback",
+                "--metadata", json.dumps({"from": one.who, "source": one.id} | ({"reply_to": f"{number} {one.reply_to}"} if one.reply_to else {})), "--body-file", "-", "--silent",
+                stdin="\n\n".join(filter(None, (rest.strip(), one.place, one.url))),
+            )
+        fields = {"job": "prepare", "seen": f"{number} {news[-1].at}", "news": None}
+        args = []
+        if in_round(card):
+            log(f"{card['id']}: {len(news)} more pieces of feedback on #{number}")
+        else:
+            old = [label for label in labels(card) if label.startswith("feedback ")]
+            fields |= {"feedback": 1 + max((int(label.split()[1]) for label in old), default=0), "from": "in_review"}
+            fields |= dict.fromkeys(("go", "to", "back"))
+            args = [*(f"--remove-label={label}" for label in old), f"--add-label=feedback {fields['feedback']}"]
+            if card["issue_type"] != "epic":
+                args += ["--type", "epic"]
+            log(f"{card['id']}: feedback {fields['feedback']}, {len(news)} pieces on #{number}")
+        self.update(card, "--status", "planning", *args, **fields)
+        self.events.put(None)
+
+    def not_studied(self, card):
+        return [c for c in self.tasks(card) if "feedback" in labels(c) and c["status"] == "planned" and "verdict" not in meta(c)]
+
+    def end_round(self, card):
+        """Everything was studied: the user gets the plan. With auto approve he only gets the questions, before it."""
+        children = self.tasks(card)
+        if any(c["status"] == "mine" for c in children):
+            return
+        planned = [c for c in children if c["status"] == "planned"]
+        asked = [c["id"] for c in planned if meta(c).get("verdict") == "question" and "answered" not in meta(c)]
+        if asked and may_approve_itself(card):
+            log(f"{card['id']}: waits for an answer to {', '.join(asked)}")
+            bd(card["list"], "update", *asked, "--status", "mine")
+        elif planned:
+            log(f"{card['id']}: the plan for its feedback is ready")
+            self.update(card, "--status", "planned")
+        else:
+            log(f"{card['id']}: the feedback asks for nothing")
+            self.update(card, "--status", "in_review", feedback=None, **{"from": None})
+        self.events.put(None)
+
+    def post_replies(self, issues, row):
+        """Posts what the user approved. reply() finds one that is on GitHub already, so a crash before the save posts nothing twice."""
+        import github  # it imports this module
+
+        for piece in issues.values():
+            card = issues.get(piece.get("parent"))
+            if "post" not in meta(piece) or card is None or card["status"] == "dropped" or owner(card, row) != PROFILE:
+                continue
+            m = meta(piece)
+            key = f"{piece['id']} reply"
+            tries, retry_at = self.failed.get(key, (0, 0))
+            if time.time() < retry_at:
+                self.look_again(retry_at)
+                continue
+            taken = {str(meta(i)["posted"]) for i in issues.values() if "posted" in meta(i)}
+            try:
+                posted = github.reply(row["source"], m["reply_to"], piece["title"], str(m["reply"]), m["post"], taken)
+            except (CommandError, ValueError, KeyError, TypeError) as error:  # all but the first: no answer in JSON
+                tries += 1
+                log(f"{piece['id']}: its reply is not posted ({tries}): {error!r}")
+                if tries < 3:
+                    self.failed[key] = (tries, time.time() + POLL * tries)
+                    self.look_again(time.time() + POLL * tries)
+                    continue
+                self.failed.pop(key)
+                number = m["reply_to"].split()[0]
+                bd(
+                    piece["list"], "create", f"Post a reply to {m['from']} on #{number} yourself", "--parent", card["id"], "--status", "mine", "--body-file", "-",
+                    stdin=f"It could not be posted. Close this when it is on GitHub.\n\nThey wrote: {piece['title']}\n\nThe reply:\n\n{m['reply']}\n\nThe error:\n\n{error}",
+                )
+                self.update(piece, post=None, posted="by the user")
+                self.events.put(None)
+                continue
+            self.failed.pop(key, None)
+            log(f"{piece['id']}: its reply is on GitHub, {posted}")
+            self.update(piece, post=None, posted=posted)
 
     def follow_drafts(self, card, found):
         """Moves a card out of Deferred when one of its pull requests is no draft any more, or none is open."""
@@ -2001,7 +2238,7 @@ class Dispatcher:
         status = []
         if ready or lowest.state != "open":
             status = ["--status", "in_review"]
-            fields |= {"drafts": None, "from": None, "review": lowest.label if left else "unmerged", "seen": lowest.seen}
+            fields |= {"drafts": None, "from": None, "review": lowest.label if left else "unmerged"}
         if fields:
             log(f"{card['id']}: {'moved to In review' if status else 'still only drafts'}, #{lowest.pr['number']} on GitHub: {fields}")
             self.update(card, *status, **fields)
@@ -2015,7 +2252,7 @@ class Dispatcher:
                 if pr and pr["state"] == "OPEN" and pr["baseRefName"] == branch:
                     self.set_base(card, pr, base)
         log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
-        old = ("look", "worktree", "branch", "base", "adopted", "round", "reviewed", "unreviewed", "merged", "fixes")
+        old = ("look", "worktree", "branch", "base", "adopted", "round", "reviewed", "unreviewed", "merged", "fixes", "unpushed")
         self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, **dict.fromkeys(old))
         self.poll_at = time.time()
 
@@ -2034,7 +2271,7 @@ class Dispatcher:
             return False
         log(f"{card['id']}: #{pr['number']} is merged")
         # `bd` counts dropped and todo tasks as open
-        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look", "drafts")))
+        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look", "drafts", "unpushed")))
         self.tell_finished(card)
         return True
 
@@ -2170,6 +2407,7 @@ class Dispatcher:
         # without --all `bd` leaves out frozen statuses such as `mine`
         issues = {i["id"]: i for i in query("list", "--all")}
         self.put_away(issues, row)
+        self.post_replies(issues, row)
         self.approve_plans(issues)
         known = with_others(name, issues)
         family = defaultdict(list)
@@ -2181,13 +2419,13 @@ class Dispatcher:
                 self.follow_below(epic, family[epic["id"]], known)
             elif released(epic) and "branch" not in meta(epic) and on_github(row):
                 self.choose_below(epic, known, family)
-        self.in_review += [
+        self.followed += [
             i for i in issues.values()
-            if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
+            if (i["status"] == "in_review" or in_round(i)) and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
         ]
         self.drafts += [i for i in issues.values() if i["status"] == "deferred" and "drafts" in meta(i) and on_github(row) and owner(i, row) == PROFILE]
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
-        waiting = []
+        waiting = self.to_study(issues, family, row)
         still = []
         for epic in filter(released, issues.values()):
             if owner(epic, row) != PROFILE:
@@ -2211,6 +2449,18 @@ class Dispatcher:
         if still and not limited(PROFILE):
             self.report_stuck(still, query("list", "--all"), ready)
         return waiting
+
+    def to_study(self, issues, family, row):
+        """The starts of preparers. A card with an open question waits for its answer."""
+        starts = []
+        for card in issues.values():
+            if not to_prepare(card) or owner(card, row) != PROFILE or meta(card).get("state") == "running":
+                continue
+            if meta(card).get("runs_on") != (wanted := wanted_profile(card, row)):
+                self.update(card, runs_on=wanted)
+            if wanted == PROFILE and all(child["status"] != "mine" for child in family[card["id"]]):
+                starts.append(self.job(card, card, wake="worker" in meta(card)))
+        return starts
 
     def ready(self, found, issues, known):
         """The tasks that may start. `found` is what `bd` says, which knows nothing of cards on top of others or in other lists."""
@@ -2236,7 +2486,10 @@ class Dispatcher:
             if not released(issue):
                 self.still.pop(issue["id"], None)
             try:
-                if epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
+                if "job" in meta(issue):
+                    if not to_prepare(issue):
+                        self.end_preparing(issue)
+                elif epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
                     log(f"{issue['id']}: stopped, {epic['id']} is {epic['status']}")
                     self.pause(issue, "Your card was stopped and goes on now. Your work so far is committed. Read the task and its notes again first.")
                 if "close_pr_at" in meta(issue):
@@ -2244,6 +2497,14 @@ class Dispatcher:
             except (CommandError, RuntimeError) as error:
                 log(f"{issue['id']}: {error}")
                 self.look_again(time.time() + 60)
+
+    def end_preparing(self, card):
+        """The user moved the card on. One he only put off is studied anew when it is back."""
+        if meta(card).get("worker") in self.workers.jobs:
+            self.workers.stop(meta(card)["worker"])
+        if "worker" in meta(card) or card["status"] not in LATER:
+            log(f"{card['id']}: not studied any more, it is {card['status']}")
+            self.update(card, **self.forget() | ({} if card["status"] in LATER else {"job": None}))
 
     def approve_plans(self, known):
         """Releases the plans that are ready and that the user allowed to start without him."""
@@ -2528,19 +2789,37 @@ class Dispatcher:
         key = issue["id"]
         word, _, about = text.strip().rsplit("\n", 1)[-1].strip(" `*.").partition(" ")
         log(f"{key}: ended with {word if about == key else 'no answer'}")
-        if taken_back(issue):
+        role = role_of(issue)
+        if taken_back(issue) and role == "worker":
             self.update(issue, state="waiting", since=int(time.time()))
         elif about != key and limited(PROFILE):
             self.workers.jobs.pop(meta(issue)["worker"], None)  # there is no turn to stop
             self.pause(issue, "Your profile was at its usage limit and goes on now. Look at what is done and finish the rest.", "paused", halted=meta(issue)["since"])
         elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
+        elif role == "preparer":
+            if word == "done" and (left := self.not_studied(issue)):
+                ids = ", ".join(c["id"] for c in left)
+                if all(datetime.fromisoformat(c["created_at"]).timestamp() >= float(meta(issue)["since"]) for c in left):
+                    self.update(issue, state="paused", since=int(time.time()), question=f"More feedback came in meanwhile. Go through it too: {ids}")
+                else:
+                    self.no_answer(issue, f"These pieces of feedback have no verdict yet: {ids}")
+            elif word == "done":
+                self.update(issue, job=None, **self.forget())
+                if in_round(issue):
+                    self.poll_at = 0  # it goes on only when nothing new was said meanwhile
+            elif word == "failed":
+                self.next_level(issue, 2)
+            else:
+                self.no_answer(issue, f"`{word}` is not one of the answers.")
         elif issue["issue_type"] == "epic":
             self.reviewed(issue, word, query)
         elif word == "done":
             epic = self.parent(issue)
             if git(self.folder(epic, issue), "status", "--porcelain"):
                 self.no_answer(issue, "The worktree has uncommitted changes. Commit or remove them.")
+            elif "reply_to" in meta(issue) and "reply" not in meta(issue):
+                self.no_answer(issue, f"The reply to {meta(issue)['from']} is missing. Write it: bd update {key} --set-metadata 'reply=<text>'")
             else:
                 # one that depends on the card below is closed before that card
                 self.update(issue, "--status", "closed", "--force", **self.forget())
@@ -2580,20 +2859,21 @@ class Dispatcher:
 
     def replace(self, issue, level):
         log(f"{issue['id']}: a fresh worker takes over")
-        back = [] if issue["issue_type"] == "epic" else ["--status", "open", "--assignee", ""]
+        back = ["--status", "open", "--assignee", ""] if role_of(issue) == "worker" else []
         self.update(issue, *back, **self.forget() | {"level": level, "before": 1})
         self.events.put(None)
 
     def ask_user(self, issue):
-        epic = issue if issue["issue_type"] == "epic" else self.parent(issue)
-        if "quick" in labels(epic):
+        role = role_of(issue)
+        epic = self.parent(issue) if role == "worker" else issue
+        if "quick" in labels(epic) and role != "preparer":
             return self.stop_quick(epic, issue)
         question = bd_json(
             issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--status", "mine",
             "--description", f"Three workers could not finish {issue['id']}; their notes are on it. Close this when they can go on.",
         )
         if issue is epic:
-            self.update(epic, **self.forget())  # its open question keeps the feature from a new review
+            self.update(epic, **self.forget())  # its open question keeps the card from a new reviewer or preparer
         else:
             bd(issue["list"], "dep", "add", issue["id"], question["id"])
             self.update(issue, "--status", "blocked", **self.forget() | {"worker": meta(issue)["worker"], "state": "parked", "since": int(time.time())})
@@ -2633,8 +2913,8 @@ class Dispatcher:
                 self.pause(start["instead_of"])
             active = self.active()
             limit = max_workers()
-            if len(active) >= limit and "now" in labels(start["issue"]):
-                self.make_room(active, limit)
+            if len(active) >= limit and not to_prepare(start["issue"]):
+                self.make_room(active, limit, "now" in labels(start["issue"]))
                 active = self.active()
             free = free_mb()
             if len(active) >= limit or free < MIN_FREE_MB:
@@ -2658,7 +2938,7 @@ class Dispatcher:
         """Sorts the most urgent start first, also between the services."""
         issue = start["issue"]
         halted = float(meta(issue).get("halted", "inf"))
-        return ["now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
+        return [to_prepare(issue), "now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
 
     def wait_for_place(self, start, why=None):
         """Tells the other services which start waits here, so that a free place goes to the most urgent one of all, and
@@ -2673,14 +2953,15 @@ class Dispatcher:
             if profile != PROFILE and (start := waiting_start(profile)):
                 yield start["urgency"]
 
-    def make_room(self, active, limit):
-        """Pauses the newest workers that are not urgent until there is a free place, or has their own service pause them."""
+    def make_room(self, active, limit, urgent):
+        """Pauses preparers, and for an urgent start then the newest workers that are not urgent, until there is a free
+        place, or has their own service pause them."""
         leaving = [i for i in active if "make_room" in meta(i)]
-        others = [i for i in active if "now" not in labels(i) and "make_room" not in meta(i)]
+        others = [i for i in active if "make_room" not in meta(i) and (to_prepare(i) or (urgent and "now" not in labels(i)))]
         missing = len(active) - len(leaving) - limit + 1
         if missing > len(others):  # it would wait all the same
             return
-        for issue in sorted(others, key=lambda i: float(meta(i)["since"]), reverse=True)[: max(0, missing)]:
+        for issue in sorted(others, key=lambda i: (to_prepare(i), float(meta(i)["since"])), reverse=True)[: max(0, missing)]:
             if meta(issue)["worker"] in self.workers.jobs:
                 self.pause(issue)
             else:
@@ -2694,24 +2975,29 @@ class Dispatcher:
             self.workers.stop(meta(issue)["worker"])
         if "worker" in meta(issue):
             stop_processes(meta(issue)["worker"])
-        if issue["issue_type"] != "epic":
+        if role_of(issue) == "worker":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
+        elif role_of(issue) == "preparer":
+            why = "You were paused. Go on; your notes are on the card."
         self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
 
     def tell(self, issue, text):
-        answers = "`pass` or `fix`" if issue["issue_type"] == "epic" else "`done`, `blocked` or `failed`"
+        answers = {"worker": "`done`, `blocked` or `failed`", "feature-reviewer": "`pass` or `fix`", "preparer": "`done` or `failed`"}[role_of(issue)]
         return f"{text}\nSend no message to anyone. End with one line: {answers} and {issue['id']}."
 
     def start(self, epic, issue, wake):
-        if unchecked(epic):
-            self.folder_of_pull_request(epic)
-        folder = self.folder(epic, issue)
+        role = role_of(issue)
+        if role == "preparer":
+            folder = self.folder_to_read(epic)
+        else:
+            if unchecked(epic):
+                self.folder_of_pull_request(epic)
+            folder = self.folder(epic, issue)
         if paused() or limited(PROFILE):
             return
         m = meta(issue)
-        review = issue["issue_type"] == "epic"
-        claim = [] if review else ["--claim"]  # with the state in one command: a claimed task without one is never started
-        if not review and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
+        claim = ["--claim"] if role == "worker" else []  # with the state in one command: a claimed task without one is never started
+        if role == "worker" and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
             bd(issue["list"], "update", issue["id"], "--status", "open")
         now = int(time.time())
         if wake:
@@ -2727,18 +3013,31 @@ class Dispatcher:
                 self.replace(issue, int(m.get("level", 0)))
             return
         level = int(m.get("level", 0))
-        text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}"
-        if "adopted" in meta(epic):
+        kind = {"worker": "Task", "feature-reviewer": "Epic", "preparer": "Card"}[role]
+        text = f"Worktree: {folder}\n{kind}: {issue['id']}"
+        if "adopted" in meta(epic) and role != "preparer":
             text += (
                 f"\nThis feature changes the pull request #{meta(epic)['pr']}, from the branch {meta(epic)['branch']} into {meta(epic)['base']}. "
                 "Its commits go to that branch, and its worker updates the body of that pull request. Open another one only when the task says so."
             )
-        if "below" in meta(epic):
+        if "below" in meta(epic) and role != "preparer":
             base = meta(epic)["base"]
             text += (
                 f"\nThis feature is built on the branch {base} of the card {meta(epic)['below']}, which is not merged yet. Its base branch is {base}: "
                 f"its pull request goes into that (gh pr create --base {base}) and has nothing of that card. "
                 "What depends on that card can start and end now; `bd close` takes such a task with --force."
+            )
+        if "feedback" in labels(issue) and m.get("verdict") == "fix":
+            text += f"\nThis is feedback on a pull request, from {m['from']}. The user approved this plan for it:\n{m['answer']}\n"
+        if "feedback" in labels(issue) and "reply_to" in m:
+            text += (
+                f"\nBefore you close it, write the reply to {m['from']} as the user would, in one or two sentences: what changed, or why nothing did. "
+                f"He reads it before it is posted word for word: bd update {issue['id']} --set-metadata 'reply=<text>'"
+            )
+        if stays_local(epic) and role != "preparer":
+            text += (
+                "\nThis card answers feedback, and the user looks at the changes before anybody else sees them. So commit, but do not push, and write nothing "
+                "on GitHub: no reply, no comment, no change to a pull request. This counts also where your rules or the task say to push."
             )
         if "before" in m:
             text += "\nAnother worker started on it and is gone. Read its notes and what it changed first."
@@ -2749,9 +3048,9 @@ class Dispatcher:
         self.update(issue, *claim, worker=worker, state="running", since=now)
         log(f"{issue['id']}: start {worker} in {folder}")
         try:
-            self.workers.start(worker, self.tell(issue, text), review, level == 2, self.events)
+            self.workers.start(worker, self.tell(issue, text), role, level == 2, self.events)
         except Exception:
-            back = [] if review else ["--status", "open", "--assignee", ""]
+            back = ["--status", "open", "--assignee", ""] if role == "worker" else []
             self.update(issue, *back, worker=None, state=None, since=None)
             raise
 
@@ -2787,6 +3086,13 @@ class Dispatcher:
         sh("wt", "-C", checkout, "switch", "--create", branch, "--base", start, "--no-cd", "--yes")
         folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}")
         self.update(owner, worktree=folder, branch=branch, base=base, **stacked)
+        return folder
+
+    def folder_to_read(self, card):
+        """The card's worktree if it has one, else the main checkout: a preparer changes nothing in it."""
+        folder = worktree_of(card, card["repo"]) or card["repo"]["checkout"]
+        if not folder:
+            raise CommandError(f"the list {card['list']} has no checkout on this machine")
         return folder
 
     def fetched_checkout(self, epic):
@@ -2988,7 +3294,8 @@ class Dispatcher:
     def change_base(self, epic, folder, base):
         pr = own_pull_request(epic, epic["repo"])
         if pr and pr["state"] == "OPEN":
-            git(folder, "push", "origin", meta(epic)["branch"])
+            if not stays_local(epic):
+                git(folder, "push", "origin", meta(epic)["branch"])
             self.set_base(epic, pr, base)
 
     def set_base(self, epic, pr, base):
@@ -3096,7 +3403,7 @@ class Dispatcher:
         goal = meta(epic)["go"]
         branch = meta(epic)["branch"]
         base = meta(epic)["base"]
-        if not on_github(epic["repo"]):
+        if not on_github(epic["repo"]) or stays_local(epic):
             return self.to_review(epic)
 
         if "merged" not in meta(epic):
@@ -3107,7 +3414,7 @@ class Dispatcher:
                 git(folder, "fetch", "--quiet", "origin", base)
             merged = pr is not None and pr["state"] == "MERGED"
             if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder, base)):
-                return self.to_review(epic)
+                return self.after_push(epic, children, pr) if "unpushed" in meta(epic) else self.to_review(epic)
             if pr is None:
                 git(folder, "push", "--set-upstream", "origin", branch)
                 return self.add_fix(epic, "Open the draft PR", f"The branch {branch} is pushed but has no PR.")
@@ -3115,6 +3422,8 @@ class Dispatcher:
             if pr["state"] == "OPEN":
                 self.set_base(epic, pr, base)
                 if goal == "review":
+                    if "unpushed" in meta(epic):
+                        return self.push_approved(epic, folder, children, pr)
                     git(folder, "push", "origin", branch)
                     return self.to_review(epic, look=None if pr["isDraft"] else 1)
                 if not self.merge(epic, folder, children, branch, base):
@@ -3122,6 +3431,8 @@ class Dispatcher:
                 pr = own_pull_request(epic, epic["repo"]) or pr  # somebody may have merged an older commit during the checks
             if pr["state"] == "MERGED" and not holds(pr, folder, base):
                 return self.add_fix(epic, "Open a draft PR for the new commits", f"#{pr['number']} of the branch {branch} is merged already, without the last commits of the branch. Fetch, merge origin/{branch} if it still exists and then origin/{base} into the branch, push it, and open a new draft PR from it into {base} that describes only what #{pr['number']} did not have. {KEEP_BOTH}")
+            if "unpushed" in meta(epic):
+                return self.after_push(epic, children, pr)
             self.update(epic, merged=1, reviewed=git(folder, "rev-parse", "HEAD"), deploy=None)
 
         if goal == "deploy":
@@ -3141,6 +3452,29 @@ class Dispatcher:
         # `bd` counts dropped and todo tasks as open; a task added during the removal must still stop this
         force = ["--force"] if finished(self.tasks(epic)) else []
         return self.update(epic, "--status", "closed", *force, worktree=None, auto=None, deploy=None)
+
+    def push_approved(self, epic, folder, children, pr):
+        """The user looked at the fixes for feedback: they go to GitHub, and then the replies to them may be posted."""
+        branch = meta(epic)["branch"]
+        git(folder, "fetch", "--quiet", "origin", branch)
+        if not self.merge_into(folder, "FETCH_HEAD"):
+            self.update(epic, unpushed="look")
+            return self.add_fix(epic, f"Bring in what is new on {branch}", f"Somebody else pushed to {branch}, and that conflicts with the commits here. Merge origin/{branch} so that both changes keep working. {KEEP_BOTH}")
+        git(folder, "push", "origin", branch)
+        return self.after_push(epic, children, pr)
+
+    def after_push(self, epic, children, pr):
+        import github  # it imports this module
+
+        for piece in children:
+            if has_reply(piece) and "skip" not in meta(piece):
+                self.update(piece | {"list": epic["list"]}, post=github.beginning())
+        self.poll_at = 0
+        # until GitHub is asked again, so that the card is not red meanwhile
+        waits = pr and pr["state"] == "OPEN" and not pr["isDraft"] and not merges(epic["list"])
+        self.to_review(epic, look=None, unpushed=None, review="coworker review" if waits else None)
+        if "unpushed" in meta(epic):  # it has a new task, which is no part of what he looked at
+            self.update(epic, unpushed=None)
 
     def to_review(self, epic, unfinished=False, **fields):
         """Unless the user took the card back, changed how it ends or added a task meanwhile. `unfinished`: also with tasks
@@ -3230,9 +3564,9 @@ class Workers:
         self.tool = tool
         self.jobs = {}  # worker -> the omp job of its current turn
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         model = {"model": STRONG_MODEL} if strong else {"model": MODEL} if MODEL else {}
-        handle = self.agent(prompt, agent="feature-reviewer" if review else "worker", label=worker, **model)
+        handle = self.agent(prompt, agent=role, label=worker, **model)
         if handle.id != worker:
             handle.cancel()
             raise RuntimeError(f"omp named the worker {handle.id}, not {worker}")
@@ -3374,7 +3708,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "edit", "todo", "auto", "tag", "pause", "resume", "workers", "adopt")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "diff", "edit", "todo", "auto", "tag", "pause", "resume", "workers", "adopt")
 
 
 def main():
@@ -3409,6 +3743,8 @@ def command():
             return answer(item, text)
         case ["comment", card, *text]:
             return comment(card, text)
+        case ["diff", card]:
+            return diff(card)
         case ["edit", issue]:
             return edit(issue)
         case ["todo", name, *text]:

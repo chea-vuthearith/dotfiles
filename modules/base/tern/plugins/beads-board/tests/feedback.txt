@@ -1,0 +1,22 @@
+# The label for feedback: not red while an agent studies it, red once the plan waits for the user.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "5 need you"
+key /
+type "Dark mode"
+key Enter
+plugins expect "2 comments"
+expect-node .card.sel:not(:has(.asks))
+key /
+type "feedback from testing"
+key Enter
+plugins expect "3 comments"
+expect-node .card.sel:has(.asks)
+key /
+type "new sensor"
+key Enter
+plugins expect "1 question"
+expect-node .card.sel:has(.asks)
+wait 300
+shot labels

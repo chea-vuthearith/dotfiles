@@ -41,7 +41,7 @@ dispatch pair <card> --done <<'EOF'
 EOF
 ```
 
-It pushes the branch and closes this session. The changes become one closed task on the card, a reviewer checks them, and the card comes back to In review for him. If it refuses, it says why: fix that and run it again. Use the same command when nothing was changed; the card then goes straight back.
+It pushes the branch and closes this session. On a card with fixes for feedback that he has not approved yet (`unpushed` in its metadata) it does not push, and you don't either. The changes become one closed task on the card, a reviewer checks them, and the card comes back to In review for him. If it refuses, it says why: fix that and run it again. Use the same command when nothing was changed; the card then goes straight back.
 
 ---
 

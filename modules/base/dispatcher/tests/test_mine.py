@@ -25,7 +25,7 @@ class FakeWorkers:
         self.started = []
         self.woken = []
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         self.jobs[worker] = worker
         self.started.append(worker.rpartition("-")[0])
 

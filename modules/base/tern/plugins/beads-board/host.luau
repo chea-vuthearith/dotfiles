@@ -757,6 +757,9 @@ local ACTIONS: { Action } = {
 	{
 		key = "g",
 		name = function(card)
+			if card.unpushed and card.starts == 0 then
+				return "Push the fixes and post the replies"
+			end
 			local answers = if #card.items > 0 then "Send the answers" else nil
 			if card.go and card.starts > 0 then
 				return (if answers then answers .. " and start" else "Start") .. " the new tasks"
@@ -771,6 +774,16 @@ local ACTIONS: { Action } = {
 			return card.go ~= nil or #card.items > 0 or (card.column == "planned" and can_move(card, "open"))
 		end,
 		run = go,
+	},
+	{
+		key = "v",
+		name = "Look at the fixes in nvim, they are not pushed yet",
+		can = function(card)
+			return card.unpushed == true
+		end,
+		run = function(_, cx, card)
+			open_pane(cx, "diff", card)
+		end,
 	},
 	{
 		key = "G",
@@ -1330,10 +1343,24 @@ local function auto_text(auto: any): string
 	return "auto: " .. last .. (if last == "deploy" and #hosts > 0 then " " .. table.concat(hosts, " ") else "")
 end
 
+-- Feedback can also be a fix or a reply, so only what an agent asks counts as a question.
+local function items_text(card: Card): string
+	local word = "question"
+	for _, item in card.items do
+		if item.verdict or not item.open then
+			word = "comment"
+		end
+	end
+	return plural(#card.items, if card.unpushed then "answer" else word)
+end
+
 local function labels(card: Card): { Node }
 	local out = { txt("tag", card.repo) }
 	for _, tag in card.tags do
 		table.insert(out, txt("tag", tag))
+	end
+	if card.feedback then
+		table.insert(out, txt("tag", card.feedback))
 	end
 	if card.auto then
 		table.insert(out, txt("tag", "auto: " .. (card.auto.steps[#card.auto.steps] or "")))
@@ -1354,7 +1381,7 @@ local function labels(card: Card): { Node }
 		table.insert(out, txt("tag", done .. " of " .. plural(#card.tasks, "task")))
 	end
 	if #card.items > 0 then
-		table.insert(out, txt("tag asks", plural(#card.items, "question")))
+		table.insert(out, txt(if card.red then "tag asks" else "tag", items_text(card)))
 	end
 	if card.wait then
 		table.insert(out, txt("tag waits", card.wait))
@@ -1464,6 +1491,9 @@ local function panel(s: State, card: Card): Node
 		local text, skip = reply(s, item)
 		if skip or text ~= "" then
 			table.insert(lines, el("item-answer", "answer", { txt("", if skip then "Skipped" else text) }))
+		end
+		if item.why then
+			table.insert(lines, el("dim", "why", { txt("", item.why) }))
 		end
 		table.insert(
 			parts,

@@ -1,0 +1,405 @@
+"""What happens after the user approved a round of feedback: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_replies.py'"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_adopt as stub  # noqa: E402  # runs this file again in the throwaway environment
+import test_github  # noqa: E402
+from test_adopt import LAPTOP, REMOTE, THROWAWAY, bd  # noqa: E402
+
+import cards  # noqa: E402
+import dispatcher  # noqa: E402
+
+POSTED = THROWAWAY / "posted.json"  # every comment on GitHub, with where it is
+DOWN = THROWAWAY / "down"  # while it exists, nothing can be posted
+GH = f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+words = sys.argv[1:]
+if words[0] != "api" or words[1] == "graphql":
+    os.execv({str(THROWAWAY / "bin/gh-prs")!r}, ["gh", *words])
+path = Path({str(POSTED)!r})
+there = json.loads(path.read_text())
+if words[1:3] == ["--paginate", "--slurp"]:
+    place = words[3].partition("?")[0]
+    found = [c for c in there if c["at"] == place]
+    print(json.dumps([found[:1], found[1:]]))
+elif Path({str(DOWN)!r}).exists():
+    sys.exit("gh: HTTP 502")
+else:
+    assert words[1:3] == ["--method", "POST"] and words[4:] == ["--input", "-"], words
+    place, _, thread = words[3].removesuffix("/replies").partition("/comments")
+    made = {{
+        "id": 5000 + len(there), "body": json.load(sys.stdin)["body"], "at": place + "/comments", "user": {{"login": {dispatcher.OWNER!r}}},
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "in_reply_to_id": int(thread[1:]) if thread else None,
+    }}
+    path.write_text(json.dumps([*there, made]))
+    print(json.dumps(made))
+"""
+LINES = "repos/made-up/repo/pulls/{}/comments"
+TALK = "repos/made-up/repo/issues/{}/comments"
+
+
+def setUpModule():
+    stub.setUpModule()
+    (THROWAWAY / "bin/gh").rename(THROWAWAY / "bin/gh-prs")
+    gh = THROWAWAY / "bin/gh"
+    gh.write_text(GH)
+    gh.chmod(0o755)
+
+
+class FakeWorkers(stub.FakeWorkers):
+    def wake(self, worker, message, events):
+        self.prompts["woken"] = message
+        return True
+
+
+def ago(minutes):
+    return datetime.fromtimestamp(time.time() - minutes * 60, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Replies(unittest.TestCase):
+    number = 100
+
+    def setUp(self):
+        for profile in dispatcher.PROFILES:
+            (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)
+        for issue in dispatcher.bd_json("repo", "list", "--all", "--limit", "0"):
+            bd("delete", issue["id"], "--force")
+        self.settings()
+        POSTED.write_text("[]")
+        DOWN.unlink(missing_ok=True)
+        Replies.number += 1
+        self.pr = Replies.number
+        self.branch = f"b{self.pr}"
+        dispatcher.git(LAPTOP, "switch", "-q", "-c", self.branch, "origin/main")
+        self.theirs("feature")
+        self.start_loop()
+
+    def settings(self, **found):
+        (stub.LIST / "settings.json").write_text(json.dumps(found))
+
+    def start_loop(self):
+        """Also what a restart of the service does."""
+        if hasattr(self, "loop"):
+            self.loop.waiting.free()
+        self.loop = dispatcher.Dispatcher(FakeWorkers())
+        self.loop.waiting.take()
+        self.addCleanup(self.loop.waiting.free)
+
+    def theirs(self, name, text="theirs"):
+        """A commit pushed from another machine."""
+        (LAPTOP / name).write_text(text)
+        dispatcher.git(LAPTOP, "add", "-A")
+        dispatcher.git(LAPTOP, "commit", "-q", "-m", name)
+        dispatcher.git(LAPTOP, "push", "-q", "origin", f"HEAD:{self.branch}")
+
+    # ------------------------------------------------ a round, up to the approval
+
+    def round(self):
+        self.loop.poll_at = 0
+        self.loop.round()
+        self.loop.finisher.submit(lambda: None).result()
+
+    def show(self, key):
+        return dispatcher.bd_json("repo", "show", key)[0]
+
+    def meta(self, key):
+        return dispatcher.meta(self.show(key))
+
+    def shown(self):
+        return next(c for c in cards.board()["cards"] if c["id"] == self.card)
+
+    def place(self):
+        now = self.shown()
+        return now["column"], now["red"], now["review"]
+
+    def on_github(self):
+        """The commits of the pull request."""
+        return dispatcher.git(REMOTE, "log", "--format=%s", self.branch).splitlines()
+
+    def said(self):
+        return [(c["at"].format(), c["in_reply_to_id"], c["body"]) for c in json.loads(POSTED.read_text())]
+
+    def github(self, draft=False, **fields):
+        pr = stub.pull_request(self.pr, draft=draft) | {k: v for k, v in test_github.pull_request(self.pr, **fields).items() if isinstance(v, dict)}
+        stub.PRS.write_text(json.dumps([pr]))
+
+    def feedback(self, *inside, body="", card=None, minutes=15, **verdicts):
+        """A review came in and the preparer studied it; the card is in Planned. A verdict for each text, else `fix`."""
+        if card is None:
+            card = bd("create", self.id().rsplit(".", 1)[-1], "-t", "epic", "-s", "in_review", "--silent")
+            bd("update", card, f"--set-metadata=pr={self.pr}", f"--set-metadata=watched={ago(600)}")
+        self.card = card
+        self.github(reviews=[test_github.review("CHANGES_REQUESTED", at=ago(minutes), body=body, inside=inside)])
+        self.round()
+        self.assertEqual(self.shown()["column"], "planning")
+        for title, piece in self.pieces().items():
+            if piece["status"] == "planned":
+                bd("update", piece["id"], f"--set-metadata=verdict={verdicts.get(title, 'fix')}", f"--set-metadata=answer=about {title}")
+        bd("update", card, "--unset-metadata", "job", "--unset-metadata", "worker", "--unset-metadata", "state")
+        self.loop.workers.jobs.clear()
+        self.round()
+        self.assertEqual(self.place()[0], "planned")
+
+    def pieces(self):
+        return {i["title"]: i for i in dispatcher.bd_json("repo", "list", "--all", "--limit", "0", "--parent", self.card, "--label", "feedback")}
+
+    def end(self, key, line=None):
+        worker = self.meta(key)["worker"]
+        self.loop.workers.jobs.pop(worker, None)
+        self.loop.ended[worker] = line or f"done {key}"
+        self.round()
+
+    def build(self, title, reply="Done."):
+        """What a worker does with a fix."""
+        self.round()
+        key = self.pieces()[title]["id"]
+        prompt = self.loop.workers.prompts[key]
+        folder = self.meta(self.card)["worktree"]
+        (Path(folder) / title).write_text(title)
+        dispatcher.git(folder, "add", "-A")
+        dispatcher.git(folder, "commit", "-q", "-m", f"fix {title}")
+        bd("update", key, *([f"--set-metadata=reply={reply}"] if reply else []))
+        bd("close", key, "--force")
+        self.end(key)
+        return prompt
+
+    def fixed(self, *inside, **more):
+        """The fixes are made and passed the reviewer."""
+        self.feedback(*inside, **more)
+        dispatcher.move(self.card, "open", [])
+        prompts = [self.build(title) for title in inside]
+        self.round()
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        return prompts
+
+    def go(self):
+        dispatcher.go(self.card, None, yes=True, asked=self.shown()["go"])
+        self.round()
+
+    # ------------------------------------------------ the replies he approved
+
+    def test_replies_after_the_approval(self):
+        self.feedback("wrong", "why", "later", body="all of it", wrong="disagree", why="question", later="disagree", **{"all of it": "disagree"})
+        self.round()
+        self.assertEqual(self.said(), [])
+        dispatcher.answer(self.pieces()["why"]["id"], ["Because."])
+        dispatcher.answer(self.pieces()["later"]["id"], ["--skip"])
+        self.round()
+        self.assertEqual(self.said(), [])
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual(self.place()[0], "in_review")
+        self.round()
+        lines, talk = LINES.format(self.pr), TALK.format(self.pr)
+        self.assertCountEqual(self.said(), [(lines, 71, "about wrong"), (lines, 71, "Because."), (talk, None, "> all of it\n\nabout all of it")])
+        self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+        self.assertEqual((self.loop.workers.jobs, self.shown()["items"]), ({}, []))
+        self.start_loop()
+        self.round()
+        self.assertEqual(len(self.said()), 3)
+
+    def test_skipped_items_leave_no_trace(self):
+        self.feedback("a", "b", a="disagree")
+        for piece in self.pieces().values():
+            dispatcher.answer(piece["id"], ["--skip"])
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual((self.said(), self.loop.workers.jobs, self.on_github()[0], self.shown()["column"]), ([], {}, "feature", "in_review"))
+
+    def test_a_check_gets_no_reply(self):
+        self.feedback("a", a="disagree")
+        bd("update", self.pieces()["a"]["id"], "--unset-metadata", "reply_to")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual(self.said(), [])
+
+    def test_not_approved_while_it_is_studied(self):
+        self.feedback("a", a="disagree")
+        bd("update", self.card, "--status", "planning")
+        with self.assertRaises(SystemExit):
+            dispatcher.go(self.card, None)
+        self.round()
+        self.assertEqual(self.said(), [])
+
+    # ------------------------------------------------ once, whatever happens
+
+    def test_killed_between_the_post_and_the_save(self):
+        self.feedback("a", "b", a="disagree", b="disagree")
+        for piece in self.pieces().values():
+            dispatcher.answer(piece["id"], ["The same text."])
+        dispatcher.move(self.card, "open", [])
+        update = dispatcher.Dispatcher.update
+
+        def killed(loop, issue, *argv, **fields):
+            if "posted" in fields:
+                raise dispatcher.CommandError("killed")
+            return update(loop, issue, *argv, **fields)
+
+        with patch.object(dispatcher.Dispatcher, "update", killed):
+            self.round()
+        self.assertEqual(len(self.said()), 1)
+        self.start_loop()
+        self.round()
+        self.assertEqual([text for _, _, text in self.said()], ["The same text."] * 2)
+        self.assertEqual(len({self.meta(p["id"])["posted"] for p in self.pieces().values()}), 2)
+        self.round()
+        self.assertEqual(len(self.said()), 2)
+
+    def test_an_older_one_with_the_same_text(self):
+        POSTED.write_text(json.dumps([
+            {"id": 1, "body": "about a", "at": LINES.format(self.pr), "user": {"login": dispatcher.OWNER}, "created_at": ago(60), "in_reply_to_id": 71},
+            {"id": 2, "body": "about a", "at": LINES.format(self.pr), "user": {"login": "coworker"}, "created_at": ago(0), "in_reply_to_id": 71},
+            {"id": 3, "body": "about a", "at": LINES.format(self.pr), "user": {"login": dispatcher.OWNER}, "created_at": ago(0), "in_reply_to_id": 72},
+        ]))
+        self.feedback("a", a="disagree")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual(len(self.said()), 4)
+
+    def test_github_is_down(self):
+        self.feedback("a", a="disagree")
+        DOWN.touch()
+        dispatcher.move(self.card, "open", [])
+        key = f"{self.pieces()['a']['id']} reply"
+        self.round()
+        self.assertEqual(self.loop.failed[key][0], 1)
+        self.round()
+        self.assertEqual(self.loop.failed[key][0], 1)
+        DOWN.unlink()
+        self.loop.failed[key] = (1, 0)
+        self.round()
+        self.assertEqual(len(self.said()), 1)
+
+    def test_one_that_cannot_be_posted_is_his(self):
+        self.feedback("a", a="disagree")
+        DOWN.touch()
+        dispatcher.move(self.card, "open", [])
+        self.loop.failed[f"{self.pieces()['a']['id']} reply"] = (2, 0)
+        self.round()
+        DOWN.unlink()
+        self.assertEqual(self.place()[1], f"Post a reply to coworker on #{self.pr} yourself")
+        self.round()
+        self.assertEqual(self.said(), [])
+
+    # ------------------------------------------------ the fixes
+
+    def test_fixes_wait_for_his_second_go(self):
+        prompt, _ = self.fixed("a", "b")
+        self.assertIn("do not push", prompt)
+        self.assertIn("about a", prompt)
+        self.assertIn("do not push", self.loop.workers.prompts[self.card])
+        now = self.shown()
+        self.assertEqual(self.place(), ("in_review", "Look at the fixes", None))
+        self.assertEqual([(i["answer"], i["open"]) for i in now["items"]], [("Done.", False)] * 2)
+        self.assertTrue(now["unpushed"])
+        self.assertEqual((self.on_github()[0], self.said()), ("feature", []))
+        dispatcher.answer(self.pieces()["a"]["id"], ["Thanks, renamed."])
+        dispatcher.answer(self.pieces()["b"]["id"], ["--skip"])
+        self.round()
+        self.assertEqual((self.on_github()[0], self.said()), ("feature", []))
+        self.go()
+        self.round()
+        self.assertEqual(self.on_github()[:2], ["fix b", "fix a"])
+        self.assertEqual(self.said(), [(LINES.format(self.pr), 71, "Thanks, renamed.")])
+        self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+        self.assertEqual((self.shown()["unpushed"], self.shown()["items"], "unpushed" in self.meta(self.card)), (False, [], False))
+
+    def test_auto_merge_waits_for_his_look(self):
+        self.settings(ending="merge")
+        self.feedback("a")
+        bd("update", self.card, "--set-metadata=finish=merge")
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.round()
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        self.assertEqual((self.place()[:2], self.on_github()[0]), (("in_review", "Look at the fixes"), "feature"))
+        self.assertIn("Push the fixes", self.shown()["go"])
+        with self.assertRaises(SystemExit):
+            dispatcher.approve(dispatcher.find_card(self.card), True, ["server"])
+        self.go()
+        self.assertEqual((self.place()[:2], self.on_github()[0]), (("in_review", "Look at the result"), "fix a"))
+        self.assertIn("Merge #", self.shown()["go"])
+
+    def test_a_fix_needs_a_reply(self):
+        self.feedback("a")
+        dispatcher.move(self.card, "open", [])
+        self.build("a", reply=None)
+        self.assertIn("The reply to coworker is missing", self.loop.workers.prompts["woken"])
+
+    def test_the_pull_request_was_merged_meanwhile(self):
+        self.fixed("a")
+        dispatcher.git(LAPTOP, "push", "-q", "origin", f"HEAD:refs/pull/{self.pr}/head", "HEAD:main")
+        prs = json.loads(stub.PRS.read_text())
+        prs[0] |= {"state": "MERGED", "headRefOid": dispatcher.git(LAPTOP, "rev-parse", "HEAD")}
+        stub.PRS.write_text(json.dumps(prs))
+        self.go()
+        self.assertIn("Open a draft PR for the new commits", [t["title"] for t in self.shown()["tasks"]])
+        self.assertEqual((self.said(), self.meta(self.card)["unpushed"]), ([], "go"))
+
+    def test_changes_before_his_go(self):
+        self.fixed("a")
+        task = bd("create", "more", "--parent", self.card, "-s", "planned", "--silent")
+        dispatcher.go(self.card, None, yes=True, asked=self.shown()["go"])
+        self.round()
+        self.assertEqual(self.meta(task).get("state"), "running", self.loop.refused)
+        self.assertIn("do not push", self.loop.workers.prompts[task])
+        bd("close", task, "--force")
+        self.end(task)
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        self.assertEqual((self.place()[1], self.on_github()[0], self.said()), ("Look at the fixes", "feature", []))
+        self.go()
+        self.round()
+        self.assertEqual((self.on_github()[0], len(self.said())), ("fix a", 1))
+
+    def test_more_feedback_before_his_go(self):
+        self.fixed("a")
+        self.feedback("c", card=self.card, minutes=11, c="disagree")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual([text for _, _, text in self.said()], ["about c"])
+        self.assertEqual((self.place()[1], self.on_github()[0]), ("Look at the fixes", "feature"))
+        self.go()
+        self.round()
+        self.assertEqual([text for _, _, text in self.said()], ["about c", "Done."])
+
+    def test_someone_else_pushed_meanwhile(self):
+        self.fixed("a")
+        self.theirs("other")
+        self.go()
+        self.round()
+        self.assertTrue({"fix a", "other"} <= set(self.on_github()))
+        self.assertEqual(len(self.said()), 1)
+
+    def test_someone_else_pushed_a_conflict(self):
+        self.fixed("a")
+        self.theirs("a", "something else")
+        self.go()
+        self.assertEqual((self.on_github()[0], self.said(), self.meta(self.card)["unpushed"]), ("a", [], "look"))
+        self.assertIn(f"Bring in what is new on {self.branch}", [t["title"] for t in self.shown()["tasks"]])
+
+    def test_the_diff(self):
+        self.fixed("a")
+        seen = THROWAWAY / "seen"
+        editor = THROWAWAY / "bin/editor"
+        editor.write_text(f"#!/bin/sh\ncat \"$2\" > {seen}\n")
+        editor.chmod(0o755)
+        done = subprocess.run([sys.executable, stub.HERE.parent / "dispatcher.py", "diff", self.card], env=os.environ | {"EDITOR": str(editor)}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("+++ b/a", seen.read_text())
+        self.assertNotIn("feature", seen.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

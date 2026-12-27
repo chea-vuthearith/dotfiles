@@ -45,12 +45,12 @@ class FakeWorkers:
         self.jobs = {}
         self.started = []
 
-    def start(self, worker, prompt, review, strong, events):
+    def start(self, worker, prompt, role, strong, events):
         card = worker.rpartition("-")[0]
         if dispatcher.pair_lock(card).held():
             raise AssertionError(f"{worker} started while the session is open")
         self.jobs[worker] = worker
-        self.started.append((card, review))
+        self.started.append((card, role))
 
     def wake(self, worker, message, events):
         raise AssertionError(f"{worker} was woken")
@@ -145,7 +145,7 @@ class Pair(unittest.TestCase):
         self.loop.round()
 
     def reviewed(self):
-        self.assertEqual(self.workers.started[-1], (self.epic, True))
+        self.assertEqual(self.workers.started[-1], (self.epic, "feature-reviewer"))
         self.end(self.epic, "pass")
         self.settle()
         self.assertEqual(show(self.epic)["status"], "in_review")
@@ -356,7 +356,7 @@ class Pair(unittest.TestCase):
         self.folder = Path(field(self.epic, "worktree"))
         self.commit("work")
         self.end(self.task, "done")
-        self.assertEqual(self.workers.started[-1], (self.epic, True))
+        self.assertEqual(self.workers.started[-1], (self.epic, "feature-reviewer"))
         self.pair_refused("an agent is working on")
         self.reviewed()
         self.refused("needs a terminal", "pair", self.epic, "-")
