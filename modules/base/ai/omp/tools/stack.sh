@@ -9,8 +9,10 @@
 # The tool asks for confirm=true before rebase, sync and merge; this script does not.
 # Only for the dispatcher:
 #   stacked pr             whether pr is in a stack: true or false
-#   keep pr...             makes these the PRs of one stack that are not merged, bottom to top. Dissolves stacks that say
-#                          something else; does nothing when it is so already or the repo has no stacks
+#   keep pr... [-- pr...]  makes the PRs before -- the ones of one stack that are not merged, bottom to top. Dissolves stacks
+#                          that say something else; does nothing when it is so already or the repo has no stacks. After --
+#                          are all PRs the dispatcher built. Any other open PR is the user's: one on top of these stays there,
+#                          and one on top of another of them makes it fail before it changes anything
 #   unlink pr              dissolves the stack of pr, if it is in one; merged PRs stay in it
 #   merge-only pr sha      squashes pr alone, and only at this commit; refuses while a PR below it is not merged
 set -euo pipefail
@@ -133,8 +135,15 @@ check_linked() {
 }
 
 keep() {
-  local want pr s found='[]' left n
-  want=$(printf '%s\n' "$@" | jq -sc .)
+  local want pr s found='[]' left n own built=() line=()
+  while (($#)) && [[ $1 != -- ]]; do
+    line+=("$1")
+    shift
+  done
+  (($# == 0)) || built=("${@:2}")
+  set -- "${line[@]}"
+  (($# >= 2)) || die "keep needs at least two PRs, bottom to top"
+  want=$(jq -nc '$ARGS.positional' --jsonargs "$@")
   for pr in "$@"; do
     s=$(stacks_of "$pr")
     if [[ $s == null ]]; then
@@ -143,6 +152,19 @@ keep() {
     fi
     found=$(jq -c --argjson s "$s" '. + $s | unique_by(.number)' <<<"$found")
   done
+  # The user's PRs, each with the PR of $want it stands on, directly or on top of others of his.
+  own=$(jq -c --argjson want "$want" '$ARGS.positional as $built
+    | [.[] | foreach (.pull_requests[] | select(.merged_at == null)) as $pr (null;
+        if $pr.number | IN($want[]) then $pr.number
+        elif $pr.state != "open" or ($pr.number | IN($built[])) then null
+        else . end;
+        select(. != null and . != $pr.number) | {number: $pr.number, on: .})]' --jsonargs "${built[@]}" <<<"$found")
+  s=$(jq -r --argjson want "$want" '.[] | select(.on != $want[-1]) | "#\(.number) on top of #\(.on)"' <<<"$own")
+  [[ -z $s ]] || die "the user linked ${s//$'\n'/, }. Nothing changed"
+  for n in $(jq '.[].number' <<<"$own"); do
+    set -- "$@" "$n"
+  done
+  want=$(jq -nc '$ARGS.positional' --jsonargs "$@")
   left=$(jq -c 'if length == 1 then [.[0].pull_requests[] | select(.merged_at == null) | .number] else [] end' <<<"$found")
   [[ $left != "$want" ]] || return 0
   check_bases "$@"
@@ -195,7 +217,6 @@ stacked)
   stacks_of "${1:?pr}" | jq 'length > 0'
   ;;
 keep)
-  (($# >= 2)) || die "keep needs at least two PRs, bottom to top"
   keep "$@"
   ;;
 unlink)

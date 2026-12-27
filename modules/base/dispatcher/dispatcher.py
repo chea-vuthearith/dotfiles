@@ -3059,15 +3059,17 @@ class Dispatcher:
             self.look_again(self.pr_at[epic["id"]])
 
     def keep_stacks(self, name, row, issues):
-        """Links the pull requests of cards that are built on each other. A failure holds up nothing and is tried again."""
+        """Links the pull requests of cards that are built on each other. A failure holds up nothing and is tried again.
+        A pull request that the user linked on top of them himself stays there."""
         found = chains(issues)
+        built = [str(meta(i)["pr"]) for i in issues.values() if {"branch", "pr"} <= meta(i).keys()]
         self.linked[name] &= found.keys()
         for chain, line in found.items():
             if chain in self.linked[name] or owner(line[0], row) != PROFILE or any(i["id"] in self.busy for i in line):
                 continue
             if time.time() >= self.link_at.get(chain, 0):
                 try:
-                    sh("omp-stack", row["checkout"], "keep", *chain)
+                    sh("omp-stack", row["checkout"], "keep", *chain, "--", *built)
                     self.linked[name].add(chain)
                     self.link_at.pop(chain, None)
                     log(f"{', '.join(i['id'] for i in line)}: #{', #'.join(chain)} are a stack")

@@ -209,18 +209,39 @@ class Script(unittest.TestCase):
     def run_it(self, *argv):
         return subprocess.run(["bash", STACK_SH, THROWAWAY, *map(str, argv)], text=True, capture_output=True)
 
-    def keep(self, *numbers):
-        done = self.run_it("keep", *numbers)
+    def keep(self, *numbers, built=(1, 2, 3)):
+        done = self.run_it("keep", *numbers, "--", *built)
         self.assertEqual(done.returncode, 0, done.stderr)
         return [stack["prs"] for stack in json.loads(STACKS.read_text())]
 
     def test_keep(self):
         for before, after in (([], [[1, 2, 3]]), ([[1, 2]], [[1, 2, 3]]), ([[2, 3]], [[1, 2, 3]]), ([[1, 2, 3]], [[1, 2, 3]])):
             with self.subTest(before=before):
-                STACKS.write_text(json.dumps([{"number": 1000, "prs": prs} for prs in before]))
+                self.linked(*before)
                 self.assertEqual(self.keep(1, 2, 3), after)
         with self.subTest("the top one left"):
             self.assertEqual(self.keep(1, 2), [[1, 2]])
+
+    def test_keep_with_one_of_the_user(self):
+        self.linked([1, 2, 3])
+        self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2, 3]])
+        self.assertEqual((CALLS.read_text().count("unstack"), CALLS.read_text().count("link")), (0, 0))
+        with self.subTest("the card below his was not in the stack"):
+            self.linked([2, 3])
+            self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2, 3]])
+        with self.subTest("his is where the next card would go"):
+            self.linked([1, 3])
+            self.assertIn("#3 on top of #1", self.run_it("keep", 1, 2, "--", 1, 2).stderr)
+            self.assertEqual([stack["prs"] for stack in json.loads(STACKS.read_text())], [[1, 3]])
+        with self.subTest("his is closed"):
+            self.linked([1, 2, 3])
+            prs = json.loads(PRS.read_text())
+            prs[2]["state"] = "CLOSED"
+            PRS.write_text(json.dumps(prs))
+            self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2]])
+
+    def linked(self, *stacks):
+        STACKS.write_text(json.dumps([{"number": 1000 + n, "prs": prs} for n, prs in enumerate(stacks)]))
 
     def test_keep_beside_a_merged_one(self):
         self.keep(1, 2)
@@ -933,6 +954,39 @@ class Stack(unittest.TestCase):
         bd("update", third, "--set-metadata", "close_pr_at=0")
         self.round()
         self.assertEqual((self.stacks(), self.pull_request(third)["state"]), ([[1, 2]], "CLOSED"))
+
+    def test_an_own_pull_request_on_top_stays(self):
+        second = self.both()
+        branch = dispatcher.git(REMOTE, "rev-parse", field(second, "branch"))
+        dispatcher.git(REMOTE, "update-ref", "refs/heads/own", dispatcher.git(REMOTE, "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "own"))
+        self.addCleanup(dispatcher.git, REMOTE, "update-ref", "-d", "refs/heads/own")
+        prs = json.loads(PRS.read_text())
+        prs.append(prs[1] | {"number": 3, "branch": "own", "baseRefName": field(second, "branch")})
+        PRS.write_text(json.dumps(prs))
+        [stack] = json.loads(STACKS.read_text())
+        STACKS.write_text(json.dumps([stack | {"prs": [1, 2, 3]}]))
+        CALLS.write_text("")
+        for _ in range(2):
+            self.restart()
+            self.round()
+            self.assertEqual(self.loop.linked["repo"], {("1", "2")})
+        self.assertEqual((self.calls("stack"), self.stacks()), ([], [[1, 2, 3]]))
+
+    def test_another_profile_took_the_stack_of_a_dropped_card_apart(self):
+        second = self.both()
+        third, _ = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.assertEqual(self.stacks(), [[1, 2, 3]])
+        bd("update", third, "--set-metadata", "runs_on=personal")
+        self.dispatch("move", third, "dropped")
+        with self.subTest("before that service closes the pull request"):
+            self.round()
+            self.assertEqual(self.stacks(), [[1, 2]])
+        with self.subTest("after it"):
+            self.loop.linked["repo"] = {("1", "2", "3")}
+            STACKS.write_text("[]")
+            self.round()
+            self.assertEqual(self.stacks(), [[1, 2]])
 
     def test_a_started_card_and_a_pair_from_before_are_linked(self):
         second, two = self.begun("second\n", self.own())
