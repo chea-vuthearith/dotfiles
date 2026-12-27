@@ -382,10 +382,15 @@ Make a new profile:
 - Search: press `/`, type a part of the title, id, project or label, and press `Enter`. It finds cards in every project and also in Closed and Dropped. `ctrl+o` goes back to where you were, `ctrl+i` forward again.
 - Labels: press `Space l`. `Enter` sets or removes the chosen label, and "New label" makes one. `Esc` leaves. In a terminal: `dispatch tag <card> +name` and `dispatch tag <card> -name`. Labels change nothing for the workers.
 
-Two labels do steer the work. They are set only in a terminal, and the board does not show them:
+Two labels and the priority do steer the work. They are set only in a terminal, and the board does not show the labels.
 
-- `bd @<project> label add <card> notify`: a Telegram message when the card is finished.
-- `bd @<project> label add <card> now`, with `bd @<project> update <card> -p 0`: it takes a place at once and pauses another worker for it. With only `-p 0` it takes the next free place.
+A Telegram message when the card is finished: `bd @<project> label add <card> notify`.
+
+To make a card urgent, change its tasks. The same commands on the card itself do not reach them.
+
+1. `bd @<project> children <card>` shows the card on the first line and its tasks below it. Do the next steps for each task that has not started (`○`).
+2. Only if it cannot wait for a free place: `bd @<project> label add <task> now`. It then takes a place at once and pauses another worker for it.
+3. `bd @<project> update <task> -p 0`. Without the label it takes the next free place.
 
 ## 15. Stop everything, and repair
 
