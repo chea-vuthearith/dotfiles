@@ -84,6 +84,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 reply = the text for that, of a fix from its worker; post = the user approved it, and since when it may be on
                 GitHub; posted = its id there, or that the user was asked to do it
   card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
+                `stop`: a planner has the card, and the loop stops the preparer that still runs.
                 It has the fields of a worker above, on the card itself; work the user approved goes before it;
                 review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
@@ -157,6 +158,7 @@ LATER = ("planned", "deferred")  # a task in these waits until it is opened agai
 PREPARED_IN = ("todo", "planning")  # a card is only studied in these
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
+OF_WORKER = ("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted")  # metadata that goes with the worker
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
@@ -649,7 +651,7 @@ def role_of(issue):
 
 
 def to_prepare(card):
-    return "job" in meta(card) and card["status"] in PREPARED_IN
+    return meta(card).get("job") == "prepare" and card["status"] in PREPARED_IN
 
 
 def in_round(card):
@@ -938,7 +940,7 @@ def release(name, row, epic, children, finish, auto, note):
     if "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
         fields["unpushed"] = "look"
     # a worker that still holds the worktree goes on in the same round
-    if "adopted" in meta(epic) and not released(epic) and all(meta(i).get("state") not in HOLDS for i in (epic, *children)):
+    if "adopted" in meta(epic) and not released(epic) and all(meta(i).get("state") not in HOLDS or role_of(i) == "preparer" for i in (epic, *children)):
         # fixes that wait for his look are commits that GitHub does not have, and so far nobody else's
         local = "unpushed" in meta(epic) and "round" not in meta(epic)
         fields["round"] = "again" if local or meta(epic).get("round") in ("on", "again") else "new"
@@ -1193,7 +1195,10 @@ def plan(card_id, pane, check):
         where = {"list": name, "source": row["source"], "checkout": row["checkout"]}
         print(json.dumps(where | {"column": cards.NAMES[place], "profile": wanted_profile(issue, row)}))
         return
-    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane, "feedback": None})
+    fields = {"planner_pane": None if pane == "-" else pane, "feedback": None}
+    if "job" in meta(issue):  # only the loop can stop a preparer that runs
+        fields |= {"job": "stop"} if meta(issue).get("state") == "running" else dict.fromkeys(("job", *OF_WORKER))
+    fields = metadata(issue, fields)
     if issue["issue_type"] != "epic":  # the changes become tasks under it
         fields += ["--type", "epic"]
     if place != "planning":
@@ -2499,12 +2504,13 @@ class Dispatcher:
                 self.look_again(time.time() + 60)
 
     def end_preparing(self, card):
-        """The user moved the card on. One he only put off is studied anew when it is back."""
+        """The user moved the card on, or a planner has it. One he only put off is studied anew when it is back."""
+        put_off = card["status"] in LATER and meta(card)["job"] == "prepare"
         if meta(card).get("worker") in self.workers.jobs:
             self.workers.stop(meta(card)["worker"])
-        if "worker" in meta(card) or card["status"] not in LATER:
-            log(f"{card['id']}: not studied any more, it is {card['status']}")
-            self.update(card, **self.forget() | ({} if card["status"] in LATER else {"job": None}))
+        if "worker" in meta(card) or not put_off:
+            log(f"{card['id']}: not studied any more, {'a planner has it' if meta(card)['job'] == 'stop' else 'it is ' + card['status']}")
+            self.update(card, **self.forget() | ({} if put_off else {"job": None}))
 
     def approve_plans(self, known):
         """Releases the plans that are ready and that the user allowed to start without him."""
@@ -2790,7 +2796,9 @@ class Dispatcher:
         word, _, about = text.strip().rsplit("\n", 1)[-1].strip(" `*.").partition(" ")
         log(f"{key}: ended with {word if about == key else 'no answer'}")
         role = role_of(issue)
-        if taken_back(issue) and role == "worker":
+        if meta(issue).get("job") == "stop":
+            self.end_preparing(issue)
+        elif taken_back(issue) and role == "worker":
             self.update(issue, state="waiting", since=int(time.time()))
         elif about != key and limited(PROFILE):
             self.workers.jobs.pop(meta(issue)["worker"], None)  # there is no turn to stop
@@ -2835,7 +2843,7 @@ class Dispatcher:
             self.no_answer(issue, f"`{word}` is not one of the answers.")
 
     def forget(self):
-        return dict.fromkeys(("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted"))
+        return dict.fromkeys(OF_WORKER)
 
     def fresh(self, issue, key=None):
         found = bd_json(issue["list"], "show", key or issue["id"])[0]
@@ -2988,6 +2996,8 @@ class Dispatcher:
     def start(self, epic, issue, wake):
         role = role_of(issue)
         if role == "preparer":
+            if not to_prepare(self.fresh(issue)):  # a planner took it up since this round began
+                return
             folder = self.folder_to_read(epic)
         else:
             if unchecked(epic):

@@ -30,7 +30,25 @@ The user starts you with `plan <text>` or `plan <card id>`. With a card id the c
 
 - Todo: plan it as below, with the card as the epic. Keep the user's words in the description and add the plan under them.
 - In review: he wants changes. Before you ask him anything, read his comments on the card, the pull request with its comments (`gh pr view <number> --comments`) and its diff (`gh pr diff <number>`). Ask him about what is unclear. Write the changes as new `planned` tasks under the same card. They are built on the same branch and pull request.
-- Planning or Planned: another planner was here. Go on from what the card says.
+- Planning or Planned: another planner was here, or the card has feedback from its pull request (below). Go on from what the card says.
+
+### A card with feedback
+
+Each comment, failed QA or failed check on the pull request is a child with the label `feedback`, a piece. The agent `preparer` gives the pieces a verdict and an answer. When you take the card up it is stopped, so some may have none yet. The user approves your plan, not the pieces one by one, so look at them before you ask him anything:
+
+`bd list --parent <card> --label feedback --status planned,mine --limit 0 --json | jq '.[] | {id, status, title, description, metadata}'`
+
+In `metadata`, `from` is who said it, `why` what follows from the answer to a question, `answered` marks the user's own answer, and `skip` a piece he left out. The release treats each piece by its `verdict`:
+
+- `disagree` or `question`: no task. `answer` is posted on GitHub word for word as the user's reply, and the piece is closed. Without `reply_to`, such as a failed check, nothing is posted.
+- `fix`, or no verdict: a task for a worker, beside the ones you write, with `answer` as its plan. The worker drafts the reply, and the user sees it with the fixes before it is posted.
+- `skip`, with any verdict: closed, with no task and no reply.
+
+Go through all pieces with him. Show him the full text of every reply that will be posted, and what each fix will do. No piece stays without a verdict, and none stays `mine`: it waits for his answer. Then change what he wants:
+
+- Another reply or another plan for a fix: `dispatch answer <piece> "<text>"`, long text on stdin. It counts as his own words, so only after he agreed to them.
+- Another verdict: `bd update <piece> --set-metadata verdict=<fix|disagree>`, and an answer that fits it.
+- Leave it out: `dispatch answer <piece> --skip`, also when a task of yours covers it, or it is built twice. Then nobody replies to it; to have a reply, keep the piece as the `fix` and write no task of your own. An answer with a text takes it in again.
 
 Outside a repo, plan in `bd @personal`.
 

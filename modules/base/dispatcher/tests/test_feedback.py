@@ -277,6 +277,64 @@ class Feedback(unittest.TestCase):
             self.assertNotIn(card, [c["id"] for c in self.loop.followed])
             bd("update", card, "--status", "closed", "--force")
 
+    def test_a_planner_has_the_card_alone(self):
+        def ends(card):  # its end is read in the same round as the planner's move
+            worker = show(card)["metadata"]["worker"]
+            self.workers.jobs.pop(worker, None)
+            self.loop.ended[worker] = f"failed {card}"
+
+        def pauses(card):
+            self.loop.pause(show(card) | {"list": "repo"})
+
+        for name, studied, before in (
+            ("not started", False, None), ("running", True, None), ("failed", True, ends), ("paused", True, pauses),
+        ):
+            with self.subTest(name):
+                self.workers.jobs.clear()
+                card = self.card()
+                with patch.object(self.loop, "fill"):
+                    self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0")]))
+                if studied:
+                    self.loop.round()
+                started = [(card, "preparer")] if studied else []
+                self.assertEqual([s for s in self.workers.started if s[0] == card], started)
+                if before:
+                    before(card)
+                dispatcher.plan(card, "-", False)
+                self.loop.round()
+                self.loop.round()
+                now = show(card)
+                self.assertEqual(now["status"], "planning")
+                self.assertFalse({"job", "feedback", *dispatcher.OF_WORKER} & now["metadata"].keys())
+                self.assertEqual(([s for s in self.workers.started if s[0] == card], self.workers.jobs), (started, {}))
+                self.assertEqual(self.workers.woken, [])
+                bd("update", card, "--status", "planned")
+                self.loop.round()
+                bd("update", card, "--status", "planning")
+                self.loop.round()
+                self.assertEqual(self.workers.jobs, {})
+                bd("update", card, "--status", "planned")
+                dispatcher.go(card, None, yes=True)
+                self.loop.round()
+                self.assertNotIn("job", show(card)["metadata"])
+                self.assertEqual([s for s in self.workers.started if s == (card, "preparer")], started)
+                bd("update", card, "--status", "closed", "--force")
+
+    def test_a_planner_who_comes_while_the_round_starts_agents(self):
+        card = self.card()
+        fill = self.loop.fill
+
+        def late(starts):
+            dispatcher.plan(card, "-", False)
+            fill(starts)
+
+        with patch.object(self.loop, "fill"):
+            self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0")]))
+        with patch.object(self.loop, "fill", late):
+            self.loop.round()
+        self.assertEqual(self.workers.started, [])
+        self.assertNotIn("worker", show(card)["metadata"])
+
     def test_changes_on_an_adopted_card_have_their_own_mark(self):
         card = self.card(adopted=1, branch="theirs", base="main")
         self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0")]))
