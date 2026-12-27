@@ -612,6 +612,29 @@ def updating(epic, children):
     return any(c["id"] == task and c["status"] not in ("closed", "dropped") for c in children)
 
 
+def chains(issues):
+    """The pull requests of cards that are built on each other, each chain from the bottom to the top. A stack on GitHub is
+    one line: of several cards on the same one, that with the lowest number goes on and the others stay out of it."""
+    there = {
+        key: issue for key, issue in issues.items()
+        if issue["issue_type"] == "epic" and issue["status"] not in ("closed", "dropped") and {"branch", "base", "pr"} <= meta(issue).keys()
+        and "merged" not in meta(issue) and meta(issue).get("review") != "closed" and str(meta(issue)["pr"]) not in closed_by_drop(issue)
+    }
+    above = {}
+    for issue in sorted(there.values(), key=lambda issue: int(meta(issue)["pr"])):
+        below = there.get(meta(issue).get("below"))
+        if below and meta(issue)["base"] == meta(below)["branch"]:  # else bringing the two together is not finished
+            above.setdefault(below["id"], issue)
+    found = {}
+    for key, issue in there.items():
+        if "below" not in meta(issue) and key in above:
+            line = [issue]
+            while line[-1]["id"] in above:
+                line.append(above[line[-1]["id"]])
+            found[tuple(str(meta(i)["pr"]) for i in line)] = line
+    return found
+
+
 def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
 
@@ -1751,6 +1774,9 @@ class Dispatcher:
         self.places = Lock("places")  # held from counting the workers until the new one counts
         self.waiting = Lock(f"{PROFILE}/waiting")  # held while this service lives; says which start waits for a place
         self.failed = {}  # epic id -> (tries to finish that failed, time of the next)
+        self.linked = defaultdict(set)  # list -> the chains() that are stacks on GitHub, as far as this service knows
+        self.link_at = {}  # a chain that could not be linked -> when to try again
+        self.pr_at = {}  # epic id -> when to look again whether its pull request is there
         self.busy = set()  # epic ids in the finisher
         self.ended = {}  # worker -> its last text, not handled yet
         self.refused = {}  # issue id -> (starts that failed in a row, the last error)
@@ -2156,6 +2182,9 @@ class Dispatcher:
             i for i in issues.values()
             if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
         ]
+        if on_github(row):
+            self.find_pull_requests(mine)
+            self.keep_stacks(name, row, issues)
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
         waiting = []
         still = []
@@ -2246,6 +2275,8 @@ class Dispatcher:
             # approve() opens only these again
             self.update(issue, closed_pr=" ".join(dict.fromkeys([*closed_by_drop(issue), *numbers])))
         for number in numbers:
+            if "branch" in meta(issue):  # a closed one would block all above it in its stack; the rest is linked again
+                self.unlink(issue, number)
             sh("gh", "pr", "close", number, "-R", row["source"])
         self.update(issue, close_pr_at=None)
 
@@ -2513,6 +2544,7 @@ class Dispatcher:
             else:
                 # one that depends on the card below is closed before that card
                 self.update(issue, "--status", "closed", "--force", **self.forget())
+                self.pr_at.pop(epic["id"], None)  # it may have opened the pull request
         elif word == "blocked":
             epic = self.parent(issue)
             if "quick" in labels(epic):
@@ -2687,6 +2719,7 @@ class Dispatcher:
             built_on = (
                 f"\nThis feature is built on the branch {base} of the card {meta(epic)['below']}, which is not merged yet. Its base branch is {base}: "
                 f"its pull request goes into that (gh pr create --base {base}) and has nothing of that card. "
+                "When that card is merged, GitHub may rebase this branch: if it then refuses a push, merge the branch from origin and never force. "
                 "What depends on that card can start and end now; `bd close` takes such a task with --force."
             )
         if wake:
@@ -2880,9 +2913,13 @@ class Dispatcher:
         folder = self.folder(epic)
         before = git(folder, "rev-parse", "HEAD")
         base = meta(below)["base"]
+        if f"{epic['id']} below" not in self.failed:  # else the base is changed here
+            self.wait_for_base(epic, folder, below, base)
         git(folder, "fetch", "--quiet", "origin")
         clean = self.take_merged(epic, folder, below, base)
-        self.change_base(epic, folder, base)
+        joined = self.join_remote(folder, meta(epic)["branch"])
+        clean = clean and joined
+        self.change_base(epic, folder, base, push=joined)
         head = git(folder, "rev-parse", "HEAD")
         fields = {"base": base, "below": meta(below).get("below"), "below_at": meta(below).get("below_at"), "update": None}
         if head != before and meta(epic).get("reviewed") == before:
@@ -2893,10 +2930,20 @@ class Dispatcher:
                 epic, children, f"Update the branch to {base}",
                 f"This feature was built on {below['id']} ({below['title']}), which is closed now, and its base is {base}. Merge origin/{base} into the branch. "
                 f"Where both have work of {below['id']}, the one in {base} counts, except for what this feature itself changed. "
-                f"If {base} does not have the work of {below['id']}, ask the user. {KEEP_BOTH}",
+                f"If {base} does not have the work of {below['id']}, ask the user. "
+                f"GitHub may have rebased the branch: if origin/{meta(epic)['branch']} has commits that it does not have, merge that too and never force a push. {KEEP_BOTH}",
             )
         self.update(epic, **fields | ({} if clean else {"update": meta(epic)["update"]}))
         return clean
+
+    def wait_for_base(self, epic, folder, below, base):
+        """GitHub changes the base itself a moment after a merge in a stack. Fails while it has not."""
+        pr = own_pull_request(epic, epic["repo"])
+        if pr is None or pr["state"] != "OPEN" or pr["baseRefName"] == base:
+            return
+        under = own_pull_request(below, below["repo"])
+        if under and under["state"] == "MERGED" and self.stacked(folder, pr["number"]):
+            raise CommandError(f"GitHub did not change the base of #{pr['number']} to {base} yet")
 
     def take_merged(self, epic, folder, below, base):
         """Merges the base into the branch. Git alone would see the squashed commit of the card below as other work on the
@@ -2939,14 +2986,17 @@ class Dispatcher:
         self.update(epic, base=base, below=None, below_at=None)
         return False
 
-    def change_base(self, epic, folder, base):
+    def change_base(self, epic, folder, base, push=True):
         pr = own_pull_request(epic, epic["repo"])
         if pr and pr["state"] == "OPEN":
-            git(folder, "push", "origin", meta(epic)["branch"])
+            if push:
+                git(folder, "push", "origin", meta(epic)["branch"])
             self.set_base(epic, pr, base)
 
     def set_base(self, epic, pr, base):
+        """GitHub changes the base itself after a merge in a stack, and refuses another one while the pull request is in it."""
         if pr["baseRefName"] != base:
+            self.unlink(epic, pr["number"])
             sh("gh", "pr", "edit", str(pr["number"]), "--base", base, "-R", epic["repo"]["source"])
 
     def add_update(self, epic, children, title, text, version=""):
@@ -2962,6 +3012,77 @@ class Dispatcher:
         else:
             self.update(epic, **fields)
         self.events.put(None)
+
+    # ------------------------------------------------ stacks on GitHub
+
+    def find_pull_requests(self, epics):
+        """Those of cards on top of another are linked while their agents still work on them."""
+        for epic in epics:
+            if not released(epic) or not {"below", "branch"} <= meta(epic).keys() or "pr" in meta(epic):
+                continue
+            if time.time() >= self.pr_at.get(epic["id"], 0):
+                self.pr_at[epic["id"]] = time.time() + POLL
+                try:
+                    pr = own_pull_request(epic, epic["repo"])
+                    if pr and pr["state"] == "OPEN":
+                        self.update(epic, pr=pr["number"])
+                except CommandError as error:
+                    log(f"{epic['id']}: its pull request is not read: {error}")
+            self.look_again(self.pr_at[epic["id"]])
+
+    def keep_stacks(self, name, row, issues):
+        """Links the pull requests of cards that are built on each other. A failure holds up nothing and is tried again."""
+        found = chains(issues)
+        self.linked[name] &= found.keys()
+        for chain, line in found.items():
+            if chain in self.linked[name] or owner(line[0], row) != PROFILE or any(i["id"] in self.busy for i in line):
+                continue
+            if time.time() >= self.link_at.get(chain, 0):
+                try:
+                    sh("omp-stack", row["checkout"], "keep", *chain)
+                    self.linked[name].add(chain)
+                    self.link_at.pop(chain, None)
+                    log(f"{', '.join(i['id'] for i in line)}: #{', #'.join(chain)} are a stack")
+                    continue
+                except CommandError as error:
+                    log(f"#{', #'.join(chain)} not linked as a stack: {error}")
+                    self.link_at[chain] = time.time() + POLL
+            self.look_again(self.link_at[chain])
+
+    def stacked(self, folder, number):
+        return json.loads(sh("omp-stack", folder, "stacked", str(number)))
+
+    def unlink(self, epic, number):
+        """Takes the stack of this pull request apart; keep_stacks() links again what still belongs together."""
+        sh("omp-stack", epic["repo"]["checkout"], "unlink", str(number))
+        self.linked.pop(epic["list"], None)
+
+    def join_remote(self, folder, branch):
+        """After a merge in a stack GitHub may rebase the branches above it. A merge that changes no file makes such a branch
+        part of the local one, so that a push needs no force. False when the one on GitHub has other work."""
+        git(folder, "fetch", "--quiet", "origin")
+        theirs = f"origin/{branch}"
+        if not git(folder, "for-each-ref", f"refs/remotes/{theirs}") or has_commit(folder, "HEAD", theirs):
+            return True
+        tree = git(folder, "rev-parse", "HEAD^{tree}")
+        try:
+            if git(folder, "merge-tree", "--write-tree", "HEAD", theirs) != tree:
+                return False
+        except CommandError:  # a conflict
+            return False
+        git(folder, "merge", "--quiet", "--ff-only", git(folder, "commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"))
+        return True
+
+    def push(self, epic, folder, branch):
+        """Whether the branch on GitHub is the local one now; if not, there is a task for it."""
+        head = git(folder, "rev-parse", "HEAD")
+        if not self.join_remote(folder, branch):
+            self.add_fix(epic, f"Merge origin/{branch} into the branch", f"The branch {branch} has commits on GitHub that the local one does not have. GitHub may have rebased it after a merge below it. Merge origin/{branch} into it and push, never with force. {KEEP_BOTH}")
+            return False
+        if meta(epic).get("reviewed") == head:
+            self.update(epic, reviewed=git(folder, "rev-parse", "HEAD"))
+        git(folder, "push", "origin", branch)
+        return True
 
     # ------------------------------------------------ review and finish
 
@@ -3063,7 +3184,8 @@ class Dispatcher:
             if pr["state"] == "OPEN":
                 self.set_base(epic, pr, base)
                 if goal == "review":
-                    git(folder, "push", "origin", branch)
+                    if not self.push(epic, folder, branch):
+                        return None
                     return self.to_review(epic, look=None if pr["isDraft"] else 1)
                 if not self.merge(epic, folder, children, branch, base):
                     return None
@@ -3099,8 +3221,7 @@ class Dispatcher:
         if not self.merge_into(folder, f"origin/{base}"):
             self.add_fix(epic, f"Update the branch to {base}", f"origin/{base} conflicts with the branch. Merge it so that both changes keep working. {KEEP_BOTH}")
             return False
-        head = git(folder, "rev-parse", "HEAD")
-        self.update(epic, reviewed=head)
+        self.update(epic, reviewed=git(folder, "rev-parse", "HEAD"))
         checks = (meta(c)["check"] for c in children if c["status"] == "closed" and meta(c).get("check"))
         for check in dict.fromkeys(command for check in checks for command in commands_of(check)):
             try:
@@ -3108,7 +3229,9 @@ class Dispatcher:
             except CommandError as error:
                 self.add_fix(epic, f"Check fails after the update to {base}", f"{error}")
                 return False
-        git(folder, "push", "origin", branch)
+        if not self.push(epic, folder, branch):
+            return False
+        head = meta(epic)["reviewed"]
         sh("gh", "pr", "ready", branch, cwd=folder)
         try:
             sh("gh", "pr", "checks", branch, "--watch", "--fail-fast", cwd=folder, timeout=2 * 3600)
@@ -3120,7 +3243,11 @@ class Dispatcher:
         # the user may change his mind or add a task during the checks
         if paused() or not released(now) or meta(now)["go"] != meta(epic)["go"] or not finished(self.tasks(epic)):
             return False
-        sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
+        number = str(meta(epic)["pr"])
+        if self.stacked(folder, number):
+            sh("omp-stack", folder, "merge-only", number, head, timeout=900)
+        else:
+            sh("gh", "pr", "merge", branch, "--squash", "--match-head-commit", head, cwd=folder)
         return True
 
     def deploy(self, epic):

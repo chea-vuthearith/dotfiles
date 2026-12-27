@@ -1,4 +1,4 @@
-# omp-stack: the shell side of omp's `stack` tool (tools/stack.ts); wraps `gh stack`.
+# omp-stack: wraps `gh stack` for omp's `stack` tool (tools/stack.ts) and for the dispatcher (../../../dispatcher/dispatcher.py).
 # Usage: omp-stack <dir> <command> [args]
 #   view [pr]              stack containing pr (default: the PR of dir's branch) as JSON
 #   link pr...             gh stack link, then check the stack's order matches (bottom to top)
@@ -7,6 +7,12 @@
 #   merge-plan pr          open PRs that `merge pr` would merge
 #   merge pr               gh stack merge pr --yes (pr and every open PR below it)
 # The tool asks for confirm=true before rebase, sync and merge; this script does not.
+# Only for the dispatcher:
+#   stacked pr             whether pr is in a stack: true or false
+#   keep pr...             makes these the PRs of one stack that are not merged, bottom to top. Dissolves stacks that say
+#                          something else; does nothing when it is so already or the repo has no stacks
+#   unlink pr              dissolves the stack of pr, if it is in one; merged PRs stay in it
+#   merge-only pr sha      squashes pr alone, and only at this commit; refuses while a PR below it is not merged
 set -euo pipefail
 
 die() {
@@ -26,10 +32,22 @@ current_pr() {
   gh pr view "$b" --json number --jq .number 2>/dev/null || die "branch $b has no PR"
 }
 
+# What GitHub lists as the stacks of PR $1: at most one, `null` where the repo has no stacks.
+stacks_of() {
+  local out
+  if out=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$1"); then
+    echo "$out"
+  elif jq -e '.status == "404"' <<<"$out" >/dev/null 2>&1; then
+    echo null
+  else
+    die "the stack of PR #$1 could not be read"
+  fi
+}
+
 # Stack containing PR $1, normalised: {number, base, open, prs: [{number, branch, head, state, draft, merged}]}
 stack_json() {
   local s
-  s=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$1")
+  s=$(stacks_of "$1")
   [[ $(jq length <<<"$s") -gt 0 ]] || die "PR #$1 is not in a stack"
   jq '.[0] | {number, base: .base.ref, open,
     prs: [.pull_requests[] | {number, branch: .head.ref, head: .head.sha, state, draft,
@@ -94,6 +112,70 @@ plan() {
       + if $moved == "" then {} else {refused: "gh stack would fast-forward \($trunk) in \($moved); update that checkout first (nsw for ~/dotfiles)"} end'
 }
 
+# Each PR must already be based on the one below it (the bottom one on the default branch): gh stack link
+# retargets bases to force its order, and on a wrong order it changes bases and then fails.
+check_bases() {
+  local below pr base head
+  below=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
+  for pr in "$@"; do
+    read -r base head < <(gh pr view "$pr" --json baseRefName,headRefName --jq '"\(.baseRefName) \(.headRefName)"')
+    [[ $base == "$below" ]] || die "PR #$pr is based on $base, not $below; in the order $* its base must be $below. Nothing linked"
+    below=$head
+  done
+}
+
+check_linked() {
+  local want got
+  want=$(printf '%s\n' "$@" | jq -sc .)
+  got=$(stacks_of "$1" |
+    jq -c --argjson want "$want" '[.[0].pull_requests[]?.number | select(. as $n | $want | index($n))]')
+  [[ $got == "$want" ]] || die "after linking, the stack order is $got, wanted $want (bottom to top)"
+}
+
+keep() {
+  local want pr s found='[]' left n
+  want=$(printf '%s\n' "$@" | jq -sc .)
+  for pr in "$@"; do
+    s=$(stacks_of "$pr")
+    if [[ $s == null ]]; then
+      echo "omp-stack: this repo has no stacks" >&2
+      return
+    fi
+    found=$(jq -c --argjson s "$s" '. + $s | unique_by(.number)' <<<"$found")
+  done
+  left=$(jq -c 'if length == 1 then [.[0].pull_requests[] | select(.merged_at == null) | .number] else [] end' <<<"$found")
+  [[ $left != "$want" ]] || return 0
+  check_bases "$@"
+  if jq -e --argjson left "$left" '($left | length) > 0 and .[:$left | length] == $left' <<<"$want" >/dev/null; then
+    gh stack link "$(jq '.[0].number' <<<"$found")" "${@:$(jq length <<<"$left") + 1}" >&2
+  else
+    for n in $(jq '.[].number' <<<"$found"); do
+      gh stack unstack "$n" >&2
+    done
+    gh stack link "$@" >&2
+  fi
+  check_linked "$@"
+}
+
+# `gh stack merge` cannot be told which commit to merge, so this asks the API behind it.
+merge_only() {
+  local pr=$1 sha=$2 open url r uuid
+  open=$(stack_json "$pr" | jq -r --argjson pr "$pr" '[.prs[].number] as $all
+    | .prs[:$all | index($pr)][] | select(.merged | not) | "#\(.number)"')
+  [[ -z $open ]] || die "below #$pr in its stack is not merged: ${open//$'\n'/, }. Nothing merged"
+  url="repos/{owner}/{repo}/pulls/$pr/merge-async"
+  # The answer says what went wrong. One that a merge already runs has that one's id
+  r=$(gh api --method PUT "$url" -f merge_method=squash -f sha="$sha") || true
+  SECONDS=0
+  while [[ $(jq -r .status <<<"$r") == pending ]] && ((SECONDS < 600)); do
+    [[ $(jq -r .details.expected_head_sha <<<"$r") == "$sha" ]] || die "GitHub is already merging another commit of #$pr: $r"
+    uuid=$(jq -r .details.uuid <<<"$r")
+    sleep 1
+    r=$(gh api "$url/$uuid")
+  done
+  [[ $(jq -r .status <<<"$r") == merged ]] || die "#$pr is not merged: $r"
+}
+
 heads() {
   jq -c '[.prs[] | select(.state == "open") | {pr: .number, branch, head}]'
 }
@@ -104,21 +186,24 @@ view)
   ;;
 link)
   (($# >= 2)) || die "link needs at least two PRs, bottom to top"
-  want=$(printf '%s\n' "$@" | jq -sc .)
-  # Each PR must already be based on the one below it (the bottom one on the default branch):
-  # gh stack link retargets bases to force its order, and on a wrong order it changes bases
-  # and then fails.
-  below=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
-  for pr in "$@"; do
-    read -r base head < <(gh pr view "$pr" --json baseRefName,headRefName --jq '"\(.baseRefName) \(.headRefName)"')
-    [[ $base == "$below" ]] || die "PR #$pr is based on $base, not $below; in the order $want its base must be $below. Nothing linked"
-    below=$head
-  done
+  check_bases "$@"
   gh stack link "$@" >&2
-  got=$(gh api "repos/{owner}/{repo}/stacks?pull_request=$1" |
-    jq -c --argjson want "$want" '[.[0].pull_requests[]?.number | select(. as $n | $want | index($n))]')
-  [[ $got == "$want" ]] || die "after linking, the stack order is $got, wanted $want (bottom to top)"
+  check_linked "$@"
   stack_json "$1"
+  ;;
+stacked)
+  stacks_of "${1:?pr}" | jq 'length > 0'
+  ;;
+keep)
+  (($# >= 2)) || die "keep needs at least two PRs, bottom to top"
+  keep "$@"
+  ;;
+unlink)
+  n=$(stacks_of "${1:?pr}" | jq '.[0].number // empty')
+  [[ -z $n ]] || gh stack unstack "$n" >&2
+  ;;
+merge-only)
+  merge_only "${1:?pr}" "${2:?sha}"
   ;;
 plan)
   plan
