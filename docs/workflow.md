@@ -82,7 +82,11 @@ The number in the corner does not count these cards, and `]r` does not stop at t
 | Blocked | something outside holds it, and nothing tells the board when that ends | `Space m i` when it ends: [11](#11-mine-blocked-deferred-dropped-and-undo) |
 | In review | the tag "changes asked" or "ready to merge" | [9](#9-reviews-by-coworkers-and-qa) |
 
-Telegram is silent about them, with two exceptions: a card that comes to Blocked by itself, and a failed deploy, which makes a card in Mine. See [16](#16-telegram-messages).
+Telegram is silent about them, with three exceptions. See [16](#16-telegram-messages).
+
+- A card comes to Blocked by itself.
+- A deploy fails, which makes a card in Mine.
+- A planner on any machine has a question form open for 5 minutes. A planner that is closed, or that asks in normal text, sends nothing.
 
 ## 1. Note an idea
 
@@ -112,7 +116,7 @@ Use it for anything with choices to make.
    - From a terminal, in the repo: `plan what you want`, or `plan <card>` for a card that exists. `plan <card>` also takes a card in Planned.
 2. The card moves to Planning. The planner first tells you what already exists.
 3. Answer its questions. They come in rounds, each with a suggested answer. Say "yes" to take it.
-4. You may leave. When the planner waits for you, the card turns red with "Answer the planner". Open the card with `Enter` and press `Enter` again, or press `Space o`, to go to it. The board sees this only for planners on the server. No Telegram message comes.
+4. You may leave. When the planner waits for you, the card turns red with "Answer the planner". Open the card with `Enter` and press `Enter` again, or press `Space o`, to go to it. The board sees this only for planners on the server. The red card sends no Telegram message, and neither do questions in normal text. A question form does, on any machine, when it is open for 5 minutes: "⏳ ... waiting on your answer". The question in step 5 is such a form.
 5. The planner shows a summary and the card moves to Planned. Then it asks how far the card may go without you:
 
    | You tick | What happens |
@@ -468,8 +472,14 @@ A deploy failed. The merge is done, and the deploy is not tried again by itself:
 | 🔴 ... is merged, but not deployed everywhere | A deploy failed | [15](#15-stop-everything-and-repair) |
 | 🔴 The dispatcher of the omp profile ... has not answered for 10 minutes | Its projects get no new work | Restart it: [15](#15-stop-everything-and-repair) |
 | 🔴 server: ... failed | A service on the server failed | Read the log it names |
+| ⏳ machine · folder: waiting on your answer (5 min), and the question | A question form in an omp session, for example of a planner, is open for 5 minutes. It comes whether you are away or not | Answer the form in that session. Then type `/back` in any omp session on that machine, see below |
+| 🚨 machine · folder, and a text or a file | An agent in an omp session writes to you: you asked it to, or it is blocked while you are away | Read it. If it needs something, answer in that session; the agent does not see a reply on Telegram |
+| 💥 machine · folder, omp crashed (exit code ...) in "..." and came back by itself | omp crashed and opened the session again. Only the first crash within an hour sends this | Nothing |
+| 💥 machine · folder, omp crashed (exit code ...) in "..." and did not come back. To resume it: omp ... | omp crashed too often, or could not open the session again | Run the command it names on that machine, in that folder |
 
-No message comes for a planner that waits for you, or for the other [cards that need you but are not red](#cards-that-need-you-but-are-not-red).
+The ⏳ message also marks you as away on that machine, as `/away` does. Until you type `/back` there, agents on it may write to you when they are blocked, and sessions that stopped with unfinished work are told to go on. An answer to the form does not end this.
+
+When a planner waits for you, only an open question form sends a message, the ⏳ one. The red card "Answer the planner" and questions in normal text send nothing. For the other cards without a message, see [cards that need you but are not red](#cards-that-need-you-but-are-not-red).
 
 While everything is paused with `!` or `dispatch pause`:
 
@@ -481,6 +491,10 @@ While everything is paused with `!` or `dispatch pause`:
 | 🔴 ... is merged, but not deployed everywhere | Comes: a deploy that ran when you paused is finished |
 | 🔴 The dispatcher ... has not answered for 10 minutes | Comes |
 | 🔴 server: ... failed | Comes |
+| ⏳ ... waiting on your answer | Comes: omp sends it, not the dispatcher |
+| 🚨 machine · folder | Comes: omp sends it, not the dispatcher |
+| 💥 ... came back by itself | Comes: omp sends it, not the dispatcher |
+| 💥 ... did not come back | Comes: the shell sends it, not the dispatcher |
 
 ## Keys and commands
 
