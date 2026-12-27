@@ -85,7 +85,8 @@ that fails to run (exit > 1, no JSON) stops the run with exit 2.
 ## `stack`
 
 GitHub stacked PRs through the `gh stack` extension (`github/gh-stack`). `stack.ts` checks the
-parameters and the confirm gate; the work is in `omp-stack` (`stack.sh`, on PATH).
+parameters and the confirm gate; the work is in `omp-stack` (`stack.sh`, on PATH), which the dispatcher uses too, with
+commands that this tool does not offer (`stacked`, `keep`, `unlink`, `merge-only`).
 Usage and rules for agents: the `gh-stack` skill.
 
 | Action | Without `confirm` | With `confirm: true` |

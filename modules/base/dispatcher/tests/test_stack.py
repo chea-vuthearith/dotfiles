@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from isolate import isolate
 
@@ -27,7 +28,12 @@ NO_EDIT = THROWAWAY / "no-edit"
 REPO = Path(os.environ["HOME"]) / "repo"
 OTHER = Path(os.environ["HOME"]) / "other"
 LIST = Path(os.environ["XDG_DATA_HOME"]) / "beads/lists/repo"
-# Pull requests that squash into the bare remote, like GitHub.
+STACKS = THROWAWAY / "stacks.json"
+NO_STACKS = THROWAWAY / "no-stacks"  # a repo where GitHub has none
+NO_LINK = THROWAWAY / "no-link"
+NO_RETARGET = THROWAWAY / "no-retarget"
+STACK_SH = HERE.parents[1] / "ai/omp/tools/stack.sh"
+# Pull requests that squash into the bare remote, and stacks of them, like GitHub.
 GH = f"""#!{sys.executable}
 import json, subprocess, sys
 from pathlib import Path
@@ -36,29 +42,105 @@ def git(*argv):
 argv = sys.argv[1:]
 with open({str(CALLS)!r}, "a") as log:
     log.write(" ".join(argv) + "\\n")
-path = Path({str(PRS)!r})
-prs = json.loads(path.read_text())
+path, stacks_path = Path({str(PRS)!r}), Path({str(STACKS)!r})
+prs, stacks = json.loads(path.read_text()), json.loads(stacks_path.read_text())
 for pr in prs:
     if pr["state"] == "OPEN":
         pr["headRefOid"] = git("rev-parse", pr["branch"])
-match argv[:2]:
-    case ["pr", "list"]:
+by_number = {{pr["number"]: pr for pr in prs}}
+def flag(name):
+    return (Path({str(THROWAWAY)!r}) / name).exists()
+def save():
+    path.write_text(json.dumps(prs))
+    stacks_path.write_text(json.dumps(stacks))
+def fail(text, answer=None):
+    if answer:
+        print(json.dumps(answer))
+    sys.exit(text)
+def stack_of(number):
+    return next((stack for stack in stacks if number in stack["prs"]), None)
+def squash(pr):
+    base, head = pr["baseRefName"], pr["headRefOid"]
+    tree = git("merge-tree", "--write-tree", base, head)
+    git("update-ref", f"refs/heads/{{base}}", git("commit-tree", tree, "-p", base, "-m", "squashed"))
+    git("update-ref", f"refs/pull/{{pr['number']}}/head", head)
+    pr["state"] = "MERGED"
+def merge_stack(stack, number):
+    line = [by_number[n] for n in stack["prs"]]
+    at = stack["prs"].index(number) + 1
+    for pr in line[:at]:
+        if pr["state"] == "CLOSED":
+            fail("closed", {{"status": "failed", "details": {{"message": "a pull request is closed"}}}})
+        if pr["state"] == "OPEN":
+            pr["baseRefName"] = "main"
+            squash(pr)
+    under, onto = line[at - 1]["headRefOid"], "main"
+    for pr in line[at:]:  # the ones above are rebased, which rewrites their branches
+        try:
+            tree = git("merge-tree", "--write-tree", f"--merge-base={{git('merge-base', under, pr['branch'])}}", onto, pr["branch"])
+        except subprocess.CalledProcessError:
+            break
+        under = pr["headRefOid"]
+        git("update-ref", f"refs/heads/{{pr['branch']}}", git("commit-tree", tree, "-p", onto, "-m", "rebased"))
+        onto = pr["branch"]
+    if line[at:] and not flag("no-retarget"):
+        line[at]["baseRefName"] = "main"
+match argv:
+    case ["pr", "list", *_]:
         print(json.dumps([pr for pr in prs if pr["branch"] == argv[argv.index("--head") + 1]]))
-    case ["pr", "edit"]:
-        if Path({str(NO_EDIT)!r}).exists():
-            sys.exit("GitHub is down")
-        next(pr for pr in prs if str(pr["number"]) == argv[2])["baseRefName"] = argv[argv.index("--base") + 1]
-    case ["pr", "merge"]:
-        pr = next(pr for pr in prs if pr["branch"] == argv[2])
-        base, head = pr["baseRefName"], pr["headRefOid"]
-        assert head == argv[argv.index("--match-head-commit") + 1]
-        tree = git("merge-tree", "--write-tree", base, head)
-        git("update-ref", f"refs/heads/{{base}}", git("commit-tree", tree, "-p", base, "-m", "squashed"))
-        git("update-ref", f"refs/pull/{{pr['number']}}/head", head)
-        pr["state"] = "MERGED"
-    case ["api", _]:
+    case ["pr", "view", number, "--json", "baseRefName,headRefName", *_]:
+        print(by_number[int(number)]["baseRefName"], by_number[int(number)]["branch"])
+    case ["repo", "view", *_]:
+        print("main")
+    case ["pr", "edit", number, *_]:
+        if flag("no-edit"):
+            fail("GitHub is down")
+        if stack_of(int(number)):
+            fail("the base of a pull request in a stack cannot be changed")
+        by_number[int(number)]["baseRefName"] = argv[argv.index("--base") + 1]
+    case ["pr", "close" | "reopen", number, *_]:
+        by_number[int(number)]["state"] = "CLOSED" if argv[1] == "close" else "OPEN"
+    case ["pr", "merge", branch, *_]:
+        pr = next(pr for pr in prs if pr["branch"] == branch)
+        if stack_of(pr["number"]):
+            fail("This pull request is part of a stack and must be merged using the asynchronous merge REST API")
+        assert pr["headRefOid"] == argv[argv.index("--match-head-commit") + 1]
+        squash(pr)
+    case ["stack", "link", *numbers]:
+        if flag("no-link"):
+            fail("GitHub is down")
+        numbers = [int(number) for number in numbers]
+        there = next((stack for stack in stacks if stack["number"] == numbers[0]), None)
+        if there:
+            numbers = [number for number in numbers[1:] if number not in there["prs"]]
+        assert all(by_number[number]["state"] == "OPEN" and not stack_of(number) for number in numbers), "not eligible"
+        if there:
+            there["prs"] += numbers
+        else:
+            stacks.append({{"number": 1000 + len(prs) + sum(map(len, (s["prs"] for s in stacks))), "prs": numbers}})
+    case ["stack", "unstack", number]:
+        stack = next(stack for stack in stacks if stack["number"] == int(number))
+        stack["prs"] = [n for n in stack["prs"] if by_number[n]["state"] == "MERGED"]
+        stacks = [stack for stack in stacks if stack["prs"]]
+    case ["api", where] if "/stacks?pull_request=" in where:
+        if flag("no-stacks"):
+            fail("gh: Not Found (HTTP 404)", {{"message": "Not Found", "status": "404"}})
+        stack = stack_of(int(where.partition("=")[2]))
+        print(json.dumps([{{"number": stack["number"], "base": {{"ref": "main"}}, "open": True, "pull_requests": [
+            {{"number": n, "state": "open" if by_number[n]["state"] == "OPEN" else "closed", "draft": by_number[n]["isDraft"],
+              "merged_at": "now" if by_number[n]["state"] == "MERGED" else None, "head": {{"ref": by_number[n]["branch"], "sha": by_number[n]["headRefOid"]}}}}
+            for n in stack["prs"]]}}] if stack else []))
+    case ["api", "--method", "PUT", where, "-f", "merge_method=squash", "-f", sha] if where.endswith("/merge-async"):
+        number, sha = int(where.split("/")[-2]), sha.removeprefix("sha=")
+        if by_number[number]["headRefOid"] != sha:
+            fail("gh: HTTP 400", {{"status": "failed", "details": {{"message": "the head is another commit"}}}})
+        merge_stack(stack_of(number), number)
+        print(json.dumps({{"status": "pending", "details": {{"uuid": "made-up", "expected_head_sha": sha}}}}))
+    case ["api", where] if where.endswith("/merge-async/made-up"):
+        print(json.dumps({{"status": "merged", "details": {{"sha": "made-up"}}}}))
+    case ["api", "graphql", *_]:
         print(json.dumps({{"data": {{}}}}))
-path.write_text(json.dumps(prs))
+save()
 """
 
 
@@ -97,13 +179,97 @@ def field(issue, key):
     return (show(issue).get("metadata") or {}).get(key)
 
 
+def stub_gh():
+    stub = THROWAWAY / "bin/gh"
+    stub.write_text(GH)
+    stub.chmod(0o755)
+    assert shutil.which("gh") == str(stub), "the real gh would run"
+
+
+class Script(unittest.TestCase):
+    """The commands of omp-stack that the dispatcher uses."""
+
+    def setUp(self):
+        stub_gh()
+        self.addCleanup(shutil.rmtree, REMOTE)
+        dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(REMOTE))
+        tree = subprocess.run(["git", "-C", str(REMOTE), "mktree"], input="", text=True, capture_output=True, check=True).stdout.strip()
+        commit, prs = None, []
+        for number, branch in enumerate(("main", "one", "two", "three")):
+            parent = ["-p", commit] if commit else []
+            commit = dispatcher.git(REMOTE, "commit-tree", tree, *parent, "-m", branch)
+            dispatcher.git(REMOTE, "update-ref", f"refs/heads/{branch}", commit)
+            if number:
+                prs.append({"number": number, "branch": branch, "baseRefName": base, "state": "OPEN", "isDraft": False, "headRefOid": commit})
+            base = branch
+        PRS.write_text(json.dumps(prs))
+        STACKS.write_text("[]")
+        CALLS.write_text("")
+        self.heads = {pr["number"]: pr["headRefOid"] for pr in prs}
+
+    def run_it(self, *argv):
+        return subprocess.run(["bash", STACK_SH, THROWAWAY, *map(str, argv)], text=True, capture_output=True)
+
+    def keep(self, *numbers, built=(1, 2, 3)):
+        done = self.run_it("keep", *numbers, "--", *built)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [stack["prs"] for stack in json.loads(STACKS.read_text())]
+
+    def test_keep(self):
+        for before, after in (([], [[1, 2, 3]]), ([[1, 2]], [[1, 2, 3]]), ([[2, 3]], [[1, 2, 3]]), ([[1, 2, 3]], [[1, 2, 3]])):
+            with self.subTest(before=before):
+                self.linked(*before)
+                self.assertEqual(self.keep(1, 2, 3), after)
+        with self.subTest("the top one left"):
+            self.assertEqual(self.keep(1, 2), [[1, 2]])
+
+    def test_keep_with_one_of_the_user(self):
+        self.linked([1, 2, 3])
+        self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2, 3]])
+        self.assertEqual((CALLS.read_text().count("unstack"), CALLS.read_text().count("link")), (0, 0))
+        with self.subTest("the card below his was not in the stack"):
+            self.linked([2, 3])
+            self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2, 3]])
+        with self.subTest("his is where the next card would go"):
+            self.linked([1, 3])
+            self.assertIn("#3 on top of #1", self.run_it("keep", 1, 2, "--", 1, 2).stderr)
+            self.assertEqual([stack["prs"] for stack in json.loads(STACKS.read_text())], [[1, 3]])
+        with self.subTest("his is closed"):
+            self.linked([1, 2, 3])
+            prs = json.loads(PRS.read_text())
+            prs[2]["state"] = "CLOSED"
+            PRS.write_text(json.dumps(prs))
+            self.assertEqual(self.keep(1, 2, built=(1, 2)), [[1, 2]])
+
+    def linked(self, *stacks):
+        STACKS.write_text(json.dumps([{"number": 1000 + n, "prs": prs} for n, prs in enumerate(stacks)]))
+
+    def test_keep_beside_a_merged_one(self):
+        self.keep(1, 2)
+        self.assertEqual(self.run_it("merge-only", 1, self.heads[1]).returncode, 0)
+        self.assertEqual(self.keep(2, 3), [[1, 2, 3]])
+        self.assertEqual(self.run_it("unlink", 3).returncode, 0)
+        self.assertEqual((STACKS.read_text().count("prs"), self.run_it("stacked", 3).stdout), (1, "false\n"))
+
+    def test_a_wrong_order_takes_nothing_apart(self):
+        self.keep(1, 2)
+        self.assertIn("PR #3 is based on two, not one", self.run_it("keep", 1, 3, 2).stderr)
+        self.assertEqual([stack["prs"] for stack in json.loads(STACKS.read_text())], [[1, 2]])
+
+    def test_merge_only(self):
+        self.keep(1, 2, 3)
+        self.assertIn("below #3 in its stack is not merged: #1, #2", self.run_it("merge-only", 3, self.heads[3]).stderr)
+        self.assertIn("another commit", self.run_it("merge-only", 1, self.heads[2]).stderr)
+        self.assertEqual({pr["state"] for pr in json.loads(PRS.read_text())}, {"OPEN"})
+        self.assertEqual(self.run_it("merge-only", 1, self.heads[1]).returncode, 0)
+        self.assertEqual([pr["state"] for pr in json.loads(PRS.read_text())], ["MERGED", "OPEN", "OPEN"])
+
+
 class Stack(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        stub = THROWAWAY / "bin/gh"
-        stub.write_text(GH)
-        stub.chmod(0o755)
-        assert shutil.which("gh") == str(stub), "the real gh would run"
+        stub_gh()
+        (THROWAWAY / "bin/omp-stack").write_text(f'#!/bin/sh\nexec bash {STACK_SH} "$@"\n')
         dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(REMOTE))
         cls.repo(REPO)
         dispatcher.git(REPO, "remote", "add", "origin", str(REMOTE))
@@ -123,6 +289,9 @@ class Stack(unittest.TestCase):
             (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)
         CALLS.write_text("")
         PRS.write_text("[]")
+        STACKS.write_text("[]")
+        for path in (NO_STACKS, NO_LINK, NO_RETARGET):
+            path.unlink(missing_ok=True)
         self.workers = FakeWorkers()
         self.loop = dispatcher.Dispatcher(self.workers)
         self.loop.waiting.take()
@@ -214,7 +383,30 @@ class Stack(unittest.TestCase):
         return next(pr for pr in json.loads(PRS.read_text()) if pr["branch"] == field(epic, "branch"))
 
     def merges(self):
-        return [line.split()[2] for line in CALLS.read_text().splitlines() if line.startswith("pr merge")]
+        """The branches, in the order in which they were merged, alone or as a part of a stack."""
+        branch = {str(pr["number"]): pr["branch"] for pr in json.loads(PRS.read_text())}
+        calls = [line.split() for line in CALLS.read_text().splitlines()]
+        return [c[2] if c[:2] == ["pr", "merge"] else branch[c[3].split("/")[-2]] for c in calls if c[:2] == ["pr", "merge"] or "PUT" in c]
+
+    def calls(self, start):
+        return [line for line in CALLS.read_text().splitlines() if line.startswith(start)]
+
+    def stacks(self):
+        """The numbers of the pull requests of each stack that are not merged."""
+        merged = {pr["number"] for pr in json.loads(PRS.read_text()) if pr["state"] == "MERGED"}
+        return [left for stack in json.loads(STACKS.read_text()) if (left := [n for n in stack["prs"] if n not in merged])]
+
+    def restart(self):
+        self.loop.waiting.free()
+        self.loop = dispatcher.Dispatcher(self.workers)
+        self.loop.waiting.take()
+        self.addCleanup(self.loop.waiting.free)
+
+    def retry(self):
+        """What waits for its time does not wait any more."""
+        self.loop.failed = {key: (tries, 0) for key, (tries, _) in self.loop.failed.items()}
+        self.loop.link_at = {}
+        self.round()
 
     def stacked(self, **options):
         """The second card, started on top of the first."""
@@ -455,10 +647,6 @@ class Stack(unittest.TestCase):
         self.assertTrue((Path(field(second, "worktree")) / f"{self.first}.txt").exists())
         self.assertEqual((self.running(second), field(second, "base"), self.pull_request(second)["baseRefName"]), ([], "main", "main"))
         return second, two
-
-    def retry(self):
-        self.loop.failed = {key: (tries, 0) for key, (tries, _) in self.loop.failed.items()}
-        self.round()
 
     def taken_out(self, second, two):
         """The work of the first is taken out before the other task, and main never gets it."""
@@ -716,6 +904,8 @@ class Stack(unittest.TestCase):
         second, _ = self.stacked()
         self.build(second, "second\n", "second.txt")
         self.to_review(second)
+        NO_STACKS.touch()  # in a stack GitHub changes the base
+        STACKS.write_text("[]")
         NO_EDIT.touch()
         self.addCleanup(NO_EDIT.unlink, missing_ok=True)
         self.dispatch("go", self.first, "--yes")
@@ -728,6 +918,282 @@ class Stack(unittest.TestCase):
         self.dispatch("answer", question, "again")
         self.round()
         self.assertEqual((field(second, "base"), field(second, "below")), ("main", None))
+
+    # ------------------------------------------------ stacks on GitHub
+
+    def own(self):
+        """The file of the second card: main has those of the tests before."""
+        return f"{self.first}-second.txt"
+
+    def both(self, **options):
+        """Two cards in review, the second on top of the first."""
+        second, _ = self.stacked(**options)
+        self.build(second, "second\n", self.own())
+        if options:
+            self.review(second)
+        else:
+            self.to_review(second)
+        self.assertEqual(self.stacks(), [[1, 2]])
+        return second
+
+    def test_they_are_linked_as_soon_as_the_pull_request_is_there(self):
+        second, _ = self.stacked()
+        self.build(second, "second\n", self.own())
+        self.assertEqual((self.running(second), self.stacks()), ([second], [[1, 2]]))
+        self.to_review(second)
+        self.restart()
+        self.round()
+        self.assertEqual((self.calls("stack"), self.stacks()), (["stack link 1 2"], [[1, 2]]))
+
+    def test_a_third_card_joins_the_stack_and_leaves_it_when_dropped(self):
+        second = self.both()
+        third, _ = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.assertEqual(self.stacks(), [[1, 2, 3]])
+        self.assertEqual(len(self.calls("stack unstack")), 0)
+        self.dispatch("move", third, "dropped")
+        bd("update", third, "--set-metadata", "close_pr_at=0")
+        self.round()
+        self.assertEqual((self.stacks(), self.pull_request(third)["state"]), ([[1, 2]], "CLOSED"))
+
+    def test_an_own_pull_request_on_top_stays(self):
+        second = self.both()
+        branch = dispatcher.git(REMOTE, "rev-parse", field(second, "branch"))
+        dispatcher.git(REMOTE, "update-ref", "refs/heads/own", dispatcher.git(REMOTE, "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "own"))
+        self.addCleanup(dispatcher.git, REMOTE, "update-ref", "-d", "refs/heads/own")
+        prs = json.loads(PRS.read_text())
+        prs.append(prs[1] | {"number": 3, "branch": "own", "baseRefName": field(second, "branch")})
+        PRS.write_text(json.dumps(prs))
+        [stack] = json.loads(STACKS.read_text())
+        STACKS.write_text(json.dumps([stack | {"prs": [1, 2, 3]}]))
+        CALLS.write_text("")
+        for _ in range(2):
+            self.restart()
+            self.round()
+            self.assertEqual(self.loop.linked["repo"], {("1", "2")})
+        self.assertEqual((self.calls("stack"), self.stacks()), ([], [[1, 2, 3]]))
+
+    def test_another_profile_took_the_stack_of_a_dropped_card_apart(self):
+        second = self.both()
+        third, _ = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.assertEqual(self.stacks(), [[1, 2, 3]])
+        bd("update", third, "--set-metadata", "runs_on=personal")
+        self.dispatch("move", third, "dropped")
+        with self.subTest("before that service closes the pull request"):
+            self.round()
+            self.assertEqual(self.stacks(), [[1, 2]])
+        with self.subTest("after it"):
+            self.loop.linked["repo"] = {("1", "2", "3")}
+            STACKS.write_text("[]")
+            self.round()
+            self.assertEqual(self.stacks(), [[1, 2]])
+
+    def test_a_started_card_and_a_pair_from_before_are_linked(self):
+        second, two = self.begun("second\n", self.own())
+        self.assertEqual(self.stacks(), [])
+        self.to_review(self.first)
+        self.round()
+        self.assertEqual(self.stacks(), [[1, 2]])
+        STACKS.write_text("[]")
+        self.restart()
+        self.round()
+        self.assertEqual(self.stacks(), [[1, 2]])
+
+    def test_a_link_that_fails_holds_up_nothing_and_is_tried_again(self):
+        NO_LINK.touch()
+        second, _ = self.stacked()
+        self.build(second, "second\n", self.own())
+        self.to_review(second)
+        self.assertEqual((self.stacks(), len(self.calls("stack link"))), ([], 1))
+        NO_LINK.unlink()
+        self.retry()
+        self.assertEqual(self.stacks(), [[1, 2]])
+
+    def test_only_the_approved_one_is_merged_and_github_moves_the_next(self):
+        second = self.both()
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((show(self.first)["status"], self.merges()), ("closed", [field(self.first, "branch")]))
+        self.assertEqual([pr["state"] for pr in json.loads(PRS.read_text())], ["MERGED", "OPEN"])
+        self.assertEqual((show(second)["status"], field(second, "base"), field(second, "below")), ("in_review", "main", None))
+        self.assertEqual((self.pull_request(second)["baseRefName"], self.calls("pr edit")), ("main", []))
+        branch = field(second, "branch")
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", branch), self.head(second))
+        self.assertIn("rebased", dispatcher.git(REMOTE, "log", "--format=%s", branch).splitlines())
+        self.dispatch("go", second, "--yes")
+        self.round()
+        self.assertEqual((show(second)["status"], self.text(name=self.own()), self.calls("pr merge")), ("closed", "second", []))
+
+    def test_an_approved_one_waits_for_the_one_below(self):
+        second = self.both()
+        self.dispatch("go", second, "--yes")
+        self.round()
+        self.assertEqual((self.merges(), show(self.first)["status"], show(second)["status"]), ([], "in_review", "open"))
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual(self.merges(), [field(self.first, "branch"), field(second, "branch")])
+        self.assertEqual(self.text(name=self.own()), "second")
+
+    def test_github_does_not_change_the_base(self):
+        second = self.both()
+        NO_RETARGET.touch()
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((field(second, "below"), self.calls("pr edit")), (self.first, []))
+        self.retry()
+        self.assertEqual((field(second, "below"), self.pull_request(second)["baseRefName"]), (None, "main"))
+
+    def test_other_work_on_github_becomes_a_task(self):
+        second = self.both()
+        branch = field(second, "branch")
+        clone = THROWAWAY / "someone"
+        self.addCleanup(shutil.rmtree, clone)
+        dispatcher.sh("git", "clone", "-q", "-b", branch, str(REMOTE), str(clone))
+        (clone / "theirs.txt").write_text("theirs")
+        dispatcher.git(clone, "add", ".")
+        dispatcher.git(clone, "commit", "-q", "-m", "of someone else")
+        dispatcher.git(clone, "push", "-q")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        [task] = self.titled(second, "Update the branch to main")
+        self.assertIn(f"origin/{branch} has commits", show(task)["description"])
+        self.assertEqual(self.pull_request(second)["baseRefName"], "main")
+
+    def paired(self):
+        """The second is changed with `pair` while the first is merged and GitHub rebases the second."""
+        second = self.both()
+        head = self.head(second)
+        for value in ("state=together", "since=1", f"together={head}", "go=review", "finish=review"):
+            bd("update", second, "--set-metadata", value)
+        bd("update", second, "-s", "in_progress")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((self.head(second), field(second, "below")), (head, self.first))
+        self.assertNotEqual(dispatcher.git(REMOTE, "rev-parse", field(second, "branch")), head)
+        return second
+
+    def pair_done(self, epic):
+        return subprocess.run([sys.executable, HERE.parent / "dispatcher.py", "pair", epic, "--done"], input="changed together\n", text=True, capture_output=True)
+
+    def comes_back(self, second, text):
+        self.round()
+        [task] = self.titled(second, "changed together")
+        self.assertNotIn("squashed", show(task)["description"])
+        self.to_review(second)
+        self.assertEqual((field(second, "base"), field(second, "below")), ("main", None))
+        self.assertEqual(self.text(field(second, "branch"), self.own()), text)
+        self.dispatch("go", second, "--yes")
+        self.round()
+        self.assertEqual((show(second)["status"], self.text(name=self.own()), self.text()), ("closed", text, "first"))
+
+    def test_pair_after_a_merge(self):
+        second = self.paired()
+        self.commit(second, "changed together\n", self.own())
+        done = self.pair_done(second)
+        self.assertEqual(field(second, "done"), "changed together", done.stderr)
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", field(second, "branch")), self.head(second))
+        self.comes_back(second, "changed together")
+
+    def test_pair_after_a_merge_with_other_work_on_github(self):
+        second = self.paired()
+        branch, folder = field(second, "branch"), field(second, "worktree")
+        clone = THROWAWAY / "someone"
+        self.addCleanup(shutil.rmtree, clone)
+        dispatcher.sh("git", "clone", "-q", "-b", branch, str(REMOTE), str(clone))
+        (clone / self.own()).write_text("of someone else\n")
+        dispatcher.git(clone, "commit", "-q", "-am", "of someone else")
+        dispatcher.git(clone, "push", "-q")
+        theirs = dispatcher.git(REMOTE, "rev-parse", branch)
+        self.commit(second, "changed together\n", self.own())
+        head = self.head(second)
+        refused = self.pair_done(second)
+        self.assertEqual(refused.returncode, 1)
+        for part in ("GitHub may have rebased", f"Merge origin/{branch}", "never force"):
+            self.assertIn(part, refused.stderr)
+        self.assertEqual((self.head(second), dispatcher.git(REMOTE, "rev-parse", branch), field(second, "done")), (head, theirs, None))
+        with self.assertRaises(dispatcher.CommandError):
+            dispatcher.git(folder, "merge", f"origin/{branch}")
+        self.commit(second, "both\n", self.own())
+        done = self.pair_done(second)
+        self.assertEqual(field(second, "done"), "changed together", done.stderr)
+        self.assertTrue(dispatcher.has_commit(REMOTE, branch, theirs))
+        self.comes_back(second, "both")
+
+    def test_a_rebased_third_that_leaves_the_second(self):
+        second = self.both()
+        third, _ = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.to_review(third)
+        bd("update", third, "--set-metadata", "state=together")  # nobody takes the rebased branch in
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        theirs = dispatcher.git(REMOTE, "rev-parse", field(third, "branch"))
+        self.assertNotEqual(theirs, self.head(third))
+        bd("dep", "remove", third, second)
+        bd("update", third, "--unset-metadata", "state")
+        self.round()
+        [task] = self.titled(third, "Take the work of second")
+        command = show(task)["description"].partition("git rev-list ")[2].partition(" prints")[0]
+        folder = field(third, "worktree")
+        own = dispatcher.git(folder, "rev-list", *command.split()).split()
+        self.assertEqual([dispatcher.git(folder, "log", "-1", "--format=%s", commit) for commit in own], ["third"])
+        self.assertEqual((self.pull_request(third)["baseRefName"], field(third, "below")), ("main", None))
+
+    def test_a_rebased_card_takes_in_another(self):
+        second = self.both()
+        other, _ = self.card("other")
+        self.build(other, "other\n", f"{self.first}-other.txt")
+        self.to_review(other)
+        branch, folder = field(second, "branch"), Path(field(second, "worktree"))
+        before = self.head(second)
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        dispatcher.git(folder, "reset", "-q", "--hard", before)
+        epic = show(second) | {"list": "repo", "repo": dispatcher.lists()["repo"]}
+        below = show(other) | {"list": "repo", "repo": epic["repo"]}
+        self.loop.take_in(epic, self.tasks(second), below)
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", branch), self.head(second))
+        self.assertEqual(self.pull_request(second)["baseRefName"], field(other, "branch"))
+
+    def test_the_first_is_dropped_and_comes_back(self):
+        second = self.both()
+        self.dispatch("move", self.first, "dropped")
+        bd("update", self.first, "--set-metadata", "close_pr_at=0")
+        self.round()
+        self.assertEqual((self.stacks(), self.pull_request(self.first)["state"], self.pull_request(second)["state"]), ([], "CLOSED", "OPEN"))
+        self.dispatch("move", self.first, "in_review")
+        self.round()
+        self.assertEqual(self.stacks(), [])
+        self.dispatch("go", second, "--yes")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((show(self.first)["status"], show(second)["status"]), ("closed", "closed"))
+
+    def test_one_that_does_not_need_the_first_leaves_the_stack(self):
+        second = self.both()
+        bd("dep", "remove", second, self.first)
+        self.round()
+        self.assertEqual((self.stacks(), self.pull_request(second)["baseRefName"], field(second, "below")), ([], "main", None))
+
+    def test_a_repo_without_stacks(self):
+        NO_STACKS.touch()
+        with mock.patch.object(dispatcher, "log") as log:
+            second, _ = self.stacked(finish="merge")
+            self.build(second, "second\n", self.own())
+            self.review(second)
+            self.round()
+            asked = self.calls("api repos")
+            self.loop.link_at = {}
+            self.round()
+        self.assertEqual(self.calls("api repos"), asked)
+        lines = [call.args[0] for call in log.call_args_list if "#1, #2" in call.args[0]]
+        self.assertEqual(lines, [f"{self.first}, {second}: #1, #2 not linked, the repo has no stacks"])
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        branches = [field(self.first, "branch"), field(second, "branch")]
+        self.assertEqual([line.split()[2] for line in self.calls("pr merge")], branches)
+        self.assertEqual((self.calls("stack"), self.text(name=self.own())), ([], "second"))
 
     # ------------------------------------------------ the first is dropped or deferred
 
