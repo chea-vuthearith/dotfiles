@@ -60,7 +60,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 unreviewed = 1: in review although no agent finished the review;
                 merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
-                below = the card it is built on while that is not merged, `base` is then the branch of that card;
+                below = the card it is built on while that is not merged, `base` is then the branch of that card; with another
+                `base`, bringing the two together is not finished;
                 below_at = the commit of that branch it has; update = the task that brings in something newer, and which commit;
                 below_ask = the question why the two could not be brought together;
                 profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
@@ -2818,12 +2819,12 @@ class Dispatcher:
             self.look_again(retry_at)
             return False
         try:
-            if new:
-                good = self.take_in(epic, children, below)
-            elif below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
+            if below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
                 good = self.leave_merged(epic, children, below)
             elif not needed:
                 good = self.leave_unmerged(epic, children, below)
+            elif new or meta(epic)["base"] != meta(below)["branch"]:
+                good = self.take_in(epic, children, below)
             else:
                 good = below["status"] != "in_review" or self.new_version(epic, children, below)
             self.failed.pop(failing, None)
@@ -2844,9 +2845,13 @@ class Dispatcher:
         """Merges the branch of the card below into this one, which has a branch already. A conflict becomes a task."""
         folder = self.folder(epic)
         branch = meta(below)["branch"]
-        self.merge_into(folder, branch)
+        head = git(folder, "rev-parse", f"refs/heads/{branch}")
+        # Written before the merge, so that its work is known to be in the branch whatever fails after it; `base` comes last.
+        self.update(epic, below=below["id"], below_at=head)
+        if not self.merge_into(folder, head):
+            self.update(epic, below_at=git(folder, "merge-base", "HEAD", head))
         self.change_base(epic, folder, branch)
-        self.update(epic, below=below["id"], base=branch, below_at=git(folder, "merge-base", "HEAD", f"refs/heads/{branch}"), update=None)
+        self.update(epic, base=branch, update=None)
         log(f"{epic['id']}: is built on {below['id']} now, its base is {branch}")
         return self.new_version(epic, children, below)
 

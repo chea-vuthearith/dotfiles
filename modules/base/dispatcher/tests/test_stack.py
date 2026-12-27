@@ -445,6 +445,68 @@ class Stack(unittest.TestCase):
         self.assertEqual(field(second, "below_at"), self.head(self.first))
         self.assertEqual(len(self.titled(second, "Update to")), 1)
 
+    def half_taken_in(self, **options):
+        """A started card that has the first in its branch, while its pull request could not be changed."""
+        second, two = self.begun("own\n", f"{self.first}-own.txt", **options)
+        NO_EDIT.touch()
+        self.addCleanup(NO_EDIT.unlink, missing_ok=True)
+        self.to_review(self.first)
+        self.round()
+        self.assertTrue((Path(field(second, "worktree")) / f"{self.first}.txt").exists())
+        self.assertEqual((self.running(second), field(second, "base"), self.pull_request(second)["baseRefName"]), ([], "main", "main"))
+        return second, two
+
+    def retry(self):
+        self.loop.failed = {key: (tries, 0) for key, (tries, _) in self.loop.failed.items()}
+        self.round()
+
+    def taken_out(self, second, two):
+        """The work of the first is taken out before the other task, and main never gets it."""
+        [task] = self.titled(second, "Take the work of first")
+        self.assertEqual((self.running(second), field(second, "base"), field(second, "below")), ([task], "main", None))
+        command = show(task)["description"].partition("git rev-list ")[2].partition(" prints")[0]
+        folder = field(second, "worktree")
+        own = dispatcher.git(folder, "rev-list", *command.split()).split()
+        self.assertEqual([dispatcher.git(folder, "log", "-1", "--format=%s", commit) for commit in own], ["own"])
+        dispatcher.git(folder, "reset", "-q", "--hard", "origin/main")
+        dispatcher.git(folder, "cherry-pick", *own)
+        dispatcher.git(folder, "push", "-q", "--force", "origin", field(second, "branch"))
+        self.end(task, "done")
+        self.assertEqual(self.running(second), [two])
+        self.end(two, "done")
+        self.review(second)
+        self.assertEqual((show(second)["status"], self.text(name=f"{self.first}-own.txt")), ("closed", "own"))
+        self.assertNotIn(f"{self.first}.txt", dispatcher.git(REMOTE, "ls-tree", "--name-only", "main").splitlines())
+
+    def test_the_first_is_dropped_after_it_was_half_taken_in(self):
+        second, two = self.half_taken_in(finish="merge")
+        self.dispatch("move", self.first, "dropped")
+        bd("dep", "remove", two, self.first)
+        NO_EDIT.unlink()
+        self.retry()
+        self.taken_out(second, two)
+
+    def test_the_answer_to_a_first_that_was_half_taken_in_is_to_not_depend_on_it(self):
+        second, two = self.half_taken_in(finish="merge")
+        for _ in range(3):
+            self.retry()
+        [question] = self.titled(second, "Could not follow first")
+        bd("dep", "remove", two, self.first)
+        NO_EDIT.unlink()
+        self.dispatch("answer", question, "it does not need it")
+        self.retry()
+        self.taken_out(second, two)
+
+    def test_a_first_that_was_half_taken_in_is_tried_again(self):
+        second, two = self.half_taken_in()
+        self.retry()
+        self.assertEqual(self.running(second), [])
+        NO_EDIT.unlink()
+        self.retry()
+        branch = field(self.first, "branch")
+        self.assertEqual((field(second, "below"), field(second, "base"), field(second, "below_at")), (self.first, branch, self.head(self.first)))
+        self.assertEqual((self.pull_request(second)["baseRefName"], self.running(second)), (branch, [two]))
+
     def test_a_parked_worker_goes_on_on_top_of_two_cards(self):
         third, [task] = self.card("third")
         self.round()
