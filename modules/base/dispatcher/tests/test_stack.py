@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from isolate import isolate
 
@@ -1177,9 +1178,17 @@ class Stack(unittest.TestCase):
 
     def test_a_repo_without_stacks(self):
         NO_STACKS.touch()
-        second, _ = self.stacked(finish="merge")
-        self.build(second, "second\n", self.own())
-        self.review(second)
+        with mock.patch.object(dispatcher, "log") as log:
+            second, _ = self.stacked(finish="merge")
+            self.build(second, "second\n", self.own())
+            self.review(second)
+            self.round()
+            asked = self.calls("api repos")
+            self.loop.link_at = {}
+            self.round()
+        self.assertEqual(self.calls("api repos"), asked)
+        lines = [call.args[0] for call in log.call_args_list if "#1, #2" in call.args[0]]
+        self.assertEqual(lines, [f"{self.first}, {second}: #1, #2 not linked, the repo has no stacks"])
         self.dispatch("go", self.first, "--yes")
         self.round()
         branches = [field(self.first, "branch"), field(second, "branch")]

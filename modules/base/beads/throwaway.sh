@@ -50,7 +50,7 @@ for stub in gh telegram-send; do
   printf '#!%s\necho "$*" >>"%s/%s.log"\n' "$BASH" "$THROWAWAY" "$stub" >"$THROWAWAY/bin/$stub"
 done
 printf '#!%s\ncase " $* " in *" usage -j "*) echo %s ;; esac\n' "$BASH" "'{\"reports\":[]}'" >"$THROWAWAY/bin/omp"
-printf '#!%s\n[[ $2 != stacked ]] || echo false\n' "$BASH" >"$THROWAWAY/bin/omp-stack"
+printf '#!%s\ncase $2 in keep | stacked) echo false ;; esac\n' "$BASH" >"$THROWAWAY/bin/omp-stack"
 chmod +x "$THROWAWAY"/bin/*
 
 # without it a dolt child outlives the server and writes to the removed HOME

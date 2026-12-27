@@ -1797,7 +1797,7 @@ class Dispatcher:
         self.places = Lock("places")  # held from counting the workers until the new one counts
         self.waiting = Lock(f"{PROFILE}/waiting")  # held while this service lives; says which start waits for a place
         self.failed = {}  # epic id -> (tries to finish that failed, time of the next)
-        self.linked = defaultdict(set)  # list -> the chains() that are stacks on GitHub, as far as this service knows
+        self.linked = defaultdict(set)  # list -> the chains() with nothing left to link: stacks on GitHub, or in a repo without stacks
         self.link_at = {}  # a chain that could not be linked -> when to try again
         self.pr_at = {}  # epic id -> when to look again whether its pull request is there
         self.busy = set()  # epic ids in the finisher
@@ -3069,10 +3069,10 @@ class Dispatcher:
                 continue
             if time.time() >= self.link_at.get(chain, 0):
                 try:
-                    sh("omp-stack", row["checkout"], "keep", *chain, "--", *built)
+                    stack = json.loads(sh("omp-stack", row["checkout"], "keep", *chain, "--", *built))
                     self.linked[name].add(chain)
                     self.link_at.pop(chain, None)
-                    log(f"{', '.join(i['id'] for i in line)}: #{', #'.join(chain)} are a stack")
+                    log(f"{', '.join(i['id'] for i in line)}: #{', #'.join(chain)} {'are a stack' if stack else 'not linked, the repo has no stacks'}")
                     continue
                 except CommandError as error:
                     log(f"#{', #'.join(chain)} not linked as a stack: {error}")

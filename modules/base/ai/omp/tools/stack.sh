@@ -13,6 +13,7 @@
 #                          that say something else; does nothing when it is so already or the repo has no stacks. After --
 #                          are all PRs the dispatcher built. Any other open PR is the user's: one on top of these stays there,
 #                          and one on top of another of them makes it fail before it changes anything
+#                          Prints whether they are a stack now: true, or false in a repo without stacks
 #   unlink pr              dissolves the stack of pr, if it is in one; merged PRs stay in it
 #   merge-only pr sha      squashes pr alone, and only at this commit; refuses while a PR below it is not merged
 set -euo pipefail
@@ -147,7 +148,7 @@ keep() {
   for pr in "$@"; do
     s=$(stacks_of "$pr")
     if [[ $s == null ]]; then
-      echo "omp-stack: this repo has no stacks" >&2
+      echo false
       return
     fi
     found=$(jq -c --argjson s "$s" '. + $s | unique_by(.number)' <<<"$found")
@@ -166,7 +167,10 @@ keep() {
   done
   want=$(jq -nc '$ARGS.positional' --jsonargs "$@")
   left=$(jq -c 'if length == 1 then [.[0].pull_requests[] | select(.merged_at == null) | .number] else [] end' <<<"$found")
-  [[ $left != "$want" ]] || return 0
+  if [[ $left == "$want" ]]; then
+    echo true
+    return
+  fi
   check_bases "$@"
   if jq -e --argjson left "$left" '($left | length) > 0 and .[:$left | length] == $left' <<<"$want" >/dev/null; then
     gh stack link "$(jq '.[0].number' <<<"$found")" "${@:$(jq length <<<"$left") + 1}" >&2
@@ -177,6 +181,7 @@ keep() {
     gh stack link "$@" >&2
   fi
   check_linked "$@"
+  echo true
 }
 
 # `gh stack merge` cannot be told which commit to merge, so this asks the API behind it.
