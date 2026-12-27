@@ -87,6 +87,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 It has the fields of a worker above, on the card itself; work the user approved goes before it;
                 review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
+                news = 1: there is feedback that is taken up as soon as no more comes, so `changes asked` is not his yet;
                 look = 1: he has to look although the pull request is no draft any more;
                 stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
                 merged, the next one takes its place;
@@ -2106,6 +2107,7 @@ class Dispatcher:
                 return
             label = "unmerged"
         fields = {"review": label, "watched": meta(card).get("watched") or github.beginning()}
+        fields["news"] = 1 if found.state == "open" and found.news else None
         if found.pr["state"] == "MERGED" and "merged" not in meta(card) and not stack_of(card):
             fields["merged"] = 1  # what is built on it does not wait for QA
         if changed := {key: value for key, value in fields.items() if meta(card).get(key) != value}:
@@ -2142,7 +2144,7 @@ class Dispatcher:
                 "--metadata", json.dumps({"from": one.who, "source": one.id} | ({"reply_to": f"{number} {one.reply_to}"} if one.reply_to else {})), "--body-file", "-", "--silent",
                 stdin="\n\n".join(filter(None, (rest.strip(), one.place, one.url))),
             )
-        fields = {"job": "prepare", "seen": f"{number} {news[-1].at}"}
+        fields = {"job": "prepare", "seen": f"{number} {news[-1].at}", "news": None}
         args = []
         if in_round(card):
             log(f"{card['id']}: {len(news)} more pieces of feedback on #{number}")

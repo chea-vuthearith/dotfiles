@@ -321,8 +321,9 @@ def needs_user(issue, children, place, known):
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
     if place in NOT_TOLD and not (place == "planned" and may_approve_itself(issue)):
         return NOT_TOLD[place]
-    if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
-        return ON_GITHUB[meta(issue)["review"]]
+    review = meta(issue).get("review")
+    if place == "in_review" and review in ON_GITHUB and not (review == "changes asked" and "news" in meta(issue)):
+        return ON_GITHUB[review]
     if place == "in_review" and "review" not in meta(issue):
         undone = next((c for c in children if c["status"] == "blocked"), None)
         if undone:

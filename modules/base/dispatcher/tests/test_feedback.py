@@ -131,11 +131,17 @@ class Feedback(unittest.TestCase):
         self.assertGreater(self.loop.clock, time.time() + 200)
         self.assertEqual(self.pieces(card), {})
 
+    def test_changes_asked_before_the_card_are_the_users(self):
+        card = self.card()
+        self.look(pull_request(reviews=[review("CHANGES_REQUESTED", at=ago(700), body="old")]))
+        self.assertEqual(self.place(card), ("in_review", "Changes asked on GitHub: plan the fixes", None))
+
     def test_two_reviews_within_ten_minutes_make_one_round(self):
         card = self.card()
         first, second = review("COMMENTED", at=ago(12), body="first"), review("CHANGES_REQUESTED", "other", at=ago(9), body="second")
         self.look(pull_request(reviews=[first, second]))
-        self.assertEqual(self.place(card)[0], "in_review")
+        self.assertEqual(self.place(card), ("in_review", None, None))
+        self.assertEqual(self.shown(card)["review"], "changes asked")
         self.assertEqual(self.pieces(card), {})
         self.assertLess(self.loop.clock, time.time() + 90)  # it looks again when the ten minutes are over
         second["submittedAt"] = ago(11)
@@ -203,10 +209,15 @@ class Feedback(unittest.TestCase):
 
     def test_a_crash_while_it_is_taken_up(self):
         card = self.card()
-        self.look(pull_request())
-        pr = pull_request(reviews=[review("COMMENTED", at=ago(15), body="new", inside=["one"])])
-        update, self.loop.update = self.loop.update, lambda *_, **__: (_ for _ in ()).throw(dispatcher.CommandError("killed"))
-        self.look(pr)
+        update = self.loop.update
+
+        def killed(issue, *args, **fields):
+            if "--status" in args:
+                raise dispatcher.CommandError("killed")
+            update(issue, *args, **fields)
+
+        self.loop.update = killed
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="new", inside=["one"])]))
         self.assertEqual((self.place(card)[0], len(self.pieces(card))), ("in_review", 2))
         self.loop.update = update
         self.look()
