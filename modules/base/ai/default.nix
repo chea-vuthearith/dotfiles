@@ -128,6 +128,9 @@ in {
         task.prewalk = false;
         # task/eval calls may pick an exact operator-approved model (roles above) per spawn
         task.perCallModel = "on";
+        # subagent soft request budget: wrap-up notice at 400, forced stop at 1.5x (600);
+        # 200 cut long jobs (multi-branch rebases, recordings) short
+        task.softRequestBudget = 400;
         compaction = {
           enabled = true;
           # fixed triggers per model: opus compact at 327k, haiku at 475k
