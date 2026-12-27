@@ -937,11 +937,9 @@ def release(name, row, epic, children, finish, auto, note):
     if not work and in_round(epic):
         fields = dict.fromkeys(("feedback", "from", "to", "back", "approved", "undone", "round", *OF_WORKER)) | {"auto": auto}
         if left:
-            fields["unpushed"] = "look"
+            fields |= {"unpushed": "look", "review": None}
             if left != meta(epic).get("reviewed"):
-                fields |= {"unreviewed": 1, "review": None}
-        if meta(epic).get("review") == "changes asked":
-            fields["review"] = None if merges(name) or left or "unpushed" in meta(epic) else "coworker review"
+                fields["unreviewed"] = 1
         bd(name, "update", epic["id"], "--status", "in_review", *notes, *metadata(epic, fields))
         return None
     planned = [c["id"] for c in work if c["status"] == "planned"]
@@ -2159,13 +2157,17 @@ class Dispatcher:
             if time.time() < quiet:
                 self.poll_at = min(self.poll_at, quiet)
             else:
-                self.take_up(card, found.pr["number"], news)
+                self.take_up(card, found.pr, news)
         elif card["status"] == "planning" and "job" not in meta(card):
             self.end_round(card)
 
-    def take_up(self, card, number, news):
+    def take_up(self, card, pr, news):
         """Every piece of news becomes a child of the card, and the card goes to Planning for the preparer. The children
-        come first: after a crash in between the same news is found again, and `source` tells what is there already."""
+        come first: after a crash in between the same news is found again, and `source` tells what is there already.
+        `review` becomes what the pull request waits for once this news is answered, for a round that ends without a fix."""
+        import github  # it imports this module
+
+        number = pr["number"]
         there = {meta(child).get("source") for child in self.tasks(card)}
         for one in news:
             if one.id in there:
@@ -2178,7 +2180,9 @@ class Dispatcher:
                 "--metadata", json.dumps({"from": one.who, "source": one.id} | ({"reply_to": f"{number} {one.reply_to}"} if one.reply_to else {})), "--body-file", "-", "--silent",
                 stdin="\n\n".join(filter(None, (rest.strip(), one.place, one.url))),
             )
-        fields = {"job": "prepare", "seen": f"{number} {news[-1].at}", "news": None}
+        seen = f"{number} {news[-1].at}"
+        answered = github.read(card | {"metadata": meta(card) | {"seen": seen}}, pr)
+        fields = {"job": "prepare", "seen": seen, "news": None, "review": answered.label}
         args = []
         if in_round(card):
             log(f"{card['id']}: {len(news)} more pieces of feedback on #{number}")

@@ -207,6 +207,26 @@ class Feedback(unittest.TestCase):
         self.look()
         self.assertEqual((self.place(card)[0], self.shown(card)["review"]), ("in_review", "ready to merge"))
 
+    def test_changes_asked_that_ask_for_nothing_never_turn_red(self):
+        self.settings(qa=stub.QA)
+        at = ago(15)
+        asked = pull_request(reviews=[review("CHANGES_REQUESTED", at=at, body="LGTM")])
+        failed = pull_request(state="MERGED", labels=[stub.QA["fail"]], labeled=at)
+        for pr, waits in ((asked, "coworker review"), (failed, "QA")):
+            with self.subTest(waits):
+                card = self.card()
+                self.look(pr)
+                self.loop.round()
+                self.study(card, LGTM="nothing", QA="nothing")
+                self.end(card)
+                self.assertEqual((*self.place(card)[:2], self.shown(card)["review"]), ("in_review", None, waits))
+                self.loop.poll_at = time.time() + 300
+                self.look(poll=False)
+                self.assertEqual((*self.place(card)[:2], self.shown(card)["review"]), ("in_review", None, waits))
+                self.look()
+                self.assertEqual((*self.place(card)[:2], self.shown(card)["review"]), ("in_review", None, waits))
+                bd("update", card, "--status", "closed", "--force")
+
     def test_a_crash_while_it_is_taken_up(self):
         card = self.card()
         update = self.loop.update
