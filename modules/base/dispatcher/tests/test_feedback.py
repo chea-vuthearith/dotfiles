@@ -6,6 +6,7 @@ import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_github as stub  # noqa: E402  # runs this file again in the throwaway environment
@@ -49,7 +50,7 @@ class Feedback(unittest.TestCase):
 
     def card(self, *argv, **fields):
         made = bd("create", self.id().rsplit(".", 1)[-1], "-s", "in_review", "--silent", *(argv or ("-t", "epic")))
-        clear = [word for key in ("job", "state", "worker", "auto", "round") for word in ("--unset-metadata", key)]
+        clear = [word for key in ("job", "state", "worker", "auto", "feedback") for word in ("--unset-metadata", key)]
         self.addCleanup(bd, "update", made, "--status", "closed", "--force", *clear)
         fields = {"pr": 12, "watched": ago(600)} | fields
         bd("update", made, *(f"--set-metadata={key}={value}" for key, value in fields.items()))
@@ -93,7 +94,7 @@ class Feedback(unittest.TestCase):
         self.look(pr)
         self.assertEqual(sorted(self.pieces(card)), sorted(titles))
         self.assertEqual(self.place(card), ("planning", None, "feedback 1") if titles else ("in_review", self.shown(card)["red"], None))
-        bd("update", card, "--status", "closed", "--force", "--unset-metadata", "job", "--unset-metadata", "round")
+        bd("update", card, "--status", "closed", "--force", "--unset-metadata", "job", "--unset-metadata", "feedback")
 
     def test_what_starts_a_round(self):
         self.settings(qa=stub.QA, people=["helper"])
@@ -265,6 +266,25 @@ class Feedback(unittest.TestCase):
             self.assertNotIn(card, [c["id"] for c in self.loop.followed])
             bd("update", card, "--status", "closed", "--force")
 
+    def test_changes_on_an_adopted_card_have_their_own_mark(self):
+        card = self.card(adopted=1, branch="theirs", base="main")
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0")]))
+        self.loop.round()
+        self.study(card)
+        self.end(card)
+        self.assertNotIn("round", show(card)["metadata"])
+        dispatcher.go(card, None, yes=True)
+        now = show(card)["metadata"]
+        self.assertEqual((now["round"], "feedback" in now), ("new", False))
+        bd("update", card, "--status", "planned")
+        dispatcher.plan(card, "-", False)
+        self.assertEqual(show(card)["metadata"]["round"], "new")
+        bd("update", card, "--set-metadata", "job=prepare")
+        self.workers.jobs.clear()
+        with patch.object(self.loop, "folder_of_pull_request") as prepared:
+            self.loop.round()
+        self.assertEqual((len(self.workers.jobs), prepared.called), (1, False))
+
     # ------------------------------------------------ his answers, and auto approve
 
     def round_with_question(self, **fields):
@@ -296,7 +316,7 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.place(card)[:2], ("planned", None))
         self.loop.read("repo", dispatcher.lists()["repo"])
         self.assertIn("go", show(card)["metadata"])
-        self.assertNotIn("round", show(card)["metadata"])
+        self.assertNotIn("feedback", show(card)["metadata"])
 
     # ------------------------------------------------ the preparer's tool
 

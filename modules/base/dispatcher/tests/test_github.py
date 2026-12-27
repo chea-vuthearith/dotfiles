@@ -7,10 +7,10 @@ import sys
 import unittest
 from pathlib import Path
 
+from isolate import isolate
+
 HERE = Path(__file__).resolve().parent
-if "THROWAWAY" not in os.environ:
-    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
-    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+isolate()
 os.environ["DISPATCHER_PROFILE"] = "default"
 os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
 sys.path.insert(0, str(HERE.parent))
@@ -70,6 +70,7 @@ def pull_request(number=12, state="OPEN", draft=False, decision=None, labels=(),
         "isDraft": draft,
         "reviewDecision": decision,
         "headRefOid": head,
+        "baseRefName": "main",
         "labels": {"nodes": [{"name": name} for name in labels]},
         "latestOpinionatedReviews": {"nodes": [r for r in reviews if r["state"] != "COMMENTED"]},
         "reviewRequests": {"nodes": [{"requestedReviewer": {"login": login}} for login in again]},
@@ -135,7 +136,7 @@ class GitHub(unittest.TestCase):
     def assert_waits_for(self, label, *prs, **fields):
         card = self.card(**fields)
         self.look(*prs)
-        self.assertEqual(self.shown(card), ("in_review", label, None if label else "Look at the result"))
+        self.assertEqual(self.shown(card), ("in_review", label, cards.ON_GITHUB.get(label) if label else "Look at the result"))
         bd("update", card, "--status", "closed", "--force")
 
     def test_your_look(self):

@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from isolate import isolate
+
 HERE = Path(__file__).resolve().parent
-if "THROWAWAY" not in os.environ:
-    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
-    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+isolate()
 os.environ["DISPATCHER_MAX_SESSION_MB"] = "1000000"
 sys.path.insert(0, str(HERE))
 from test_pause import LIST, REPO, THROWAWAY, TURNS, FakeWorkers, alive, bd, cards, dispatcher, field, show  # noqa: E402

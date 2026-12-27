@@ -2,7 +2,7 @@
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
-plugins expect "4 need you"
+plugins expect "5 need you"
 key /
 type "sort"
 plugins expect "Enter first match"
@@ -15,7 +15,7 @@ shot search
 key r
 plugins expect "1 needs you"
 key r
-plugins expect "4 need you"
+plugins expect "5 need you"
 key G
 key .
 key G

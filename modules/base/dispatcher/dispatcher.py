@@ -12,7 +12,7 @@
                                     the moves the user may make, see ./cards.py; blocked needs a reason, here or on stdin
   dispatch undo CARD                takes the last move back
   dispatch plan CARD PANE [--check] hands the card to the planner in PANE (HOST:PANE, - outside Tern) and moves it to Planning.
-                                    --check: only prints where its repo is, or why not (../beads/plan.sh)
+                                    --check: only prints its repo and omp profile, or why not (../beads/plan.sh)
   dispatch pair CARD PANE           opens a worker to talk to, in the worktree of a card in review, or goes on with the
                                     one that was closed; runs until it ends (../beads/pair.sh)
   dispatch pair CARD --done         run by that worker, with what changed on stdin: pushes the branch, closes the session
@@ -37,7 +37,8 @@
                                     them. With --yes it is made, and from then on each new pull request gets a card by itself
   dispatch pause                    stops every worker and reviewer of all profiles and starts nothing more, also after a
                                     restart; a merge or deploy that runs is finished. `plan` and `pair` go on
-  dispatch resume                   ends the pause: the stopped workers go on first, in their old order
+  dispatch resume [PROFILE]         ends the pause: the stopped workers go on first, in their old order. With PROFILE it ends
+                                    the usage limit of that omp profile, for example after a reset, and nothing else
   dispatch workers [N]              how many workers run and how many may, for all profiles together; N, 1 to 10, sets it.
                                     With a lower N the running ones finish. One that waits for its own long command, such
                                     as a test run, takes no place, so more than N may run
@@ -56,6 +57,9 @@ subagents of that session. Each reads all lists and touches only the epics it ow
 time: what it knows is in `bd`, in the metadata of the issues:
   epic          go = the user's `finish`, copied when he released it; worktree, branch, base; reviewed = commit that passed;
                 unreviewed = 1: in review although no agent finished the review;
+                adopted = 1: `branch` is that of a pull request that was there before the card, and `base` follows that on GitHub;
+                round = the changes on an adopted card since it was last in review: `new` and `again` (taken back and released
+                again) wait for folder_of_pull_request(), `on` has begun and its worktree may have work that is not on GitHub;
                 merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
                 below = the card it is built on while that is not merged, `base` is then the branch of that card;
@@ -68,7 +72,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
                 question = what it is asked when woken; said = the user's comments it has not read yet;
                 make_room = 1: another service needs its place
-                halted = when its turn began that `dispatch pause` stopped
+                halted = when its turn began that `dispatch pause` or a usage limit stopped
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
@@ -82,15 +86,19 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 look = 1: he has to look although the pull request is no draft any more;
                 stack = the pull requests that are built on `pr` and belong to the same card, the lowest first. When `pr` is
                 merged, the next one takes its place;
+                drafts = 1: `dispatch adopt` put it in Deferred because all of these are drafts, and it leaves when one is
+                ready; every move by the user removes this;
                 closed_pr = the pull requests that a drop closed;
                 watched = since when its pull requests are followed: what is older is no news;
                 seen = the number of the pull request and the time of the newest feedback there that the card took up;
-                round = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
+                feedback = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
                 Its label is `feedback N`. Goes when he approves, or when a planner takes the card up;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
+Only the usage limit of a profile is in files, in its folder in STATES: `limit` = when it ends, in seconds; `logins` = the
+accounts it had then, because a new one may end it earlier.
 """
 
 import asyncio
@@ -134,7 +142,7 @@ MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent defi
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
 SERVER = os.environ.get("DISPATCHER_HOST", "server")
-HOUR = int(os.environ.get("DISPATCHER_HOUR", "3600"))
+KEEP_WORKTREE = int(os.environ.get("DISPATCHER_KEEP_WORKTREE", "1800"))  # seconds a worker that waits keeps it from other tasks
 UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
@@ -146,6 +154,8 @@ PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take u
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
 QUIET = 600  # seconds without news on a pull request before the feedback is taken up
+LIMIT_MINUTES = 5  # a usage limit that ends sooner is sat out
+LIMIT_POLL = 300  # seconds between two looks at the usage or the logins of a profile
 BEAT = 15  # seconds between heartbeats; systemd restarts the session after WatchdogSec without one
 # a command without variables, pipes, redirects or brackets, whose first word is a bare name or path
 PLAIN_WORD = r"""(?:[\w./:=,@%+*?~-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
@@ -377,10 +387,131 @@ def pair_sessions(card_id, since):
 def paused():
     """`paused since TIME`, or None."""
     try:
-        since = datetime.fromtimestamp(PAUSED.stat().st_mtime)
+        return f"paused since {day_and_time(PAUSED.stat().st_mtime)}"
     except FileNotFoundError:
         return None
-    return f"paused since {since.day} {since:%B %H:%M}"
+
+
+def day_and_time(seconds):
+    when = datetime.fromtimestamp(seconds)
+    return f"{when.day} {when:%B %H:%M}"
+
+
+def limited(profile):
+    """When the usage limit of the profile ends, or None when it can work."""
+    try:
+        until = int((STATES / profile / "limit").read_text())
+    except (OSError, ValueError):
+        return None
+    return until if until > time.time() else None
+
+
+def limit_text(profile):
+    if until := limited(profile):
+        return f"the limit of the profile {profile}, until {day_and_time(until)}"
+    return None
+
+
+def limits():
+    """A line for each profile that is at its limit."""
+    return [{"profile": p, "text": f"{p} is at its limit until {day_and_time(until)}"} for p in PROFILES if (until := limited(p))]
+
+
+def set_limit(profile, until):
+    """None ends it."""
+    path = STATES / profile / "limit"
+    if until is None:
+        path.unlink(missing_ok=True)
+    else:
+        write_whole(path, str(until))
+    (RUNTIME / "changed").touch()
+
+
+def write_whole(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written = path.with_suffix(f".{os.getpid()}")
+    written.write_text(text)
+    written.replace(path)
+
+
+def usage(profile):
+    """What Anthropic says now about the use of every account of the profile."""
+    sh("omp", "--profile", profile, "usage", "invalidate", "--provider", "anthropic", timeout=60)
+    return json.loads(sh("omp", "--profile", profile, "usage", "-j", timeout=60))
+
+
+def logins(profile):
+    """The accounts saved on this machine; asks nobody."""
+    return sh("omp", "--profile", profile, "usage", "accounts", timeout=60)
+
+
+def limit_until(report):
+    """When the profile can work again: as soon as one of its accounts can. None when it can now or that is not known."""
+    accounts = []
+    for account in report["reports"]:
+        if account["provider"] != "anthropic":
+            continue
+        ends = [limit.get("window", {}).get("resetsAt") for limit in account["limits"] if limit.get("status") == "exhausted" and limit["scope"].get("shared")]
+        if None in ends:
+            return None
+        accounts.append(max(ends, default=0))
+    until = -(-min(accounts, default=0) // 1000)
+    return until if until > time.time() else None
+
+
+def transcript_of(worker):
+    """Of a worker of any service."""
+    return next(STATES.glob(f"*/sessions/*/{worker}.jsonl"), None)
+
+
+def last_lines(transcript):
+    """The whole lines at its end."""
+    with transcript.open("rb") as file:
+        file.seek(max(0, file.seek(0, os.SEEK_END) - 256 * 1024))
+        return file.read().split(b"\n")[1:-1]
+
+
+def refused(transcript):
+    """Whether the worker sits at a usage limit: omp keeps it in its turn and tries again, so no event tells it."""
+    if transcript is None:
+        return False
+    for line in reversed(last_lines(transcript)):
+        if b'"message"' in line and (entry := json.loads(line)).get("type") == "message":
+            message = entry["message"]
+            return message.get("role") == "assistant" and message.get("stopReason") == "error" and message.get("errorStatus") == 429
+    return False
+
+
+def processes_of(worker):
+    """omp names the transcript of the agent in the environment of all it starts; those of a worker's own subagents are in
+    a folder with its name."""
+    mark = re.compile(rb"(?:^|\0)PI_SESSION_FILE=[^\0]*/" + re.escape(worker.encode()) + rb"(?:\.jsonl|/[^\0]*)(?:\0|$)")
+    for path in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if mark.search(path.read_bytes()):
+                yield int(path.parent.name)
+        except OSError:  # of another user, or gone
+            pass
+
+
+def stop_processes(worker):
+    """Also what it left in the background, such as a test server."""
+    for sign, seconds in ((signal.SIGTERM, 3), (signal.SIGKILL, 1)):
+        until = time.monotonic() + seconds
+        told = set()
+        while found := set(processes_of(worker)):
+            for pid in found - told:
+                try:
+                    os.kill(pid, sign)
+                except OSError:
+                    pass
+            told |= found
+            if time.monotonic() > until:
+                break
+            time.sleep(0.1)
+        else:
+            return
+    log(f"{worker}: processes that did not stop: {sorted(found)}")
 
 
 def max_workers():
@@ -505,7 +636,12 @@ def to_prepare(card):
 
 def in_round(card):
     """The plan for feedback is being made or waits for the user."""
-    return "round" in meta(card) and card["status"] in ("planning", "planned")
+    return "feedback" in meta(card) and card["status"] in ("planning", "planned")
+
+
+def unchecked(epic):
+    """It was released, and its worktree may still have what the user did there since."""
+    return meta(epic).get("round") in ("new", "again")
 
 
 def finished(children):
@@ -600,7 +736,14 @@ def pause_profile(profile):
     return answered == "ok"
 
 
-def resume_command():
+def resume_command(profile=None):
+    if profile:
+        if not limited(known_profile(profile)):
+            sys.exit(f"dispatch: the profile {profile} is not at its limit")
+        set_limit(profile, None)
+        print(f"{profile} goes on")
+        tell_paused()
+        return ring_command()
     if not paused():
         sys.exit("dispatch: nothing is paused")
     PAUSED.unlink(missing_ok=True)
@@ -618,10 +761,7 @@ def workers_command(number):
     if number not in map(str, range(1, MOST_WORKERS + 1)):
         sys.exit(f"dispatch: the number of workers is 1 to {MOST_WORKERS}, not {number}")
     before = max_workers()
-    STATES.mkdir(parents=True, exist_ok=True)
-    written = WORKERS.with_suffix(f".{os.getpid()}")
-    written.write_text(number)
-    written.replace(WORKERS)
+    write_whole(WORKERS, number)
     print(f"at most {number} worker{'' if number == '1' else 's'}")
     tell_paused()
     return ring_command() if int(number) > before else 0
@@ -752,8 +892,11 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in children if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "round"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
+    # a worker that still holds the worktree goes on in the same round
+    if "adopted" in meta(epic) and not released(epic) and all(meta(i).get("state") not in HOLDS for i in (epic, *children)):
+        fields["round"] = "again" if meta(epic).get("round") in ("on", "again") else "new"
     if note:
         fields |= {"from": "planned", "to": "open"}
     bd(name, "update", epic["id"], "--status", "open", *(["--append-notes", note] if note else []), *metadata(epic, fields))
@@ -829,7 +972,7 @@ def approve(found, yes, hosts=()):
     closed = closed_pull_request(epic, found_prs)
     pr = closed or own(found_prs)
     merge = merges(name)
-    other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request."
+    other_way = f"If GitHub does not allow that, plan a change with dispatch plan {key} (Space o on the board): the card then gets a new pull request." if "branch" in meta(epic) and "adopted" not in meta(epic) else ""
     # only what a drop closed; somebody who closed it by hand meant it
     if closed and (closed["author"]["login"] != OWNER or str(closed["number"]) not in closed_by_drop(epic)):
         sys.exit(f"dispatch: the pull request of {key}, #{closed['number']}, is closed, so nothing is done. Open it again on GitHub and approve the card again. {other_way}")
@@ -864,6 +1007,8 @@ def approve(found, yes, hosts=()):
         return ring_command()
     # The loop merges it like a released feature; `reviewed` tells it that this commit needs no agent review.
     fields |= dict.fromkeys(("merged", "deploy", "fixes", "review")) | {"go": "merge", "reviewed": head, "runs_on": owner(epic, row)}
+    if "adopted" in m:
+        fields["round"] = "on"
     if hosts:
         fields |= {"go": "deploy", "auto": " ".join(["merge", "deploy", *hosts])}
     bd(name, "update", key, "--status", "open", *metadata(epic, fields))
@@ -970,9 +1115,10 @@ def plan(card_id, pane, check):
     if now and now != pane and has_planner(now):
         sys.exit(f"dispatch: {card_id} already has a planner, in the pane {now}")
     if check:
-        print(json.dumps({"list": name, "source": row["source"], "checkout": row["checkout"], "column": cards.NAMES[place]}))
+        where = {"list": name, "source": row["source"], "checkout": row["checkout"]}
+        print(json.dumps(where | {"column": cards.NAMES[place], "profile": wanted_profile(issue, row)}))
         return
-    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane, "round": None})
+    fields = metadata(issue, {"planner_pane": None if pane == "-" else pane, "feedback": None})
     if issue["issue_type"] != "epic":  # the changes become tasks under it
         fields += ["--type", "epic"]
     if place != "planning":
@@ -1020,6 +1166,8 @@ def pair(card_id, pane):
         fields = where | dict.fromkeys(("from", "to", "back", "auto", "review", "fixes")) | {
             "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "finish": "review", "runs_on": owner(issue, row),
         }
+        if "adopted" in meta(issue):
+            fields["round"] = "on"
         bd(name, "update", card_id, "--status", "in_progress", "--append-notes", f"Changed together, {today()}", *metadata(issue, fields))
         session = None
     else:
@@ -1115,24 +1263,25 @@ def undo(card_id):
     found = find_card(card_id, up=True)  # his go gave a loose task an epic
     m = meta(found.issue)
     same = ("open", "in_progress")  # a worker may have started since
-    place = found.card["column"]
+    place = cards.own_column(found.issue, found.card["column"])
     if "from" not in m or "to" not in m or (place != m["to"] and not (place in same and m["to"] in same)):
-        sys.exit(f"dispatch: {card_id} is in {cards.NAMES[place]} and has no move to take back")
+        sys.exit(f"dispatch: {card_id} is in {cards.NAMES[found.card['column']]} and has no move to take back")
     return put(found, m["from"], undone=True)
 
 
 def put(found, to, note=None, undone=False, fields=()):
     """Writes a move, together with `fields`, more arguments for `bd update`. The dispatcher stops the workers of a card that is no longer released."""
-    from cards import unfinished  # it imports this module
+    from cards import own_column, unfinished  # it imports this module
 
     name, row, card, issue, children, known = found
     m = meta(issue)
-    place = card["column"]
+    place = own_column(issue, card["column"])
     away = ("deferred", "dropped")
     moved = {
         "from": m.get("back") if (place, to) == ("dropped", "deferred") else place,
         "to": to,
         "back": m.get("from") if (place, to) == ("deferred", "dropped") else None,
+        "drafts": None,
         "close_pr_at": int(time.time()) + UNDO if to == "dropped" and on_github(row) and ("pr" in m or "branch" in m) else None,
     }
     if undone or (place, to) == ("dropped", "deferred"):
@@ -1158,7 +1307,7 @@ def put(found, to, note=None, undone=False, fields=()):
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
             bd(name, "update", *tasks, "--status", "open")
     bd(name, "update", issue["id"], "--status", status, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
-    print(f"{issue['id']}: {place} -> {to}")
+    print(f"{issue['id']}: {card['column']} -> {to}")
     return ring_command()
 
 
@@ -1291,7 +1440,7 @@ def tag(card_id, changes):
 
 
 def auto(card_id, words):
-    from cards import NAMES  # it imports this module
+    from cards import NAMES, own_column  # it imports this module
 
     found = find_card(card_id)
     name, row, card, issue, *_ = found
@@ -1309,9 +1458,10 @@ def auto(card_id, words):
         finish, left = "review", None
         note = f"Permission taken back, {today()}: auto off, by the user"
     else:
-        allowed = steps(name, row, issue, card["column"])
+        place = own_column(issue, card["column"])
+        allowed = steps(name, row, issue, place)
         if step not in allowed:
-            sys.exit(f"dispatch: {why_not(step, name, row, card, NAMES)}")
+            sys.exit(f"dispatch: {why_not(step, name, row, card | {'column': place}, NAMES)}")
         if step == "deploy":
             hosts = machines(hosts)
         finish = "review" if step == "approve" else step
@@ -1416,8 +1566,12 @@ def adopt(words):
 
 
 def status():
+    import cards  # it imports this module
+
     if since := paused():
         print(since)
+    for limit in limits():
+        print(limit["text"])
     for name, row in lists().items():
         epics = {e["id"]: e for e in bd_json(name, "list", "--all", "--type", "epic", "--limit", "0")}
         for issue in bd_json(name, "list", "--all", "--limit", "0", "--has-metadata-key", "state"):
@@ -1428,8 +1582,9 @@ def status():
         for epic in epics.values():
             if "profile" in meta(epic) and epic["status"] != "closed":
                 print(f"{epic['id']}  {profile_of(epic, row)}  {epic['title']}")
-        for issue in bd_json(name, "list", "--status", "mine", "--limit", "0"):
-            print(f"{issue['id']}  waits for you  {issue['title']}")
+    for card in cards.board()["cards"]:
+        if card["red"]:
+            print(f"{card['id']}  needs you: {card['red']}  {card['title']}")
     return 0
 
 
@@ -1466,7 +1621,7 @@ def watch(cards):
     printed = seen = None
     read_at = 0
     while not reader.poll(300):
-        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back())
+        now = (changed.stat().st_mtime_ns if changed.exists() else 0, cards.stopped(), paused(), max_workers(), held_back(), limits())
         if now == seen and time.monotonic() < read_at + 30:
             continue
         seen = now  # before reading: a change meanwhile is read next
@@ -1474,7 +1629,7 @@ def watch(cards):
         try:
             line = json.dumps(cards.board())
         except CommandError as error:  # not even the names of the lists
-            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "workers": None, "lists": []})
+            line = json.dumps({"cards": [], "errors": [{"list": None, "error": str(error)}], "stopped": now[1], "paused": now[2], "limits": now[5], "workers": None, "lists": []})
         if line != printed:
             print(line, flush=True)
             printed = line
@@ -1531,11 +1686,11 @@ class Request:
 
 
 class RedCards:
-    """Tells the user on Telegram which cards turned red. One service does it for all; when it ends, another goes on."""
+    """Tells the user on Telegram which cards turned red, except those in NOT_TOLD. One service does it for all; when it ends, another goes on."""
 
     def __init__(self):
         self.telling = Lock("telling")
-        self.path = STATES / "red.json"  # list -> its red cards the user knows of; null: it could not be read yet
+        self.path = STATES / "red.json"  # list -> key() of its red cards the user knows of; null: it could not be read yet
         self.due = None  # when the cards that turned red are told, all in one message
 
     def run(self):
@@ -1555,14 +1710,14 @@ class RedCards:
 
     def look(self):
         """Whether every list could be read."""
-        from cards import board  # it imports this module
+        from cards import NOT_TOLD, board  # it imports this module
 
         found = board()
         unread = [error["list"] for error in found["errors"]]
         red = defaultdict(dict)
         for card in found["cards"]:
-            if card["red"]:
-                red[card["list"]][card["id"]] = card
+            if card["red"] and card["red"] != NOT_TOLD.get(card["column"]):
+                red[card["list"]][self.key(card)] = card
         names = {*unread, *(card["list"] for card in found["cards"])}
         if self.path.exists():
             before = json.loads(self.path.read_text())
@@ -1581,18 +1736,20 @@ class RedCards:
             sh("telegram-send", stdin="\n\n".join(map(self.lines, new))[:4000], timeout=60)
             self.due = None
             for card in new:
-                known[card["list"]].append(card["id"])
+                known[card["list"]].append(self.key(card))
         self.save(known)
         return not unread
+
+    @staticmethod
+    def key(card):
+        """What is told once. GitHub can go from one label to the next without a time in which the card is not red."""
+        return f"{card['id']} {card['review']}" if card["review"] else card["id"]
 
     def lines(self, card):
         return "\n".join(" ".join(text.split())[:300] for text in (f"🔴 {card['repo']}", card["title"], card["red"]))
 
     def save(self, known):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        written = self.path.with_suffix(".new")
-        written.write_text(json.dumps(known))
-        written.replace(self.path)
+        write_whole(self.path, json.dumps(known))
 
 
 class Dispatcher:
@@ -1612,9 +1769,12 @@ class Dispatcher:
         self.still = {}  # id of an epic that nothing moves -> (its facts, since when)
         self.adopting = {}  # this service's lists where every pull request of the user gets a card
         self.followed = []  # this service's cards whose pull request is asked about: in review, or in a round of feedback
+        self.drafts = []  # those that wait in Deferred until a draft is ready
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
-        self.halting = False  # workers were stopped for a pause and may not all be put away yet
+        self.halting = False  # workers were stopped for a pause or a limit and may not all be put away yet
+        self.asking = False  # a thread looks at the usage or the logins
+        self.ask_at = 0  # when the next one may
 
     def listen(self):
         path = RUNTIME / PROFILE / "ring"
@@ -1650,6 +1810,7 @@ class Dispatcher:
         steady_at = time.monotonic() + 600
         while True:
             heartbeat()
+            self.watch_limit()
             if steady_at and time.monotonic() > steady_at:
                 steady_at = None
                 # systemd counts restarts forever; without this a crash next month would wait as long as the tenth in a row
@@ -1721,7 +1882,7 @@ class Dispatcher:
     def wake_interrupted(self):
         for name, row in lists().items():
             for issue in self.own(name, row, "--metadata-field", "state=running"):
-                if paused():
+                if paused() or limited(PROFILE):  # the first round puts them away, also when this is over by then
                     self.halting = True
                     return
                 worker = meta(issue)["worker"]
@@ -1750,10 +1911,18 @@ class Dispatcher:
 
     def round(self):
         self.clock = None
-        if (paused() or self.halting) and self.halt():
+        until = limited(PROFILE)
+        # during a limit a failed save must not hold up the merges below
+        if (paused() or (self.halting and not until)) and self.halt():
             return self.look_again(time.time() + 5)
+        if until:
+            self.look_again(until)
+            _, errors = self.stop_all("Your profile was at its usage limit and goes on now. Your work so far is committed; go on.", "its profile is at its limit")
+            if errors:
+                self.look_again(time.time() + 5)
         waiting = []
         self.followed = []
+        self.drafts = []
         self.adopting = {}
         for name, row in lists().items():
             if paused():
@@ -1765,6 +1934,8 @@ class Dispatcher:
             except CommandError as error:
                 log(f"{name}: {error}")
                 self.look_again(time.time() + 60)
+        if until:  # merges and the like went on, they need no model
+            waiting = []
         self.fill(waiting)
         self.follow_pull_requests()
         if not waiting and not self.busy:
@@ -1794,24 +1965,27 @@ class Dispatcher:
             lock.free()
 
     def follow_pull_requests(self):
-        """Brings the cards in review up to date with GitHub and takes up feedback."""
+        """Brings the cards in review, and those in Deferred that wait for a draft, up to date with GitHub and takes up feedback."""
         import github  # it imports this module
 
-        if not self.followed and not self.adopting:
+        if not self.followed and not self.drafts and not self.adopting:
             return
         if time.time() >= self.poll_at:
             self.poll_at = time.time() + POLL
             if self.adopting:
                 self.adopt()
             try:
-                found = github.poll(self.followed)
+                found = github.poll(self.followed + self.drafts)
             except (CommandError, ValueError, KeyError) as error:  # the last two: a broken settings.json
                 log(f"pull requests not read: {error!r}")
                 found = {}
-            for card in self.followed:
+            for card in self.followed + self.drafts:
                 if card["id"] in found:
                     try:
-                        self.follow_pull_request(card, found[card["id"]])
+                        if card["status"] == "deferred":
+                            self.follow_drafts(card, found[card["id"]])
+                        else:
+                            self.follow_pull_request(card, found[card["id"]][0])
                     except CommandError as error:
                         log(f"{card['id']}: {error}")
         self.look_again(self.poll_at)
@@ -1824,13 +1998,15 @@ class Dispatcher:
             return
         if in_round(card):
             return self.follow_feedback(card, found)
+        if "adopted" in meta(card) and found.pr["baseRefName"] != meta(card)["base"]:
+            self.update(card, base=found.pr["baseRefName"])
         label = found.label
-        if found.state != "open" and (rest := stack_of(card)):
-            log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
-            self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, look=None)
-            self.poll_at = time.time()
-            return
-        if found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+        if found.state != "open" and stack_of(card):
+            if found.state == "closed" or self.remove_merged(card, found.pr):
+                self.next_of_stack(card, found)
+                return
+            label = "unmerged"
+        elif found.state == "merged" and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
             if self.close_merged(card, found.pr):
                 return
             label = "unmerged"
@@ -1877,12 +2053,12 @@ class Dispatcher:
             log(f"{card['id']}: {len(news)} more pieces of feedback on #{number}")
         else:
             old = [label for label in labels(card) if label.startswith("feedback ")]
-            fields |= {"round": 1 + max((int(label.split()[1]) for label in old), default=0), "from": "in_review"}
+            fields |= {"feedback": 1 + max((int(label.split()[1]) for label in old), default=0), "from": "in_review"}
             fields |= dict.fromkeys(("go", "to", "back"))
-            args = [*(f"--remove-label={label}" for label in old), f"--add-label=feedback {fields['round']}"]
+            args = [*(f"--remove-label={label}" for label in old), f"--add-label=feedback {fields['feedback']}"]
             if card["issue_type"] != "epic":
                 args += ["--type", "epic"]
-            log(f"{card['id']}: feedback {fields['round']}, {len(news)} pieces on #{number}")
+            log(f"{card['id']}: feedback {fields['feedback']}, {len(news)} pieces on #{number}")
         self.update(card, "--status", "planning", *args, **fields)
         self.events.put(None)
 
@@ -1904,19 +2080,64 @@ class Dispatcher:
             self.update(card, "--status", "planned")
         else:
             log(f"{card['id']}: the feedback asks for nothing")
-            self.update(card, "--status", "in_review", round=None, **{"from": None})
+            self.update(card, "--status", "in_review", feedback=None, **{"from": None})
         self.events.put(None)
 
-    def close_merged(self, card, pr):
-        """Closes the card, unless its worktree has work that was not merged."""
+    def follow_drafts(self, card, found):
+        """Moves a card out of Deferred when one of its pull requests is no draft any more, or none is open."""
+        now = self.fresh(card)
+        if now["status"] != "deferred" or meta(now) != meta(card):  # the user did something meanwhile
+            return
+        left = [one for one in found if one.state != "merged"]
+        if not left and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+            self.close_merged(card, found[-1].pr)
+            return
+        first = next((at for at, one in enumerate(left) if one.state == "open"), 0)
+        left = left[first:]  # like in review, the next open one takes the place of a closed one
+        lowest = left[0] if left else found[-1]
+        rest = [str(one.pr["number"]) for one in left[1:]]
+        fields = {}
+        if [str(meta(card)["pr"]), *stack_of(card)] != [str(lowest.pr["number"]), *rest]:
+            fields = {"pr": lowest.pr["number"], "stack": " ".join(rest) or None}
+        # one that is merged and waits for QA is still `open` here
+        ready = any(one.state == "open" and (one.pr["state"] == "MERGED" or not one.pr["isDraft"]) for one in left)
+        status = []
+        if ready or lowest.state != "open":
+            status = ["--status", "in_review"]
+            fields |= {"drafts": None, "from": None, "review": lowest.label if left else "unmerged"}
+        if fields:
+            log(f"{card['id']}: {'moved to In review' if status else 'still only drafts'}, #{lowest.pr['number']} on GitHub: {fields}")
+            self.update(card, *status, **fields)
+
+    def next_of_stack(self, card, found):
+        """The pull request of the card is done and the next one takes its place, without anything of the branch before."""
+        branch, base, rest = meta(card).get("branch"), meta(card).get("base"), stack_of(card)
+        if branch and found.state == "merged":  # GitHub does this only when the merged branch is deleted
+            for number in rest:
+                pr = own_pull_request({"metadata": {"pr": number}}, card["repo"])
+                if pr and pr["state"] == "OPEN" and pr["baseRefName"] == branch:
+                    self.set_base(card, pr, base)
+        log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
+        old = ("look", "worktree", "branch", "base", "adopted", "round", "reviewed", "unreviewed", "merged", "fixes")
+        self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, **dict.fromkeys(old))
+        self.poll_at = time.time()
+
+    def remove_merged(self, card, pr):
+        """Removes the worktree of a merged card. False when it has work that was not merged."""
         folder = meta(card).get("worktree")
         if folder and Path(folder).is_dir():
             if git(folder, "status", "--porcelain") or not holds(pr, folder, meta(card)["base"]):
                 return False
             sh("wt", "-C", folder, "remove", "--foreground")
+        return True
+
+    def close_merged(self, card, pr):
+        """Closes the card, unless its worktree has work that was not merged."""
+        if not self.remove_merged(card, pr):
+            return False
         log(f"{card['id']}: #{pr['number']} is merged")
         # `bd` counts dropped and todo tasks as open
-        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look")))
+        self.update(card, "--status", "closed", "--force", **dict.fromkeys(("worktree", "auto", "deploy", "review", "look", "drafts")))
         self.tell_finished(card)
         return True
 
@@ -1927,6 +2148,14 @@ class Dispatcher:
     def halt(self):
         """Puts every running worker away for a pause and returns what went wrong. A worker whose turn has just ended is
         left out: its answer is handled after the pause."""
+        halted, errors = self.stop_all("Everything was paused and goes on now. Your work so far is committed; go on.", "everything is paused")
+        # so that after the pause no other service gives its place to something new
+        self.wait_for_place(None if limited(PROFILE) else min(halted, key=self.urgency, default=None))
+        return errors
+
+    def stop_all(self, why, reason):
+        """Puts every running worker away, to be woken first and with `why`. Returns the wakes this and earlier stops left,
+        and what went wrong."""
         self.halting = False  # first: a pause that arrives meanwhile sets it again
         self.still.clear()
         self.workers.stop_running()
@@ -1941,18 +2170,67 @@ class Dispatcher:
             for issue in issues:
                 try:
                     if meta(issue)["state"] == "running" and meta(issue)["worker"] not in self.ended:
-                        self.pause(issue, "Everything was paused and goes on now. Your work so far is committed; go on.", "paused", halted=meta(issue)["since"])
-                        log(f"{issue['id']}: stopped, everything is paused")
+                        self.pause(issue, why, "paused", halted=meta(issue)["since"])
+                        log(f"{issue['id']}: stopped, {reason}")
                     if "halted" in meta(issue):
                         halted.append({"issue": issue, "wake": True})
                 except (CommandError, RuntimeError) as error:
                     errors.append(f"{issue['id']}: {error}")
-        # so that after the pause no other service gives its place to something new
-        self.wait_for_place(min(halted, key=self.urgency, default=None))
         for error in errors:
             log(error)
         self.halting = self.halting or bool(errors)
-        return errors
+        return halted, errors
+
+    def watch_limit(self):
+        """Has a thread ask for the usage when a worker is refused, and look for a new login while the profile is at its
+        limit. Without one of these nobody asks."""
+        if self.asking or time.time() < self.ask_at:
+            return
+        if limited(PROFILE):
+            look = self.look_for_login
+        elif any(refused(transcript_of(worker)) for worker in self.workers.busy()):
+            look = self.look_for_limit
+        else:
+            return
+
+        def run():
+            try:
+                look()
+            except Exception as error:
+                log(f"the usage limit is not known: {error!r}")
+            finally:
+                # after its end a refused worker counts at once
+                self.ask_at = min(time.time() + LIMIT_POLL, limited(PROFILE) or float("inf"))
+                self.asking = False
+
+        self.asking = True
+        threading.Thread(target=run, daemon=True).start()
+
+    def look_for_limit(self):
+        until = limit_until(usage(PROFILE))
+        if until and until > time.time() + LIMIT_MINUTES * 60:
+            (STATES / PROFILE / "logins").unlink(missing_ok=True)
+            self.change_limit(until)
+            self.keep_logins(logins(PROFILE))
+
+    def look_for_login(self):
+        now = logins(PROFILE)
+        path = STATES / PROFILE / "logins"
+        if not path.exists():
+            self.keep_logins(now)
+        elif now != path.read_text():
+            until = limit_until(usage(PROFILE))
+            if limited(PROFILE):  # else the user ended it meanwhile
+                self.change_limit(until)
+            self.keep_logins(now)
+
+    def keep_logins(self, text):
+        write_whole(STATES / PROFILE / "logins", text)
+
+    def change_limit(self, until):
+        log(f"at the usage limit until {day_and_time(until)}" if until else "the usage limit is over")
+        set_limit(PROFILE, until)
+        self.events.put(None)
 
     def rest(self):
         """Ended subagents keep their memory until the session restarts, so it restarts when nothing runs."""
@@ -2010,6 +2288,7 @@ class Dispatcher:
             i for i in issues.values()
             if (i["status"] == "in_review" or in_round(i)) and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
         ]
+        self.drafts += [i for i in issues.values() if i["status"] == "deferred" and "drafts" in meta(i) and on_github(row) and owner(i, row) == PROFILE]
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
         waiting = self.to_study(issues, family, row)
         still = []
@@ -2032,7 +2311,7 @@ class Dispatcher:
                 self.still.pop(epic["id"], None)
             else:
                 still.append(epic)
-        if still:
+        if still and not limited(PROFILE):
             self.report_stuck(still, query("list", "--all"), ready)
         return waiting
 
@@ -2294,7 +2573,7 @@ class Dispatcher:
             state = meta(task).get("state")
             free = state is None or can_go_on(task, known)
             if state == "waiting" and not free:
-                limit = float(meta(task)["since"]) + HOUR
+                limit = float(meta(task)["since"]) + KEEP_WORKTREE
                 if time.time() < limit:
                     self.look_again(limit)
                 else:
@@ -2325,7 +2604,8 @@ class Dispatcher:
         if put_off and m["state"] == "parked":
             return
         others = [c for c in children if c is not task and "parallel" not in labels(c)]
-        if "parallel" in labels(task) or all(meta(c).get("state") not in HOLDS for c in others):  # else the changes are another worker's
+        # else the changes are another worker's, or the user's
+        if "parallel" in labels(task) or (not unchecked(epic) and all(meta(c).get("state") not in HOLDS for c in others)):
             self.save_work(self.folder(epic, task), task["title"])
         if put_off:
             self.update(task, state="parked", since=int(time.time()))
@@ -2346,7 +2626,7 @@ class Dispatcher:
             left = dict.fromkeys(("state", "since", "together", "pair_pane", "done"))
             if git(folder, "rev-parse", "HEAD") == m["together"]:
                 log(f"{epic['id']}: nothing changed together")
-                return self.update(epic, "--status", "in_review", **left)
+                return self.update(epic, "--status", "in_review", round=None, **left)
             title, _, text = m["done"].partition("\n")
             commits = git(folder, "log", "--reverse", "--format=- %h %s", f"{m['together']}..HEAD")
             text = f"{text.strip()}\n\nCommits:\n{commits}".strip()
@@ -2377,6 +2657,9 @@ class Dispatcher:
         role = role_of(issue)
         if taken_back(issue) and role == "worker":
             self.update(issue, state="waiting", since=int(time.time()))
+        elif about != key and limited(PROFILE):
+            self.workers.jobs.pop(meta(issue)["worker"], None)  # there is no turn to stop
+            self.pause(issue, "Your profile was at its usage limit and goes on now. Look at what is done and finish the rest.", "paused", halted=meta(issue)["since"])
         elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
         elif role == "preparer":
@@ -2553,6 +2836,8 @@ class Dispatcher:
     def pause(self, issue, why="You were paused for something urgent. Your work so far is committed; go on.", state="parked", **fields):
         if meta(issue)["state"] == "running" and meta(issue)["worker"] in self.workers.jobs:
             self.workers.stop(meta(issue)["worker"])
+        if "worker" in meta(issue):
+            stop_processes(meta(issue)["worker"])
         if role_of(issue) == "worker":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
         elif role_of(issue) == "preparer":
@@ -2565,8 +2850,13 @@ class Dispatcher:
 
     def start(self, epic, issue, wake):
         role = role_of(issue)
-        folder = self.folder_to_read(epic) if role == "preparer" else self.folder(epic, issue)
-        if paused():
+        if role == "preparer":
+            folder = self.folder_to_read(epic)
+        else:
+            if unchecked(epic):
+                self.folder_of_pull_request(epic)
+            folder = self.folder(epic, issue)
+        if paused() or limited(PROFILE):
             return
         m = meta(issue)
         claim = ["--claim"] if role == "worker" else []  # with the state in one command: a claimed task without one is never started
@@ -2588,6 +2878,11 @@ class Dispatcher:
         level = int(m.get("level", 0))
         kind = {"worker": "Task", "feature-reviewer": "Epic", "preparer": "Card"}[role]
         text = f"Worktree: {folder}\n{kind}: {issue['id']}"
+        if "adopted" in meta(epic) and role != "preparer":
+            text += (
+                f"\nThis feature changes the pull request #{meta(epic)['pr']}, from the branch {meta(epic)['branch']} into {meta(epic)['base']}. "
+                "Its commits go to that branch, and its worker updates the body of that pull request. Open another one only when the task says so."
+            )
         if "below" in meta(epic) and role != "preparer":
             base = meta(epic)["base"]
             text += (
@@ -2618,12 +2913,9 @@ class Dispatcher:
         owner = issue if alone else epic
         if folder := worktree_of(owner, epic["repo"]):
             return folder
-        checkout = epic["repo"]["checkout"]
-        if not checkout:
-            raise CommandError(f"the list {epic['list']} has no checkout on this machine")
-        remote = "origin" in git(checkout, "remote").split()
-        if remote:
-            git(checkout, "fetch", "--quiet", "origin")
+        if not alone and "pr" in meta(epic) and "branch" not in meta(epic):
+            return self.folder_of_pull_request(epic)
+        checkout, remote = self.fetched_checkout(epic)
         stacked = {}
         if alone:
             self.folder(epic)
@@ -2654,6 +2946,48 @@ class Dispatcher:
             raise CommandError(f"the list {card['list']} has no checkout on this machine")
         return folder
 
+    def fetched_checkout(self, epic):
+        """The checkout of the repo, and whether it has a remote."""
+        checkout = epic["repo"]["checkout"]
+        if not checkout:
+            raise CommandError(f"the list {epic['list']} has no checkout on this machine")
+        remote = "origin" in git(checkout, "remote").split()
+        if remote:
+            git(checkout, "fetch", "--quiet", "origin")
+        return checkout, remote
+
+    def folder_of_pull_request(self, epic):
+        """The worktree of the branch of a pull request that was there before the card, up to date with GitHub; every round
+        of changes begins here. What the user has there and GitHub does not is never touched."""
+        checkout, _ = self.fetched_checkout(epic)
+        number = meta(epic)["pr"]
+        pr = json.loads(sh("gh", "pr", "view", str(number), "-R", epic["repo"]["source"], "--json", "state,headRefName,baseRefName,isCrossRepository"))
+        branch = pr["headRefName"]
+        if pr["state"] != "OPEN":
+            raise CommandError(f"#{number} is {pr['state'].lower()}, so no changes can go into it")
+        if pr["isCrossRepository"]:
+            raise CommandError(f"#{number} comes from a fork, and the dispatcher only works on branches of {epic['repo']['source']}")
+        if branch == self.main_branch(checkout):
+            raise CommandError(f"#{number} comes from {branch}, the main branch, which no worker may change")
+        theirs, ours = f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"
+        if not git(checkout, "for-each-ref", ours):
+            git(checkout, "branch", "--quiet", "--track", branch, theirs)
+        folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", ours)
+        if folder and Path(folder).resolve() == Path(checkout).resolve():
+            raise CommandError(f"the branch {branch} of #{number} is checked out in {folder}, which no worker may use; switch that to another branch")
+        if folder and Path(folder).is_dir() and git(folder, "status", "--porcelain"):
+            raise CommandError(f"{folder} has changes that are not committed; commit and push them, or remove them, before a worker changes #{number}")
+        pushed = has_commit(checkout, theirs, ours)
+        if not pushed and meta(epic).get("round") != "again":  # else the workers of the round made commits before it was taken back
+            raise CommandError(f"the branch {branch} in {folder or checkout} has commits that are not on GitHub; push them, or remove them, before a worker changes #{number}")
+        if not folder or not Path(folder).is_dir():
+            sh("wt", "-C", checkout, "switch", branch, "--no-cd", "--yes")
+            folder = git(checkout, "for-each-ref", "--format=%(worktreepath)", ours)
+        if pushed:
+            git(folder, "merge", "--quiet", "--ff-only", theirs)
+        self.update(epic, worktree=folder, branch=branch, base=pr["baseRefName"], adopted=1, round="on")
+        return folder
+
     def main_branch(self, checkout):
         return sh("wt", "-C", checkout, "config", "state", "default-branch").strip()
 
@@ -2677,6 +3011,8 @@ class Dispatcher:
             and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
         }
         below = max(fit, key=lambda key: len(fit.keys() & underneath(fit[key], known)), default=None)
+        if "pr" in meta(epic):  # its branch is there already, and built on something else
+            below = None
         if below != meta(epic).get("below"):
             self.update(epic, below=below)
 
@@ -2699,7 +3035,9 @@ class Dispatcher:
             self.look_again(retry_at)
             return False
         try:
-            if below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
+            if below["status"] != "gone" and meta(below).get("branch") != meta(epic)["base"]:  # that card went on to the next of its stack
+                good = self.leave_merged(epic, children, self.before_next(epic, below))
+            elif below["status"] == "closed" or (below["status"] == "in_review" and "merged" in meta(below)):
                 good = self.leave_merged(epic, children, below)
             elif not needed:
                 good = self.leave_unmerged(epic, children, below)
@@ -2718,6 +3056,12 @@ class Dispatcher:
                 question = bd(epic["list"], "create", f"Could not follow {below['title']}", "--parent", epic["id"], "--status", "mine", "--description", about, "--silent")
                 self.update(epic, below_ask=question.strip())
             return False
+
+    def before_next(self, epic, below):
+        """The card below as it was while its pull request was the one that this card is built on."""
+        was = {"branch": meta(epic)["base"]}
+        pr = own_pull_request({"metadata": was}, below["repo"])
+        return below | {"metadata": was | {"base": pr["baseRefName"] if pr else self.main_branch(epic["repo"]["checkout"])}}
 
     def new_version(self, epic, children, below):
         """A task for what the card below got since."""
@@ -2825,6 +3169,8 @@ class Dispatcher:
     # ------------------------------------------------ review and finish
 
     def complete(self, epic, children):
+        if "branch" not in meta(epic) or unchecked(epic):  # start() makes or checks the worktree, and an error there becomes a question on the card
+            return [self.job(epic, epic)]
         folder = self.folder(epic)
         for task in children:
             if task["status"] == "closed" and "parallel" in labels(task) and "worktree" in meta(task) and "merged" not in meta(task):
@@ -2912,6 +3258,10 @@ class Dispatcher:
 
         if "merged" not in meta(epic):
             pr = own_pull_request(epic, epic["repo"])
+            if pr and "adopted" in meta(epic) and pr["baseRefName"] != base:
+                base = pr["baseRefName"]
+                self.update(epic, base=base)
+                git(folder, "fetch", "--quiet", "origin", base)
             merged = pr is not None and pr["state"] == "MERGED"
             if not git(folder, "log", "--oneline", f"origin/{base}..HEAD") and not (merged and holds(pr, folder, base)):
                 return self.to_review(epic)
@@ -2941,6 +3291,9 @@ class Dispatcher:
             return self.update(epic, merged=None)  # work of a task added since the merge: it gets its own review and pull request
         if settings_of(epic["list"]).get("qa"):  # follow_pull_request() closes it when QA passed
             return self.to_review(epic, review="QA")
+        if stack_of(epic):  # follow_pull_request() goes on to the next one
+            self.poll_at = 0
+            return self.to_review(epic, auto=None, deploy=None)
         sh("wt", "-C", folder, "remove", "--foreground")
         # `bd` counts dropped and todo tasks as open; a task added during the removal must still stop this
         force = ["--force"] if finished(self.tasks(epic)) else []
@@ -2951,7 +3304,7 @@ class Dispatcher:
         that are left."""
         now = self.fresh(epic)
         if released(now) and meta(now)["go"] == meta(epic)["go"] and (unfinished or finished(self.tasks(epic))):
-            self.update(epic, "--status", "in_review", **fields)
+            self.update(epic, "--status", "in_review", round=None, **fields)
 
     def merge(self, epic, folder, children, branch, base):
         git(folder, "fetch", "--quiet", "origin")
@@ -3113,29 +3466,31 @@ class Workers:
         if job := self.jobs.pop(worker, None):  # None: another thread was faster
             self.write(f"proc://{job}/kill", "")
 
-    def stop_running(self):
-        """Every worker in the middle of a turn. Also called outside the loop's thread."""
+    def busy(self):
+        """Every worker in the middle of a turn."""
         for worker, job in list(self.jobs.items()):
             try:
                 self.wait([job], timeout=0)
             except TimeoutError:
-                try:
-                    self.stop(worker)
-                except RuntimeError as error:
-                    log(f"{worker}: not stopped: {error}")
+                yield worker
             except RuntimeError:
                 pass  # its turn has ended with an error
 
+    def stop_running(self):
+        """Also called outside the loop's thread."""
+        for worker in self.busy():
+            try:
+                self.stop(worker)
+            except RuntimeError as error:
+                log(f"{worker}: not stopped: {error}")
+
     def own_job(self, worker):
         """For a worker of any service: true while it sits in a command or a wait of more than a minute, such as its test run."""
-        transcript = next(STATES.glob(f"*/sessions/*/{worker}.jsonl"), None)
+        transcript = transcript_of(worker)
         if transcript is None:
             return False
-        with transcript.open("rb") as file:
-            file.seek(max(0, file.seek(0, os.SEEK_END) - 256 * 1024))
-            lines = file.read().split(b"\n")[1:]
         open_calls = {}
-        for line in lines:
+        for line in last_lines(transcript):
             if b'"tool_execution_start"' in line:
                 call = json.loads(line)["data"]
                 open_calls[call["toolCallId"]] = call
@@ -3146,7 +3501,7 @@ class Workers:
 
 
 def serve(agent, wait, write, tool):
-    """The loop. Called once by the model of the session, in a cell that never ends."""
+    """The loop. Called once by the session (./loop-model.ts), in a cell that never ends."""
     global heartbeat
     os.environ["DISPATCHER"] = PROFILE  # the bd hooks ring only the other dispatchers for its own changes
     workers = Workers(agent, wait, write, tool)
@@ -3227,8 +3582,8 @@ def command():
             return adopt(words)
         case ["pause"]:
             return pause_command()
-        case ["resume"]:
-            return resume_command()
+        case ["resume", *profile] if len(profile) < 2:
+            return resume_command(*profile)
         case ["workers", *number] if len(number) < 2:
             return workers_command(number[0] if number else None)
         case ["ring"]:

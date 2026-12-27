@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from isolate import isolate
+
 HERE = Path(__file__).resolve().parent
-if "THROWAWAY" not in os.environ:
-    throwaway = str(HERE.parents[1] / "beads/throwaway.sh")
-    os.execv(throwaway, [throwaway, sys.executable, *sys.orig_argv[1:]])
+isolate()
 os.environ["DISPATCHER_PROFILE"] = "default"
 os.environ["DISPATCHER_MIN_FREE_MB"] = "0"
 sys.path.insert(0, str(HERE.parent))
@@ -261,10 +261,10 @@ class Move(unittest.TestCase):
     def test_a_blocked_question_stays_blocked(self):
         epic, task = self.running()
         bd("dep", "add", task, bd("create", "question", "--parent", epic, "-s", "mine", "--silent"))
-        self.answer(task, "blocked")
         self.ok("move", epic, "blocked", "no", "power")
+        self.answer(task, "blocked")
         self.ok("move", epic, "in_progress")
-        self.assertEqual(status(task), "blocked")
+        self.assertEqual((card(epic)["column"], status(task)), ("blocked", "blocked"))
 
     # ------------------------------------------------ refused moves
 

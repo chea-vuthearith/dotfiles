@@ -43,6 +43,7 @@
         '') {};
 
       omp-agent-src = final.callPackage ({
+        bun,
         omp,
         omp-types,
         runCommand,
@@ -58,7 +59,7 @@
           include = ["./**/*.ts"];
         };
       in
-        runCommand "omp-agent-src" {nativeBuildInputs = [typescript];} ''
+        runCommand "omp-agent-src" {nativeBuildInputs = [bun typescript];} ''
           cp -r --no-preserve=mode ${./omp} src
           cp ${tsconfig} src/tsconfig.json
           ln -s ${omp-types}/node_modules src/node_modules
@@ -67,6 +68,7 @@
             exit 1
           fi
           tsc -p src --pretty false
+          bun src/lib/card-badges.test.ts
           cp -r ${./omp} $out
         '') {};
     })

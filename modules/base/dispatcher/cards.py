@@ -16,15 +16,17 @@ from dispatcher import (
     MOST_WORKERS,
     NOT_NEEDED,
     PROFILES,
-    STATES,
     CommandError,
     Lock,
     auto_of,
     blockers,
+    can_go_on,
     ending,
     go_question,
     held_back,
     labels,
+    limit_text,
+    limits,
     lists,
     max_workers,
     may_approve_itself,
@@ -34,9 +36,12 @@ from dispatcher import (
     pair_lock,
     pair_session,
     paused,
+    released,
     sh,
     start_question,
     steps,
+    transcript_of,
+    waiting_start,
     wanted_profile,
     with_others,
 )
@@ -48,7 +53,12 @@ FEEDBACK = re.compile(r"feedback \d+")  # on a card whose plan answers this roun
 ON_GITHUB = {  # values of `review` that the user has to act on
     "closed": "Closed on GitHub, drop it?",
     "unmerged": "Merged on GitHub without the last work in its worktree: look at what is left",
+    "changes asked": "Changes asked on GitHub: plan the fixes",
+    "ready to merge": "Merge it on GitHub",
 }
+NOT_LABELS = ("closed", "unmerged")  # values of `review` that the card does not also show as a label
+NOT_TOLD = {"mine": "Yours to do", "planned": "Approve the plan"}  # red without a message: he put it there or was told already
+NOT_WORKED_ON = ("todo", "deferred", "closed", "dropped")
 WORKING = ("open", "in_progress", "blocked")
 PUT_AWAY = ("deferred", "dropped")
 
@@ -64,6 +74,7 @@ def board():
         "errors": [{"list": name, "error": error} for name, (_, _, error) in zip(rows, read, strict=True) if error],
         "stopped": stopped(),
         "paused": paused(),  # `paused since TIME`, or None
+        "limits": limits(),
         "workers": {
             "running": sum(running for _, running, _ in read),
             "limit": max_workers(),
@@ -126,10 +137,11 @@ def parent_id(issue):
 def card(name, row, issue, children, known):
     """The card, with its place inside its column."""
     m = meta(issue)
-    place = column(issue, children)
-    red = needs_user(issue, children, place, known)
-    wait = waits(issue, children, place, known)
+    place = column(issue, children, known)
+    own = own_column(issue, place)
     profile = wanted_profile(issue, row)
+    red = needs_user(issue, children, place, known)
+    wait = waits(issue, children, place, known, profile)
     pr = m.get("pr")
     starts = new_tasks(children) if place == "in_review" else []
     auto = None if place in ("closed", "dropped") else auto_of(issue)
@@ -144,13 +156,13 @@ def card(name, row, issue, children, known):
         "from": m.get("from"),
         "red": red,
         "wait": wait,
-        "review": m.get("review") if place == "in_review" and m.get("review") not in ON_GITHUB else None,
+        "review": m.get("review") if place == "in_review" and m.get("review") not in NOT_LABELS else None,
         # to ask before `dispatch go ID --yes QUESTION`
         "go": (start_question(issue, starts) if starts else go_question(name, issue)) if place == "in_review" else None,
         "starts": len(starts),  # new tasks that this go starts, instead of ending the card
         # what `dispatch auto` takes; only `off` where nothing can be allowed any more, but still be taken back
-        "steps": steps(name, row, issue, place) or (["off"] if can_stop else []),
-        "machines": machines(name, row, issue, place),
+        "steps": steps(name, row, issue, own) or (["off"] if can_stop else []),
+        "machines": machines(name, row, issue, own),
         "tags": [label for label in labels(issue) if is_tag(label)],
         "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its round
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
@@ -166,7 +178,7 @@ def card(name, row, issue, children, known):
         "profile": {"name": profile, "override": profile != wanted_profile({}, row)},
         "profiles": PROFILES if issue["issue_type"] == "epic" and name != "personal" else [],  # what it may be set to
     }
-    made["moves"] = moves(made)
+    made["moves"] = moves(made, own)
     return (0 if red else 2 if wait else 1, issue["priority"], issue["created_at"]), made
 
 
@@ -176,7 +188,7 @@ def machines(name, row, issue, place):
     return HOSTS if ships or "deploy" in steps(name, row, issue, place) else ()
 
 
-def column(issue, children):
+def column(issue, children, known):
     status = issue["status"]
     if status not in COLUMNS:  # bd's own `pinned` and `hooked`; waits() says so on the card
         return "todo"
@@ -184,7 +196,48 @@ def column(issue, children):
         return status
     if "go" not in meta(issue):
         return "planned"
+    if needs_help(issue, children, known):
+        return "blocked"
     return "in_progress" if "state" in meta(issue) or any(map(started, children)) else "open"
+
+
+def own_column(issue, place):
+    """The column without what holds the card: one that waits for the user is shown in blocked, but nobody moved it there."""
+    return "in_progress" if place == "blocked" != issue["status"] else place
+
+
+def is_running(issues):
+    return any(meta(i).get("state") == "running" for i in issues)
+
+
+def needs_help(issue, children, known):
+    """Whether nothing of the released card runs and all that is left waits for the user or something outside."""
+    m = meta(issue)
+    if "worker" in m or is_running(children):
+        return False
+    under = underneath(issue, known)
+    if (under and known[under[0]]["status"] == "dropped") or any(c["id"] == m.get("below_ask") and c["status"] != "closed" for c in children):
+        return True  # see follow_below() in ./dispatcher.py
+    left = still_needed(children, "open", known)
+    no_start = any(is_lost(need, known) for need in unfinished(issue, known))
+    return bool(left) and all(is_held(task, known, no_start) for task in left)
+
+
+def is_held(task, known, no_start=False):
+    """Whether it can't go on, now or later, without the user or something outside. `no_start`: its card can't start new ones."""
+    if "state" in meta(task) and can_go_on(task, known):
+        return False
+    if no_start or task["status"] not in WORKING:
+        return True
+    needs = unfinished(task, known)
+    if not needs:
+        return task["status"] == "blocked"
+    home = top(task, known)
+    return any(is_lost(need, known) or (top(need, known) == home and is_held(need, known)) for need in needs)
+
+
+def is_lost(need, known):
+    return need["status"] == "mine" or "dropped" in (need["status"], known[top(need, known)]["status"])
 
 
 def started(task):
@@ -243,14 +296,17 @@ def still_needed(children, place, known):
 
 
 def needs_user(issue, children, place, known):
+    """What the user has to do, when the work can't be finished without it. This makes the card red, and nothing else does."""
+    if place in NOT_WORKED_ON:
+        return None
     if place == "planned" and any(map(FEEDBACK.fullmatch, labels(issue))) and not may_approve_itself(issue):
         return "Approve the plan for the feedback"
     asks = ("go" in meta(issue) and place in (*WORKING, "in_review")) or (place == "planned" and may_approve_itself(issue))
-    if asks or (place == "planning" and "round" in meta(issue)):
+    if asks or (place == "planning" and "feedback" in meta(issue)):
         asked = [c["title"] for c in children if c["status"] == "mine" and not unfinished(c, known)]
         if asked:
             return "; ".join(asked)
-    if place not in ("deferred", "closed", "dropped") and (place != "in_review" or "below" in meta(issue)):
+    if place != "in_review" or "below" in meta(issue):
         left = [issue, *still_needed(children, place, known)]
         gone = []
         for other in (other for i in left for other in unfinished(i, known)):
@@ -258,6 +314,8 @@ def needs_user(issue, children, place, known):
             gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
         if gone:
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    if place in NOT_TOLD and not (place == "planned" and may_approve_itself(issue)):
+        return NOT_TOLD[place]
     if place == "in_review" and meta(issue).get("review") in ON_GITHUB:
         return ON_GITHUB[meta(issue)["review"]]
     if place == "in_review" and "review" not in meta(issue):
@@ -268,7 +326,7 @@ def needs_user(issue, children, place, known):
     return None
 
 
-def waits(issue, children, place, known):
+def waits(issue, children, place, known, profile):
     if place in ("in_review", "closed", "dropped"):
         return None
     reasons = []
@@ -291,7 +349,14 @@ def waits(issue, children, place, known):
         needed.append(below)  # it is merged after that one
     if needed:
         reasons.append("waits for " + ", ".join(dict.fromkeys(other["title"] for other in needed)))
-    return "; ".join(reasons) or ("blocked, no reason noted" if place == "blocked" else None)
+    if place in ("open", "in_progress") and released(issue) and meta(issue).get("state") != "together" and not is_running([issue, *children]):
+        if limit := limit_text(profile):
+            reasons.append(f"waits for {limit}")
+        elif not reasons and (still_needed(children, place, known) or "reviewed" not in meta(issue)) and waiting_start(profile):
+            reasons += {"place": ["waits for a free place"], "memory": ["waits for free memory"]}.get(held_back(), [])
+    if place == "blocked" and not reasons:
+        return "blocked, no reason noted" if issue["status"] == "blocked" else "waits for your answer"
+    return "; ".join(reasons) or None
 
 
 def reason(issue):
@@ -329,12 +394,12 @@ def agent(issues):
     if m.get("state") == "together":
         transcript = pair_session(issue)
         return {"name": "you + worker", "state": "together", "transcript": transcript and str(transcript)}
-    transcript = next(STATES.glob(f"*/sessions/*/{m['worker']}.jsonl"), None)
+    transcript = transcript_of(m["worker"])
     return {"name": m["worker"], "state": m.get("state"), "transcript": transcript and str(transcript)}
 
 
-def moves(card):
-    """Where the user may put the card, and what that does."""
+def moves(card, own=None):
+    """Where the user may put the card, and what that does. `own`: its own_column(), when that is another one."""
     place = card["column"]
     if place == "closed":
         return []
@@ -342,7 +407,7 @@ def moves(card):
         "mine": {"closed": "finished"},
         "planned": {"open": "approve, a worker may start"},
         "in_progress": {"blocked": "something outside holds it"},
-        "blocked": {"in_progress": "nothing holds it any more"},
+        "blocked": {"in_progress": "nothing holds it any more"} if own in (None, place) else {},
     }.get(place, {})
     if place in ("deferred", "dropped"):
         back = card["from"] or ("planned" if card["tasks"] else "todo")

@@ -8,7 +8,7 @@ from typing import NamedTuple
 from dispatcher import OWNER, QUIET, CommandError, bd, bd_json, closed_by_drop, merges, meta, metadata, settings_of, sh, stack_of
 
 PULL_REQUEST = """
-  number state isDraft reviewDecision headRefOid
+  number state isDraft reviewDecision headRefOid baseRefName
   labels(first: 50) { nodes { name } }
   latestOpinionatedReviews(first: 50) { nodes { state author { login __typename } } }
   reviewRequests(first: 50) { nodes { requestedReviewer { ... on User { login } } } }
@@ -33,7 +33,7 @@ OPEN_ONES = f"""
     search(type: ISSUE, first: 50, query: $search, after: $after) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{ ... on PullRequest {{
-        title url baseRefName headRefName isCrossRepository author {{ login }}
+        title url headRefName isCrossRepository author {{ login }}
         repository {{ nameWithOwner defaultBranchRef {{ name }} }} {PULL_REQUEST}
       }} }}
     }}
@@ -58,16 +58,16 @@ class News(NamedTuple):
 
 
 def poll(cards):
-    """Asks for the pull requests of all cards in one request: id of the card -> Found. One that GitHub does not show is
-    left out."""
+    """Asks for the pull requests of all cards in one request: id of the card -> what was found of its own one, and for a
+    card in Deferred also of the rest of its stack. A card with one that GitHub does not show is left out."""
     if not cards:
         return {}
+    wanted = [(card, int(number)) for card in cards for number in (meta(card)["pr"], *(stack_of(card) if card["status"] == "deferred" else ()))]
     asked = []
-    for at, card in enumerate(cards):
+    for at, (card, number) in enumerate(wanted):
         owner, name = card["repo"]["source"].split("/")
-        asked.append(
-            f"c{at}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ pullRequest(number: {int(meta(card)['pr'])}) {{ {PULL_REQUEST} {NEWS} }} }}"
-        )
+        fields = PULL_REQUEST if card["status"] == "deferred" else f"{PULL_REQUEST} {NEWS}"
+        asked.append(f"c{at}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ pullRequest(number: {number}) {{ {fields} }} }}")
     problem = "no answer"
     try:
         out = sh("gh", "api", "graphql", "-f", f"query=query {{ {' '.join(asked)} }}", timeout=30)
@@ -75,10 +75,12 @@ def poll(cards):
         out, problem = error.out, str(error)[-500:]
     try:
         data = json.loads(out)["data"]
-        prs = {card["id"]: (data[f"c{at}"] or {}).get("pullRequest") for at, card in enumerate(cards)}
+        prs = {card["id"]: [] for card in cards}
+        for at, (card, _) in enumerate(wanted):
+            prs[card["id"]].append((data[f"c{at}"] or {}).get("pullRequest"))
     except (ValueError, KeyError, TypeError) as error:
         raise CommandError(f"GitHub: {problem}") from error
-    return {card["id"]: read(card, prs[card["id"]]) for card in cards if prs[card["id"]]}
+    return {card["id"]: [read(card, pr, only_label=card["status"] == "deferred") for pr in prs[card["id"]]] for card in cards if all(prs[card["id"]])}
 
 
 def read(card, pr, only_label=False):
@@ -196,7 +198,7 @@ class Adopted(NamedTuple):
         column = self.column()
         fields = {key: value for key, value in self.fields.items() if value is not None}
         if column == "deferred":
-            fields["from"] = "in_review"  # where it goes when he takes it up again
+            fields |= {"from": "in_review", "drafts": 1}  # `from`: where it goes when he takes it up again
         elif label := read({"list": self.list}, self.prs[0], only_label=True).label:
             fields["review"] = label
         many = f" (stack of {len(self.prs)})" if len(self.prs) > 1 else ""
@@ -238,7 +240,7 @@ def missing(name, prs):
         if "branch" in m:
             if issue["status"] != "closed":
                 branches.add(m["branch"])
-        elif issue["status"] not in ("closed", "dropped"):
+        if ("branch" not in m or "adopted" in m) and issue["status"] not in ("closed", "dropped"):
             joinable |= dict.fromkeys(own, issue)
     new = {str(pr["number"]) for pr in prs if str(pr["number"]) not in numbers and (pr["isCrossRepository"] or pr["headRefName"] not in branches)}
     # one that the dispatcher built is a card of its own and splits the stack
@@ -252,7 +254,8 @@ def missing(name, prs):
         for pr, below in stack:
             if (key := str(pr["number"])) in new:
                 there = [order.index(str(other["number"])) for other, _ in stack if str(other["number"]) in order]
-                order.insert(order.index(below) + 1 if below in order else min(there, default=0), key)
+                lowest = 1 if card and "branch" in meta(card) else 0  # the one that is worked on stays the card's own
+                order.insert(order.index(below) + 1 if below in order else max(min(there, default=0), lowest), key)
         found.append(Adopted(name, card, fresh, {"pr": int(order[0]), "stack": " ".join(order[1:]) or None}))
     return found
 

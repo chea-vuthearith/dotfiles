@@ -17,20 +17,32 @@ local function show(cx: WindowCx, pane: PaneInfo)
 	cx.layout:focus(pane.pane)
 end
 
+-- `card`: the one to open on it.
+local function open_board(cx: WindowCx, card: string?): boolean
+	for _, pane in cx.session:panes() do
+		if pane.block == BLOCK and not pane.parked then
+			show(cx, pane)
+			for _, host in cx.hosts:list() do
+				if card and table.find(host.panes, pane.pane) then
+					cx.hosts:send(host.id, { show = card, pane = pane.pane % HOST_IDS }):next(function() end)
+				end
+			end
+			return true
+		end
+	end
+	if not cx:new_block(BLOCK, if card then { card } else nil, "tab") then
+		cx:toast("error", "This machine has no board")
+		return false
+	end
+	return true
+end
+
 tern.command({
 	id = "open",
 	title = "Open the board",
 	run = function(cx)
 		local from = cx.session:pane(cx.session:focused() or 0)
-		local open = false
-		for _, pane in cx.session:panes() do
-			if pane.block == BLOCK and not pane.parked and not open then
-				show(cx, pane)
-				open = true
-			end
-		end
-		if not open and not cx:new_block(BLOCK, nil, "tab") then
-			cx:toast("error", "This machine has no board")
+		if not open_board(cx) then
 			return
 		end
 		if from and from.block ~= BLOCK then
@@ -70,6 +82,10 @@ end
 
 tern.route.link(function(link, cx)
 	local what, card, where = string.match(link.url, "^beads%-board:(%l+)/([%w._-]+)/?(.*)$")
+	if what == "show" and card then -- from a badge in a reply of omp (base/ai/omp/extensions/card-badges.ts)
+		open_board(cx, card)
+		return { handled = true }
+	end
 	local board = cx.session:pane(link.pane)
 	if not what or not card or not where or not board or board.block ~= BLOCK then -- also refuses such a link in a terminal
 		return nil
