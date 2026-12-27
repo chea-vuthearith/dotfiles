@@ -434,7 +434,20 @@ More or fewer workers: `+` and `-`, or `dispatch workers 4`. From 1 to 10. With 
 | "Not connected" | The board tries again by itself. Check that the server is on |
 | "Agents are stuck" | Three workers gave up. Read the card, then answer the question with what they should do |
 | "Could not finish" | The merge failed three times. Read the reason, repair it, then `Space x` and `Space g` to try again |
+| "Nothing moves" | No task of the card runs, can start or waits for you. See below |
+| "Could not follow ..." | The card is built on the card it names, and bringing the two together failed three times. Open the card, read the error and repair it, then `Space x` and `Space g` to try again. In In review `Space g` also approves the card. To only try again there: `dispatch answer <question> --skip`, with the id from `dispatch status` |
 | A card "Deploy main to ..." in Mine | See below |
+
+Nothing moves. No agent reads your answer to this question, so change what holds the card first:
+
+1. Open the card with `Enter`. The question lists every task that is left, with its status and what it depends on.
+2. Repair what holds it:
+   - A task of this card is needed but has the status `todo`: `bd @<project> update <task> -s open`.
+   - It waits for another card that is not planned or approved yet: plan and approve that card first, as in [2](#2-plan-a-feature-with-a-planner).
+   - It waits for something that will not be done: `bd @<project> dep remove <task or card> <what it waits for>`.
+   - The question says "does not start": repair the error behind it.
+   - You do not want the card any more: `Space d`. Skip step 3.
+3. Press `Space x`, then `Space g`. This closes the question, and the card goes on. If still nothing moves, the question comes back after about a minute.
 
 A deploy failed. The merge is done, and the deploy is not tried again by itself:
 
