@@ -2907,6 +2907,11 @@ class Dispatcher:
         if has_commit(folder, "HEAD", theirs):
             return True
         try:
+            # What the branch has from the base and the card below has not would count as work of this card
+            for shared in git(folder, "merge-base", "--all", "HEAD", theirs).splitlines():
+                if not has_commit(folder, had, shared):
+                    both = git(folder, "merge-tree", "--write-tree", had, shared)
+                    had = git(folder, "commit-tree", both, "-p", had, "-p", shared, "-m", "merge base")
             tree = git(folder, "merge-tree", "--write-tree", f"--merge-base={had}", "HEAD", theirs)
         except CommandError:  # a conflict
             return False
@@ -2922,8 +2927,9 @@ class Dispatcher:
         self.add_update(
             epic, children, f"Take the work of {below['title']} out of the branch",
             f"This feature was built on {below['id']} and does not depend on it any more, so it may not bring in its work. "
-            f"The commits up to {had} are not of this feature. Put only its own commits on origin/{base}, for example with "
-            f"git rebase --onto origin/{base} {had}, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
+            f"The commits up to {had} and those of origin/{base} are not of this feature. Its own are what "
+            f"git rev-list --reverse --no-merges HEAD --not {had} origin/{base} prints. List them first, then put only these on origin/{base}, "
+            f"for example with git reset --hard origin/{base} and git cherry-pick, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
         )
         self.update(epic, base=base, below=None, below_at=None)
         return False

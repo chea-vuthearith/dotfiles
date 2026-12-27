@@ -347,6 +347,81 @@ class Stack(unittest.TestCase):
         self.assertEqual(self.merges(), branches)
         self.assertEqual((show(second)["status"], self.text(name="merged.txt")), ("closed", "merged"))
 
+    def on_main(self, **files):
+        """Someone else's commit on main; None deletes the file."""
+        dispatcher.git(REPO, "pull", "-q", "--ff-only")
+        for name, text in files.items():
+            path = REPO / f"{name}.txt"
+            path.unlink() if text is None else path.write_text(text)
+            dispatcher.git(REPO, "add", path.name)
+        dispatcher.git(REPO, "commit", "-q", "-m", "work of someone else")
+        dispatcher.git(REPO, "push", "-q", "origin", "main")
+
+    def test_what_main_took_back_stays_gone(self):
+        self.on_main(line="old\n")
+        self.first, _ = self.card("first")
+        self.build(self.first, "first\n")
+        self.on_main(gone="gone\n", line="new\n")
+        second, two = self.begun("second\n", "kept.txt", finish="merge")
+        self.assertTrue((Path(field(second, "worktree")) / "gone.txt").exists())
+        self.to_review(self.first)
+        self.round()
+        self.end(two, "done")
+        self.review(second)
+        self.on_main(gone=None, line="old\n")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual((show(self.first)["status"], show(second)["status"]), ("closed", "closed"))
+        self.assertEqual(self.titled(second, "Update"), [])
+        self.assertEqual((self.text(name="line.txt"), self.text(name="kept.txt")), ("old", "second"))
+        self.assertNotIn("gone.txt", dispatcher.git(REMOTE, "ls-tree", "--name-only", "main").split())
+
+    def test_a_dependency_removed_after_a_newer_main_names_only_its_own_work(self):
+        self.on_main(newer="newer\n")
+        second, two = self.begun("second\n", "own.txt")
+        self.to_review(self.first)
+        self.round()
+        self.end(two, "done")
+        self.to_review(second)
+        for issue in (second, two):
+            bd("dep", "remove", issue, self.first)
+        self.round()
+        [task] = self.titled(second, "Take the work of first")
+        command = show(task)["description"].partition("git rev-list ")[2].partition(" prints")[0]
+        own = dispatcher.git(field(second, "worktree"), "rev-list", *command.split()).split()
+        self.assertEqual([dispatcher.git(REPO, "log", "-1", "--format=%s", commit) for commit in own], ["second"])
+
+    def test_a_conflict_with_a_newer_main_becomes_a_task(self):
+        self.on_main(both="start\n")
+        second, two = self.begun("changed by the second\n", "both.txt", finish="merge")
+        self.to_review(self.first)
+        self.round()
+        self.end(two, "done")
+        self.review(second)
+        self.on_main(both="changed by main\n")
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        [task] = self.titled(second, "Update the branch to main")
+        self.assertEqual((self.running(second), self.text(name="both.txt")), ([task], "changed by main"))
+
+    def test_a_first_card_that_does_not_fit_the_newer_main_becomes_a_task(self):
+        self.on_main(**{self.first: "changed by main\n"})
+        second, _ = self.begun()
+        self.to_review(self.first)
+        self.round()
+        [update] = self.titled(second, "Update to the new version of first")
+        folder = field(second, "worktree")
+        dispatcher.git(folder, "merge", "-q", "-X", "ours", field(self.first, "branch"))
+        self.end(update, "done")
+        self.end(self.running(second)[0], "done")
+        self.to_review(second)
+        self.commit(self.first, "changed by main\n")
+        dispatcher.git(field(self.first, "worktree"), "push", "-q", "origin", field(self.first, "branch"))
+        self.dispatch("go", self.first, "--yes")
+        self.round()
+        self.assertEqual(show(self.first)["status"], "closed")
+        self.assertEqual(len(self.titled(second, "Update the branch to main")), 1)
+
     def test_a_started_card_without_a_pull_request(self):
         second, two = self.begun()
         PRS.write_text(json.dumps([pr for pr in json.loads(PRS.read_text()) if pr["branch"] != field(second, "branch")]))
