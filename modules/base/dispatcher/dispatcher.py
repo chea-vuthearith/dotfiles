@@ -3157,7 +3157,7 @@ class Dispatcher:
         fit = {
             need["id"]: need for need in needs
             if need["status"] == "in_review" and need["issue_type"] == "epic" and need["list"] == epic["list"]
-            and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
+            and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]]) and not stays_local(need)
         }
         below = max(fit, key=lambda key: len(fit.keys() & underneath(fit[key], known)), default=None)
         if "pr" in meta(epic):  # its branch is there already, and built on something else
@@ -3191,7 +3191,8 @@ class Dispatcher:
             elif not needed:
                 good = self.leave_unmerged(epic, children, below)
             else:
-                good = below["status"] != "in_review" or self.new_version(epic, children, below)
+                # a push of this card would bring what the one below has only here to GitHub
+                good = below["status"] != "in_review" or stays_local(below) or self.new_version(epic, children, below)
             self.failed.pop(failing, None)
             return good
         except CommandError as error:
@@ -3228,8 +3229,9 @@ class Dispatcher:
             return True
         self.add_update(
             epic, children, f"Update to the new version of {below['title']}",
-            f"This feature is built on the branch {branch} of {below['id']}, which changed. Merge the local branch {branch} as it is now "
-            f"(git merge {branch}), make this feature work with it and push. If that branch is gone, its card is merged: merge the base branch of this card. {KEEP_BOTH}", head,
+            f"This feature is built on the branch {branch} of {below['id']}, which changed. Merge its commit {head} (git merge {head}), "
+            "make this feature work with it and push. Merge nothing newer from the local branch: that may not be meant for GitHub yet. "
+            f"If that branch is gone, its card is merged: merge the base branch of this card. {KEEP_BOTH}", head,
         )
         return False
 

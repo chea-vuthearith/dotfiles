@@ -336,6 +336,65 @@ class Stack(unittest.TestCase):
         self.round()
         self.assertEqual(show(second)["status"], "in_review")
 
+    # ------------------------------------------------ fixes the user has not looked at
+
+    def local_fix(self):
+        """The first card is back in review with a fix that only its worktree has."""
+        bd("update", self.first, "--set-metadata", "unpushed=look")
+        self.commit(self.first, "first, fixed\n")
+        bd("update", self.first, "--set-metadata", f"reviewed={self.head()}")
+
+    def head(self):
+        return dispatcher.git(REPO, "rev-parse", field(self.first, "branch"))
+
+    def approve_fix(self):
+        self.dispatch("go", self.first, "--yes", self.shown(self.first)["go"])
+        self.round()
+        self.assertEqual((show(self.first)["status"], field(self.first, "unpushed")), ("in_review", None))
+        self.assertEqual(self.text(field(self.first, "branch")), "first, fixed")
+
+    def test_local_fixes_do_not_reach_a_second_card_in_review(self):
+        second, _ = self.stacked()
+        self.build(second, "second\n", "second.txt")
+        self.to_review(second)
+        self.local_fix()
+        self.round()
+        self.assertEqual((self.titled(second, "Update to"), show(second)["status"]), ([], "in_review"))
+        self.approve_fix()
+        [update] = self.titled(second, "Update to the new version of first")
+        self.assertEqual(self.running(second), [update])
+
+    def test_an_update_brings_only_the_commit_it_was_made_for(self):
+        second, _ = self.stacked()
+        self.build(second, "second\n", "second.txt")
+        self.to_review(second)
+        self.change_first("first, changed\n")
+        self.round()
+        pushed = self.head()
+        [update] = self.titled(second, "Update to the new version of first")
+        self.local_fix()
+        self.assertIn(f"git merge {pushed}", show(update)["description"])
+        dispatcher.git(field(second, "worktree"), "merge", "-q", pushed)
+        self.end(update, "done")
+        self.to_review(second)
+        self.round()
+        self.assertEqual(self.titled(second, "Update to"), [update])
+
+    def test_a_second_card_does_not_start_from_local_fixes(self):
+        self.to_review(self.first)
+        self.local_fix()
+        second, [task] = self.card("second", self.first)
+        self.round()
+        self.loop.still = {key: (facts, 0) for key, (facts, _) in self.loop.still.items()}
+        self.round()
+        self.assertEqual((self.running(second), field(second, "branch"), self.titled(second, "Nothing moves")), ([], None, []))
+        shown = self.shown(second)
+        self.assertIn("waits for first", shown["wait"])
+        self.assertIsNone(shown["red"])
+        self.approve_fix()
+        self.assertEqual(self.running(second), [task])
+        self.assertEqual(field(second, "below_at"), self.head())
+
     # ------------------------------------------------ merge order
 
     def test_the_second_is_merged_after_the_first(self):
