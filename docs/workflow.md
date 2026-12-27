@@ -316,13 +316,13 @@ Open pull requests that have no card:
 
 Use it when one card needs the work of another.
 
-1. Tell the planner, or run `bd dep add <later card> <earlier card>`.
+1. Tell the planner, or run `bd @<project> dep add <later card> <earlier card>`. `<project>` is the project of the later card, also when the earlier card is in another one.
 2. The later card says "waits for" and the name of the other card. `gd` jumps to that card, `ctrl+o` comes back.
 3. In the same repo, the later card starts when the earlier one is in In review. It is built on top of that branch and is merged after it. In another repo it starts when the earlier one is closed.
 
 If you approve the later card first, its question says it is merged as soon as the earlier one is.
 
-If you drop the earlier card, the later one turns red. Drop it too, or remove the link: `bd dep remove <later card> <earlier card>`.
+If you drop the earlier card, the later one turns red. Drop it too, or remove the link: `bd @<project> dep remove <later card> <earlier card>`, again with the project of the later card.
 
 ## 11. Mine, Blocked, Deferred, Dropped, and undo
 
@@ -414,7 +414,7 @@ A Telegram message when the card is finished: `bd @<project> label add <card> no
 
 To make a card urgent, change its tasks. The same commands on the card itself do not reach them.
 
-1. `bd @<project> children <card>` shows the card on the first line and its tasks below it. Do the next steps for each task that has not started (`○`).
+1. `bd @<project> children <card>` shows the card on the first line and its tasks below it. Do the next steps for each task that has not started. Its sign is `◇` in a card in Planned and `○` in a released card.
 2. Only if it cannot wait for a free place: `bd @<project> label add <task> now`. It then takes a place at once and pauses another worker for it.
 3. `bd @<project> update <task> -p 0`. Without the label it takes the next free place.
 
@@ -570,8 +570,9 @@ Commands:
 | `dispatch pause`, `dispatch resume` | stop all workers, go on |
 | `bd lists` | the projects |
 | `bd search <words>` | find a card in this repo |
-| `bd show <card>` | everything about a card |
-| `bd dep add <later> <earlier>` | let a card wait for another |
+| `bd @<project> show <card>` | everything about a card |
+| `bd @<project> dep add <later card> <earlier card>` | let a card wait for another; the project is that of the later card |
+| `bd @<project> dep remove <later card> <earlier card>` | remove that link |
 
 ## Not there yet
 
