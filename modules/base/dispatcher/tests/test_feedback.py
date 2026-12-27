@@ -316,6 +316,46 @@ class Feedback(unittest.TestCase):
         dispatcher.answer(question, ["--skip"])
         self.assertTrue(next(i for i in self.shown(card)["items"] if i["id"] == question)["skip"])
 
+    def answered_too_early(self, **verdicts):
+        """He answers and skips while the preparer runs, before it wrote a verdict."""
+        card = self.card()
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="b0", inside=["mine", "left"])]))
+        self.loop.round()
+        ids = {title: piece["id"] for title, piece in self.pieces(card).items()}
+        dispatcher.answer(ids["mine"], ["my words"])
+        dispatcher.answer(ids["left"], ["--skip"])
+        self.assertEqual(self.place(card)[:2], ("planning", None))
+        self.study(card, **verdicts)
+        self.end(card)
+        self.assertEqual((self.place(card)[:2], self.workers.woken), (("planned", "Approve the plan for the feedback"), []))
+        items = {i["id"]: i for i in self.shown(card)["items"]}
+        self.assertEqual((items[ids["mine"]]["answer"], items[ids["mine"]]["skip"]), ("my words", False))
+        self.assertTrue(items[ids["left"]]["skip"])
+        return card, ids
+
+    def test_an_answer_before_the_verdict_is_the_plan(self):
+        card, ids = self.answered_too_early()
+        dispatcher.answer(ids["left"], ["do it after all"])
+        dispatcher.go(card, None, yes=True)
+        self.assertEqual({title: piece["status"] for title, piece in self.pieces(card).items()}, dict.fromkeys(("b0", "mine", "left"), "open"))
+
+    def test_an_answer_before_the_verdict_is_the_reply(self):
+        card, ids = self.answered_too_early(mine="disagree")
+        dispatcher.go(card, None, yes=True)
+        self.assertEqual({title: piece["status"] for title, piece in self.pieces(card).items()}, {"b0": "open", "mine": "closed", "left": "closed"})
+        self.assertEqual(show(ids["mine"])["metadata"]["reply"], "my words")
+        self.assertNotIn("reply", show(ids["left"])["metadata"])
+
+    def test_an_early_answer_is_not_taken_off_the_list(self):
+        card = self.card()
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="b0")]))
+        self.loop.round()
+        piece = self.pieces(card)["b0"]["id"]
+        dispatcher.answer(piece, ["my words"])
+        for verdict in ("nothing", "question"):
+            self.assertIn("failed", self.call("card", card=card, action="verdict", id=piece, verdict=verdict, text="x", why="y"))
+        self.assertEqual((show(piece)["status"], show(piece)["metadata"]["answer"]), ("planned", "my words"))
+
     def test_auto_waits_for_the_answer_in_planning(self):
         card, question = self.round_with_question(auto="approve")
         self.assertEqual(self.place(card)[:2], ("planning", "why so"))

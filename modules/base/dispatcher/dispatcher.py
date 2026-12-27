@@ -3027,8 +3027,9 @@ class Dispatcher:
                 f"its pull request goes into that (gh pr create --base {base}) and has nothing of that card. "
                 "What depends on that card can start and end now; `bd close` takes such a task with --force."
             )
-        if "feedback" in labels(issue) and m.get("verdict") == "fix":
-            text += f"\nThis is feedback on a pull request, from {m['from']}. The user approved this plan for it:\n{m['answer']}\n"
+        if "feedback" in labels(issue) and "answer" in m:  # without a verdict it is the user's, given before the preparer came to it
+            plan = "The user himself says about it" if "answered" in m else "The user approved this plan for it"
+            text += f"\nThis is feedback on a pull request, from {m['from']}. {plan}:\n{m['answer']}\n"
         if "feedback" in labels(issue) and "reply_to" in m:
             text += (
                 f"\nBefore you close it, write the reply to {m['from']} as the user would, in one or two sentences: what changed, or why nothing did. "

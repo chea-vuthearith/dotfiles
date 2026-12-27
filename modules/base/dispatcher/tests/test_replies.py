@@ -208,6 +208,15 @@ class Replies(unittest.TestCase):
         self.round()
         self.assertEqual(len(self.said()), 3)
 
+    def test_an_answer_without_a_verdict_reaches_the_worker(self):
+        self.feedback("a", "b")
+        a, b = (self.pieces()[title]["id"] for title in "ab")
+        bd("update", a, "--unset-metadata", "verdict", "--unset-metadata", "answer")
+        dispatcher.answer(a, ["my words"])
+        dispatcher.answer(b, ["--skip"])
+        dispatcher.move(self.card, "open", [])
+        self.assertIn("The user himself says about it:\nmy words\n", self.build("a"))
+
     def test_skipped_items_leave_no_trace(self):
         self.feedback("a", "b", a="disagree")
         for piece in self.pieces().values():

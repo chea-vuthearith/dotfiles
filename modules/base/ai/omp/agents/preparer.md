@@ -34,7 +34,11 @@ Study those without a verdict as above. The worktree may be behind the pull requ
 - `question`: only the user can decide it (scope, looks, access, risk), or they ask something that only he knows. The reply you suggest, word for word as the user would write it: it is posted as it stands once he approves. What follows from it and from the other choices goes in `why`, which only he sees.
 - `nothing`: it asks for nothing, such as "looks good". Why. This takes it off the list, so not for something you only think is unimportant.
 
-Several pieces about the same thing each get a verdict; the later ones name the first. One that the user answered himself (`by_user`) stays as it is. Then `card` with `note`: in a few lines, what the round asks for and what you could not check.
+Several pieces about the same thing each get a verdict; the later ones name the first.
+
+The user can be faster than you (`by_user`). His answer stays, but a piece of his without a verdict still needs one from you, which says what his words are: `disagree` when they are a reply to the coworker, which is then posted word for word, else `fix`, also when you are not sure. No `text` is needed. One that he left out (`skipped`) and that has no answer gets a verdict like any other, in case he changes his mind; keep it short. One of his that has a verdict is done.
+
+Then `card` with `note`: in a few lines, what the round asks for and what you could not check.
 
 You build nothing and answer nobody. A note that says a thing is done, when you only advise it, is wrong.
 

@@ -75,13 +75,20 @@ export default function (pi: ExtensionAPI) {
       if (params.action === "show") return answer(await bd("show", id));
       const pieces: Piece[] = JSON.parse(await bd("list", "--limit", "0", "--parent", card, "--label", "feedback", "--status", "planned", "--json"));
       if (params.action === "feedback") {
-        const shown = pieces.map(({ id, title, description, metadata }) => ({ id, from: metadata?.from, says: `${title}\n\n${description ?? ""}`, verdict: metadata?.verdict, answer: metadata?.answer, by_user: "answered" in (metadata ?? {}) }));
+        const shown = pieces.map(({ id, title, description, metadata }) => ({ id, from: metadata?.from, says: `${title}\n\n${description ?? ""}`, verdict: metadata?.verdict, answer: metadata?.answer, by_user: "answered" in (metadata ?? {}), skipped: "skip" in (metadata ?? {}) }));
         return answer(JSON.stringify(shown, null, 1));
       }
       const piece = pieces.find((one) => one.id === id);
       if (!piece) throw new Error(`${id} is not an open piece of feedback on your card ${card}`);
-      if ("answered" in (piece.metadata ?? {})) throw new Error(`the user answered ${id} himself`);
+      const known = piece.metadata ?? {};
+      if ("answered" in known && "verdict" in known) throw new Error(`the user answered ${id} himself, and it has a verdict`);
       if (!params.verdict) throw new Error("verdict needs `verdict`");
+      if ("answered" in known && "answer" in known) {
+        if (params.verdict !== "fix" && params.verdict !== "disagree")
+          throw new Error(`the user answered ${id} himself: \`disagree\` when his words are a reply to them, else \`fix\``);
+        await bd("update", id, "--set-metadata", `verdict=${params.verdict}`);
+        return answer(`${id} is \`${params.verdict}\`. The user's own answer stays; your \`text\` is not kept, so put what matters of it in a note.`);
+      }
       if (!params.text?.trim()) throw new Error("verdict needs `text`");
       if (params.verdict === "question" && !params.why?.trim()) throw new Error("a question needs `why`");
       const why = params.verdict === "question" ? ["--set-metadata", `why=${params.why}`] : [];
