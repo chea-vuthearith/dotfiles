@@ -266,8 +266,8 @@ def cards_needed(issues, known):
 
 def holding(key, home, known):
     """What an issue of the card `home` that depends on `key` waits for: that, or its card while its work is only on the
-    branch of that card. None when it is done, or when `home` has started and that card is not in review, so that two cards
-    that need tasks of each other never wait for each other."""
+    branch of that card. None when it is done, or when `home` has started and that card is not in review or is built on
+    `home`, so that two cards that need tasks of each other never wait for each other."""
     issue = known[key]
     card = known[top(issue, known)]
     if issue["status"] != "closed":
@@ -275,7 +275,8 @@ def holding(key, home, known):
         return None if waits_for_qa else issue
     on_branch = card["status"] != "closed" and "branch" in meta(card) and "merged" not in meta(card)
     started = home in known and "branch" in meta(known[home])
-    return card if on_branch and (card["status"] == "in_review" or not started) and card["id"] != home else None
+    comes_first = card["status"] == "in_review" and home not in underneath(card, known)
+    return card if on_branch and (comes_first or not started) and card["id"] != home else None
 
 
 def unfinished(issue, known):

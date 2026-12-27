@@ -506,6 +506,25 @@ class Stack(unittest.TestCase):
         self.round()
         self.assertEqual((self.running(second), field(second, "below")), ([left], self.first))
 
+    def test_the_first_needs_closed_tasks_of_cards_built_on_it(self):
+        second, [on_first] = self.stacked()
+        self.build(second, "second\n", "second.txt")
+        self.to_review(second)
+        third, [on_second] = self.card("third", second)
+        self.build(third, "third\n", "third.txt")
+        self.to_review(third)
+        self.assertEqual((field(second, "below"), field(third, "below")), (self.first, second))
+        for need in (on_first, on_second):
+            with self.subTest(need=show(need)["title"]):
+                new = bd("create", "new", "--parent", self.first, "--silent")
+                bd("dep", "add", new, need)
+                bd("update", self.first, "-s", "open")
+                self.round()
+                self.assertEqual((self.running(self.first), field(self.first, "below")), ([new], None))
+                self.assertIsNone(self.shown(self.first)["wait"])
+                self.build(self.first, f"{new}\n")
+                self.to_review(self.first)
+
     def test_the_first_is_deferred_or_dropped_after_it_was_taken_in(self):
         second, two = self.begun()
         self.to_review(self.first)
