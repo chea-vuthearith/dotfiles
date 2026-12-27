@@ -60,7 +60,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 unreviewed = 1: in review although no agent finished the review;
                 merged = 1: main has everything up to `reviewed`; fixes = tasks added by failed merges; pr = its pull request;
                 deploy = when its deploy began, then `reported`: it is started once and never again by itself;
-                below = the card it is built on while that is not merged, `base` is then the branch of that card;
+                below = the card it is built on while that is not merged, `base` is then the branch of that card; with another
+                `base`, bringing the two together is not finished;
                 below_at = the commit of that branch it has; update = the task that brings in something newer, and which commit;
                 below_ask = the question why the two could not be brought together;
                 profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
@@ -603,6 +604,12 @@ def has_commit(folder, branch, commit):
 def waits_to_merge(epic):
     """It may not be merged before the card it is built on."""
     return "below" in meta(epic) and meta(epic)["go"] != "review"
+
+
+def updating(epic, children):
+    """Whether the task that brings its branch up to date is still to be done."""
+    task = str(meta(epic).get("update", "")).partition(" ")[0]
+    return any(c["id"] == task and c["status"] not in ("closed", "dropped") for c in children)
 
 
 def released(epic):
@@ -2138,11 +2145,13 @@ class Dispatcher:
         for issue in issues.values():
             family[issue.get("parent")].append(issue)
         mine = [i for i in issues.values() if i["issue_type"] == "epic" and owner(i, row) == PROFILE and i["id"] not in self.busy]
+        held = set()
         for epic in mine:
             if epic["status"] == "in_review" and {"below", "branch"} <= meta(epic).keys() and "merged" not in meta(epic):
                 self.follow_below(epic, family[epic["id"]], known)
-            elif released(epic) and "branch" not in meta(epic) and on_github(row):
-                self.choose_below(epic, known, family)
+            elif released(epic) and on_github(row) and "merged" not in meta(epic) and meta(epic).get("state") != "together":
+                if not self.choose_below(epic, known, family):
+                    held.add(epic["id"])
         self.in_review += [
             i for i in issues.values()
             if i["status"] == "in_review" and (i["issue_type"] == "epic" or not i.get("parent")) and "pr" in meta(i) and on_github(row) and owner(i, row) == PROFILE
@@ -2163,7 +2172,7 @@ class Dispatcher:
                 continue
             if meta(epic).get("runs_on") != PROFILE:
                 self.update(epic, runs_on=PROFILE)
-            starts = self.feature(epic, children, known, ready)
+            starts = [] if epic["id"] in held else self.feature(epic, children, known, ready)
             waiting += starts
             if any(not self.keeps_failing(s["issue"]) for s in starts) or any(meta(c).get("state") == "running" for c in children):
                 self.still.pop(epic["id"], None)
@@ -2672,8 +2681,16 @@ class Dispatcher:
         if not review and issue["status"] in ("blocked", "closed"):  # `bd` does not claim these
             bd(issue["list"], "update", issue["id"], "--status", "open")
         now = int(time.time())
+        built_on = ""
+        if "below" in meta(epic):
+            base = meta(epic)["base"]
+            built_on = (
+                f"\nThis feature is built on the branch {base} of the card {meta(epic)['below']}, which is not merged yet. Its base branch is {base}: "
+                f"its pull request goes into that (gh pr create --base {base}) and has nothing of that card. "
+                "What depends on that card can start and end now; `bd close` takes such a task with --force."
+            )
         if wake:
-            text = with_said(issue, m.get("question") or "You can go on: what you waited for is done. Read the task again first.")
+            text = with_said(issue, m.get("question") or "You can go on: what you waited for is done. Read the task again first.") + built_on
             self.update(issue, *claim, state="running", since=now, question=None, said=None, make_room=None, halted=None)
             log(f"{issue['id']}: wake {m['worker']}")
             try:
@@ -2685,14 +2702,7 @@ class Dispatcher:
                 self.replace(issue, int(m.get("level", 0)))
             return
         level = int(m.get("level", 0))
-        text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}"
-        if "below" in meta(epic):
-            base = meta(epic)["base"]
-            text += (
-                f"\nThis feature is built on the branch {base} of the card {meta(epic)['below']}, which is not merged yet. Its base branch is {base}: "
-                f"its pull request goes into that (gh pr create --base {base}) and has nothing of that card. "
-                "What depends on that card can start and end now; `bd close` takes such a task with --force."
-            )
+        text = f"Worktree: {folder}\n{'Epic' if review else 'Task'}: {issue['id']}{built_on}"
         if "before" in m:
             text += "\nAnother worker started on it and is gone. Read its notes and what it changed first."
         if comments := bd_json(epic["list"], "comments", epic["id"]):
@@ -2756,26 +2766,45 @@ class Dispatcher:
     # ------------------------------------------------ cards built on another card
 
     def choose_below(self, epic, known, family):
-        """Finds the card in review that this one is built on, as long as it has no branch. Of several it takes the one on
-        top of the most others; it still waits until the rest is merged."""
-        from cards import holding, still_needed, underneath  # it imports this module
+        """Finds the card in review that this one is built on. Of several it takes the one on top of the most others; it still
+        waits until the rest is merged. One that has a branch takes only a card that lets a task go on, and keeps it. Returns
+        whether it may go on."""
+        from cards import WORKING, holding, still_needed, underneath, unfinished  # it imports this module
 
-        issues = [epic, *still_needed(family[epic["id"]], epic["status"], known)]
+        children = family[epic["id"]]
+        started = "branch" in meta(epic)
+        if started and ("below" in meta(epic) or updating(epic, children)):
+            return True
+        left = still_needed(children, epic["status"], known)
+        issues = [epic, *left]
         needs = [need for issue in issues for key in blockers(issue) if key in known and (need := holding(key, epic["id"], known))]
         fit = {
             need["id"]: need for need in needs
             if need["status"] == "in_review" and need["issue_type"] == "epic" and need["list"] == epic["list"]
             and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
+            and epic["id"] not in underneath(need, known)
         }
+        if started:
+
+            def lets_go_on(key):
+                on_it = known | {epic["id"]: epic | {"metadata": meta(epic) | {"below": key}}}
+                held = lambda task, known: unfinished(task, known) or unfinished(epic, known)  # noqa: E731
+                return any(task["status"] in WORKING and held(task, known) and not held(task, on_it) for task in left)
+
+            fit = {key: need for key, need in fit.items() if lets_go_on(key)}
         below = max(fit, key=lambda key: len(fit.keys() & underneath(fit[key], known)), default=None)
+        if started:
+            return below is None or self.follow_below(epic, children, known, below)
         if below != meta(epic).get("below"):
             self.update(epic, below=below)
+        return True
 
-    def follow_below(self, epic, children, known):
-        """Keeps a card up to date with the one it is built on, between the turns of its workers. Returns whether it may go on."""
+    def follow_below(self, epic, children, known, new=None):
+        """Keeps a card up to date with the one it is built on, between the turns of its workers. Returns whether it may go on.
+        `new`: the card that one with a branch is built on from here on."""
         from cards import PUT_AWAY, cards_needed  # it imports this module
 
-        key = meta(epic)["below"]
+        key = new or meta(epic)["below"]
         below = known.get(key, {"id": key, "title": key, "status": "gone"})
         needed = key in cards_needed([epic, *children], known)
         if needed and below["status"] in PUT_AWAY:
@@ -2794,6 +2823,8 @@ class Dispatcher:
                 good = self.leave_merged(epic, children, below)
             elif not needed:
                 good = self.leave_unmerged(epic, children, below)
+            elif new or meta(epic)["base"] != meta(below)["branch"]:
+                good = self.take_in(epic, children, below)
             else:
                 good = below["status"] != "in_review" or self.new_version(epic, children, below)
             self.failed.pop(failing, None)
@@ -2810,6 +2841,20 @@ class Dispatcher:
                 self.update(epic, below_ask=question.strip())
             return False
 
+    def take_in(self, epic, children, below):
+        """Merges the branch of the card below into this one, which has a branch already. A conflict becomes a task."""
+        folder = self.folder(epic)
+        branch = meta(below)["branch"]
+        head = git(folder, "rev-parse", f"refs/heads/{branch}")
+        # Written before the merge, so that its work is known to be in the branch whatever fails after it; `base` comes last.
+        self.update(epic, below=below["id"], below_at=head)
+        if not self.merge_into(folder, head):
+            self.update(epic, below_at=git(folder, "merge-base", "HEAD", head))
+        self.change_base(epic, folder, branch)
+        self.update(epic, base=branch, update=None)
+        log(f"{epic['id']}: is built on {below['id']} now, its base is {branch}")
+        return self.new_version(epic, children, below)
+
     def new_version(self, epic, children, below):
         """A task for what the card below got since."""
         folder = self.folder(epic)
@@ -2821,12 +2866,11 @@ class Dispatcher:
         if has_commit(folder, "HEAD", head):
             self.update(epic, below_at=head, update=None)
             return True
-        task, _, version = m.get("update", "").partition(" ")
-        if version == head or any(c["id"] == task and c["status"] not in ("closed", "dropped") for c in children):
+        if m.get("update", "").partition(" ")[2] == head or updating(epic, children):
             return True
         self.add_update(
             epic, children, f"Update to the new version of {below['title']}",
-            f"This feature is built on the branch {branch} of {below['id']}, which changed. Merge the local branch {branch} as it is now "
+            f"This feature is built on the branch {branch} of {below['id']}, which has work that this one does not have. Merge the local branch {branch} as it is now "
             f"(git merge {branch}), make this feature work with it and push. If that branch is gone, its card is merged: merge the base branch of this card. {KEEP_BOTH}", head,
         )
         return False
@@ -2868,6 +2912,11 @@ class Dispatcher:
         if has_commit(folder, "HEAD", theirs):
             return True
         try:
+            # What the branch has from the base and the card below has not would count as work of this card
+            for shared in git(folder, "merge-base", "--all", "HEAD", theirs).splitlines():
+                if not has_commit(folder, had, shared):
+                    both = git(folder, "merge-tree", "--write-tree", had, shared)
+                    had = git(folder, "commit-tree", both, "-p", had, "-p", shared, "-m", "merge base")
             tree = git(folder, "merge-tree", "--write-tree", f"--merge-base={had}", "HEAD", theirs)
         except CommandError:  # a conflict
             return False
@@ -2883,8 +2932,9 @@ class Dispatcher:
         self.add_update(
             epic, children, f"Take the work of {below['title']} out of the branch",
             f"This feature was built on {below['id']} and does not depend on it any more, so it may not bring in its work. "
-            f"The commits up to {had} are not of this feature. Put only its own commits on origin/{base}, for example with "
-            f"git rebase --onto origin/{base} {had}, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
+            f"The commits up to {had} and those of origin/{base} are not of this feature. Its own are what "
+            f"git rev-list --reverse --no-merges HEAD --not {had} origin/{base} prints. List them first, then put only these on origin/{base}, "
+            f"for example with git reset --hard origin/{base} and git cherry-pick, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
         )
         self.update(epic, base=base, below=None, below_at=None)
         return False
