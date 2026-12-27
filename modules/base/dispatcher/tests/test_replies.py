@@ -409,6 +409,93 @@ class Replies(unittest.TestCase):
         self.assertIn("+++ b/a", seen.read_text())
         self.assertNotIn("feature", seen.read_text())
 
+    # ------------------------------------------------ an approval he takes back
+
+    def took_back(self, **before):
+        """After the undo the round is on again, as it was."""
+        dispatcher.undo(self.card)
+        m = self.meta(self.card)
+        self.assertEqual({key: m.get(key) for key in ("feedback", "unpushed", "go", "approved")}, {"feedback": 1, "unpushed": None, "go": None, "approved": None} | before)
+        self.assertEqual(self.place()[:2], ("planned", "Approve the plan for the feedback"))
+        self.round()
+
+    def skip(self, *titles):
+        for title in titles:
+            dispatcher.answer(self.pieces()[title]["id"], ["--skip"])
+        dispatcher.move(self.card, "open", [])
+
+    def test_an_approval_taken_back(self):
+        self.feedback("a", "b", b="disagree")
+        dispatcher.move(self.card, "open", [])
+        self.took_back()
+        self.assertEqual({piece["status"] for piece in self.pieces().values()}, {"planned"})
+        self.feedback("c", card=self.card, minutes=11, b="disagree")
+        self.assertEqual((self.meta(self.card)["feedback"], sorted(self.pieces())), (1, ["a", "b", "c"]))
+        self.skip("a", "c")
+        self.round()
+        self.assertEqual((self.place(), self.loop.workers.jobs), (("in_review", None, "coworker review"), {}))
+        self.assertFalse({"feedback", "unpushed", "undone", "round"} & self.meta(self.card).keys())
+        self.assertEqual([text for _, _, text in self.said()], ["about b"])
+
+    def test_an_approval_taken_back_while_a_worker_runs(self):
+        self.feedback("a")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual(self.meta(self.pieces()["a"]["id"])["state"], "running")
+        dispatcher.undo(self.card)
+        with self.assertRaisesRegex(SystemExit, "still being stopped"):
+            self.skip("a")
+        self.round()
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual((self.place(), self.loop.workers.jobs), (("in_review", None, "coworker review"), {}))
+        self.assertNotIn("worker", self.meta(self.pieces()["a"]["id"]))
+        self.assertNotIn("unpushed", self.meta(self.card))
+
+    def test_a_stopped_worker_goes_on_after_the_second_approval(self):
+        self.feedback("a")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.took_back()
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.assertIn("Your card was stopped", self.loop.workers.prompts["woken"])
+        self.assertEqual(self.meta(self.card)["unpushed"], "look")
+
+    def test_a_fix_made_before_it_was_taken_back_is_not_lost(self):
+        self.feedback("a", "b")
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.took_back()
+        self.skip("b")
+        self.round()
+        self.assertEqual(self.place(), ("in_review", "The agent review was not finished: check the result yourself", None))
+        self.assertEqual((self.meta(self.card)["unpushed"], self.on_github()[0], self.said()), ("look", "feature", []))
+        self.go()
+        self.round()
+        self.assertEqual((self.on_github()[0], [text for _, _, text in self.said()]), ("fix a", ["Done."]))
+
+    def test_taken_back_with_every_fix_made(self):
+        self.feedback("a")
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.took_back()
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual((self.place()[0], self.meta(self.card)["unpushed"], self.loop.workers.jobs), ("in_review", "look", {}))
+        self.assertNotIn("worker", self.meta(self.card))
+
+    def test_taken_back_with_older_fixes_that_wait_for_his_look(self):
+        self.fixed("a")
+        self.feedback("c", card=self.card, minutes=11)
+        reviewed = self.meta(self.card)["reviewed"]
+        dispatcher.move(self.card, "open", [])
+        self.took_back(feedback=2, unpushed="look")
+        self.assertEqual(self.meta(self.card)["reviewed"], reviewed)
+        self.skip("c")
+        self.round()
+        self.assertEqual((self.place()[:2], self.loop.workers.jobs), (("in_review", "Look at the fixes"), {}))
+
 
 if __name__ == "__main__":
     unittest.main()

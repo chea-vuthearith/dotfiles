@@ -101,6 +101,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 looked at them; `go`: he did, and finish() pushes them;
                 feedback = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
                 Its label is `feedback N`. Goes when he approves, or when a planner takes the card up;
+                approved = what the approval of that plan removed or changed, as JSON: `dispatch undo` writes it back;
+                undone = 1: such an approval was taken back, so its workers may have left commits nobody looked at;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
@@ -155,6 +157,7 @@ UNIT = os.environ.get("DISPATCHER_UNIT", f"dispatcher-{PROFILE}.service")
 KEEP_BOTH = "If both changes can't be kept, or one undoes something the user decided, ask the user and don't choose yourself."
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 LATER = ("planned", "deferred")  # a task in these waits until it is opened again
+OF_ROUND = ("feedback", "unpushed", "review", "look", "reviewed", "unreviewed", "closed_pr")  # what undo brings back with a plan for feedback
 PREPARED_IN = ("todo", "planning")  # a card is only studied in these
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
@@ -879,8 +882,11 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     if in_round(epic) and epic["status"] == "planning":
         sys.exit(f"dispatch: the feedback on {epic_id} is still being studied; approve the plan when the card is in Planned")
     children = to_release(name, epic_id)
-    if not children:
+    if not children and not in_round(epic):
         sys.exit(f"dispatch: {epic_id} has no tasks to release")
+    # until the loop stopped it, a worker of what is closed now would go on
+    if in_round(epic) and any(meta(i).get("state") == "running" for i in (epic, *children)) and (not children or any("skip" in meta(c) for c in children)):
+        sys.exit(f"dispatch: an agent of {epic_id} is still being stopped; approve the plan again in a moment")
     auto = None if finish else after_approval(epic)
     finish = finish or meta(epic).get("finish") or "review"
     if finish not in FINISH:
@@ -924,20 +930,28 @@ def release(name, row, epic, children, finish, auto, note):
             work.append(child)
             continue
         said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
-        bd(name, "update", child["id"], "--status", "closed", *metadata(child, said))
+        free = ["--assignee", ""] if "worker" in m else []
+        bd(name, "update", child["id"], "--status", "closed", *free, *metadata(child, said | dict.fromkeys(OF_WORKER)))
     notes = ["--append-notes", note] if note else []
+    left = local_head(epic, row) if "undone" in meta(epic) else None
     if not work and in_round(epic):
-        fields = dict.fromkeys(("feedback", "from", "to", "back")) | {"auto": auto}
+        fields = dict.fromkeys(("feedback", "from", "to", "back", "approved", "undone", "round", *OF_WORKER)) | {"auto": auto}
+        if left:
+            fields["unpushed"] = "look"
+            if left != meta(epic).get("reviewed"):
+                fields |= {"unreviewed": 1, "review": None}
         if meta(epic).get("review") == "changes asked":
-            fields["review"] = None if merges(name) or "unpushed" in meta(epic) else "coworker review"
+            fields["review"] = None if merges(name) or left or "unpushed" in meta(epic) else "coworker review"
         bd(name, "update", epic["id"], "--status", "in_review", *notes, *metadata(epic, fields))
         return None
     planned = [c["id"] for c in work if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
-    if "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
+    if in_round(epic):
+        fields["approved"] = json.dumps({key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)})
+    if left or "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
         fields["unpushed"] = "look"
     # a worker that still holds the worktree goes on in the same round
     if "adopted" in meta(epic) and not released(epic) and all(meta(i).get("state") not in HOLDS or role_of(i) == "preparer" for i in (epic, *children)):
@@ -948,6 +962,14 @@ def release(name, row, epic, children, finish, auto, note):
         fields |= {"from": "planned", "to": "open"}
     bd(name, "update", epic["id"], "--status", "open", *notes, *metadata(epic, fields))
     return len(work)
+
+
+def local_head(epic, row):
+    """The last commit of its branch when that has commits GitHub does not have."""
+    ours = f"refs/heads/{meta(epic).get('branch')}"
+    if not git(row["checkout"], "for-each-ref", ours) or not git(row["checkout"], "log", "--oneline", ours, "--not", "--remotes=origin"):
+        return None
+    return git(row["checkout"], "rev-parse", ours)
 
 
 def metadata(issue, fields):
@@ -1362,6 +1384,7 @@ def put(found, to, note=None, undone=False, fields=()):
         "to": to,
         "back": m.get("from") if (place, to) == ("deferred", "dropped") else None,
         "drafts": None,
+        "approved": None,
         "close_pr_at": int(time.time()) + UNDO if to == "dropped" and on_github(row) and ("pr" in m or "branch" in m) else None,
     }
     if undone or (place, to) == ("dropped", "deferred"):
@@ -1374,6 +1397,12 @@ def put(found, to, note=None, undone=False, fields=()):
         status = "open" if "go" in m and m.get("state") != "together" else "in_progress"
     if to == "planned":
         reset = ["open"] if "go" in m else []
+        if undone and "approved" in m:
+            before = m["approved"] if isinstance(m["approved"], dict) else json.loads(m["approved"])
+            moved |= dict.fromkeys(OF_ROUND) | before | {"undone": 1}
+            # he may skip or answer these again; the worker of one goes on if he does not
+            if begun := [c["id"] for c in children if "feedback" in labels(c) and c["status"] in ("in_progress", "blocked")]:
+                bd(name, "update", *begun, "--status", "planned")
         if place in away and "from" not in m:  # put away by hand, together with its tasks
             reset.append(place)
         if tasks := [c["id"] for c in children if c["status"] in reset]:
