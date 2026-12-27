@@ -92,6 +92,7 @@ Deploy with `scripts/deploy.sh` (no password or SSH agent needed; never from the
 - Hyprland is configured in **Lua** (`modules/desktop/hyprland/conf/{general,keybinds,rules,auto}.lua`, tabs). API `hl.bind(keys, hl.dsp.*, opts)`; stubs at `${pkgs.hyprland}/share/hypr/stubs/hl.meta.lua` (wired via generated `.luarc.json`), but bind opts are whatever `hlBind` reads in Hyprland's `src/config/lua/bindings/LuaBindingsToplevel.cpp` (stubs omit `mouse`, `auto_consuming`). Feature-owned binds go in the feature's Nix file via `wayland.windowManager.hyprland.extraLuaFiles.<name>.content` (see `desktop/keep-awake.nix`). Gotchas: repeat flag is `repeating` (not `repeatable`); keyboard resize needs `relative = true`.
 
 ## Important Files
+- `docs/workflow.md` – the user's guide to every workflow with cards, planners and workers. Change it with every key, command or message it names.
 - `flake.nix` – inputs only; outputs = `mkFlake (import-tree ./modules)`.
 - `modules/base/nix.nix` – substituters, gc/optimise, unfree.
 - `modules/desktop/shell.nix` – DMS settings (idle/lock/suspend).
