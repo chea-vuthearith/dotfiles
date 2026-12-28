@@ -22,6 +22,8 @@ from dispatcher import (
     blockers,
     can_go_on,
     ending,
+    finished,
+    git,
     go_question,
     held_back,
     labels,
@@ -42,6 +44,7 @@ from dispatcher import (
     steps,
     transcript_of,
     waiting_start,
+    waits_to_merge,
     wanted_profile,
     with_others,
 )
@@ -264,9 +267,24 @@ def cards_needed(issues, known):
     return {top(known[key], known) for issue in issues for key in blockers(issue) if key in known} - {top(issues[0], known)}
 
 
+def can_build_on(card, known):
+    """Whether its work is finished and reviewed: it is in review, or waits to be merged after the card below it."""
+    if card["status"] == "in_review":
+        return True
+    m = meta(card)
+    if not released(card) or not waits_to_merge(card) or "state" in m or "merged" in m or not {"reviewed", "worktree"} <= m.keys():
+        return False
+    if not finished([i for i in known.values() if i is not card and top(i, known) == card["id"]]):
+        return False
+    try:
+        return git(m["worktree"], "rev-parse", "HEAD") == m["reviewed"]
+    except CommandError:  # the worktree is gone
+        return False
+
+
 def holding(key, home, known):
     """What an issue of the card `home` that depends on `key` waits for: that, or its card while its work is only on the
-    branch of that card. None when it is done, or when `home` has started and that card is not in review or is built on
+    branch of that card. None when it is done, or when `home` has started and that card can't be built on or is built on
     `home`, so that two cards that need tasks of each other never wait for each other."""
     issue = known[key]
     card = known[top(issue, known)]
@@ -275,8 +293,9 @@ def holding(key, home, known):
         return None if waits_for_qa else issue
     on_branch = card["status"] != "closed" and "branch" in meta(card) and "merged" not in meta(card)
     started = home in known and "branch" in meta(known[home])
-    comes_first = card["status"] == "in_review" and home not in underneath(card, known)
-    return card if on_branch and (comes_first or not started) and card["id"] != home else None
+    if not on_branch or card["id"] == home:
+        return None
+    return card if not started or (home not in underneath(card, known) and can_build_on(card, known)) else None
 
 
 def unfinished(issue, known):

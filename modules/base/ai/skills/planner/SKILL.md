@@ -73,7 +73,7 @@ Each task is for a worker who has seen nothing else and gets it in one sitting:
 
 Tasks run one after another in one worktree. Label a task `parallel` only if it shares no files with the others; it gets its own worktree. Something only the user can do is a task with the status `mine` instead of `planned`; only tasks that depend on it wait.
 
-A card that needs the work of another card depends on it: `bd dep add <epic> <other epic>`. It starts when that one is in review, on top of its branch, and is merged after it. A card that has already started gets that branch merged into its own. When the two are in different repos, it starts when the other one is closed.
+A card that needs the work of another card depends on it: `bd dep add <epic> <other epic>`. It starts when that one is in review, or finished and only waiting to be merged after another, on top of its branch, and is merged after it. A card that has already started gets that branch merged into its own. When the two are in different repos, it starts when the other one is closed.
 
 3. List what must exist before or during the work: merged PRs, repos, accounts, devices, access. Look up what is already there. Workers create and set up the rest as tasks. Ask the user for every permission this needs in one round, before "go", and write each answer on the epic in his words with the date. Only what no agent can do becomes a `mine` task, with everything prepared up to that step.
 4. Whatever the work creates for tests or a demo gets cleaned up: by the task that made it, or by a last task after the proof. Name exactly what may be deleted.
