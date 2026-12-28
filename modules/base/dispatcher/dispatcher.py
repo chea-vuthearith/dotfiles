@@ -66,10 +66,13 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 below = the card it is built on while that is not merged, `base` is then the branch of that card;
                 below_at = the commit of that branch it has; update = the task that brings in something newer, and which commit;
                 below_ask = the question why the two could not be brought together;
+                replaced = the commit its branch had on GitHub before the work of the card below was taken out: what it has is
+                never merged back, and the next push of approved fixes replaces it;
                 profile = the user's choice for this epic; runs_on = the profile whose service owns it. Only that service
                 changes runs_on, while none of the epic's workers runs, so there is always exactly one owner
   task or epic  worker = name of the subagent; state = running | waiting (blocked, keeps the worktree) |
                 parked (gave the worktree back) | paused (is woken next); since = when that state began;
+                brings = up to which commit on GitHub this task takes over what somebody else pushed to a `replaced` branch;
                 level = 0 first worker, 1 its replacement, 2 the strong model; nudged = 1; before = 1 when another worker had it;
                 question = what it is asked when woken; said = the user's comments it has not read yet;
                 make_room = 1: another service needs its place
@@ -3465,13 +3468,17 @@ class Dispatcher:
         had = meta(epic)["below_at"]
         base = self.main_branch(epic["repo"]["checkout"])
         self.change_base(epic, folder, base)
+        git(folder, "fetch", "--quiet", "origin")
+        theirs = f"origin/{meta(epic)['branch']}"
+        replaced = git(folder, "merge-base", "HEAD", theirs) if git(folder, "for-each-ref", f"refs/remotes/{theirs}") else None
+        push = "Do not push: the user looks at the branch first." if stays_local(epic) else "Push with --force-with-lease."
         self.add_update(
             epic, children, f"Take the work of {below['title']} out of the branch",
             f"This feature was built on {below['id']} and does not depend on it any more, so it may not bring in its work. "
             f"The commits up to {had} are not of this feature. Put only its own commits on origin/{base}, for example with "
-            f"git rebase --onto origin/{base} {had}, make them work without the others and push with --force-with-lease. {KEEP_BOTH}",
+            f"git rebase --onto origin/{base} {had}, and make them work without the others. {push} {KEEP_BOTH}",
         )
-        self.update(epic, base=base, below=None, below_at=None)
+        self.update(epic, base=base, below=None, below_at=None, replaced=replaced)
         return False
 
     def change_base(self, epic, folder, base):
@@ -3537,20 +3544,24 @@ class Dispatcher:
             self.no_answer(epic, "`pass` needs all tasks closed, `fix` needs at least one new task with the status open.")
 
     def merge_into(self, folder, ref):
+        return self.without_conflict(folder, "merge", "--no-edit", ref)
+
+    def without_conflict(self, folder, command, *argv):
+        """Runs `git merge` or `git cherry-pick`. False when that conflicts, and then nothing has changed."""
         try:
-            git(folder, "merge", "--no-edit", ref)
+            git(folder, command, *argv)
             return True
         except CommandError:
-            if not (Path(git(folder, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD").exists():
+            if not (Path(git(folder, "rev-parse", "--absolute-git-dir")) / f"{command.upper().replace('-', '_')}_HEAD").exists():
                 raise
-            git(folder, "merge", "--abort")
+            git(folder, command, "--abort")
             return False
 
-    def add_fix(self, epic, title, text):
+    def add_fix(self, epic, title, text, **fields):
         fixes = int(meta(epic).get("fixes", 0)) + 1
         self.update(epic, fixes=fixes)
         who = ["--status", "mine"] if fixes > 3 else []
-        bd(epic["list"], "create", title, "--parent", epic["id"], "--description", text, *who)
+        bd(epic["list"], "create", title, "--parent", epic["id"], "--description", text, "--metadata", json.dumps(fields), *who)
 
     def finish(self, epic, folder):
         """Runs in the finisher thread. Every step looks at what is already done, so it can be repeated."""
@@ -3638,9 +3649,28 @@ class Dispatcher:
 
     def push_approved(self, epic, folder, children, pr):
         """The user looked at the fixes for feedback: they go to GitHub, and then the replies to them may be posted."""
-        branch = meta(epic)["branch"]
-        git(folder, "fetch", "--quiet", "origin", branch)
-        if not self.merge_into(folder, "FETCH_HEAD"):
+        branch, base = meta(epic)["branch"], meta(epic)["base"]
+        git(folder, "fetch", "--quiet", "origin", branch, base)
+        theirs = git(folder, "rev-parse", f"refs/remotes/origin/{branch}")
+        replaced = meta(epic).get("replaced")
+        if replaced and not has_commit(folder, "HEAD", git(folder, "merge-base", replaced, theirs)):
+            known = [replaced, *(meta(c)["brings"] for c in children if "brings" in meta(c) and c["status"] == "closed")]
+            new = git(folder, "rev-list", "--reverse", "--topo-order", "--parents", theirs, "--not", "HEAD", f"origin/{base}", *known).splitlines()
+            commits = [line.split()[0] for line in new]
+            merges_too = any(line.count(" ") > 1 for line in new)
+            if new and (merges_too or not self.without_conflict(folder, "cherry-pick", "--allow-empty", "--empty=drop", *commits)):
+                self.update(epic, unpushed="look")
+                return self.add_fix(
+                    epic, f"Bring in what is new on {branch}",
+                    f"Somebody else pushed to {branch}, and that does not go onto the commits here by itself. These commits are new there: {', '.join(commits)}. "
+                    f"Do not merge origin/{branch}: it still has the work of another card, which was taken out of the branch here. Bring in only what the new commits "
+                    f"themselves change, for example with git cherry-pick, and nothing of that card, so that both changes keep working. {KEEP_BOTH}",
+                    brings=theirs,
+                )
+            git(folder, "push", f"--force-with-lease={branch}:{theirs}", "origin", branch)
+            self.update(epic, replaced=None)
+            return self.after_push(epic, children, pr)
+        if not self.merge_into(folder, theirs):
             self.update(epic, unpushed="look")
             return self.add_fix(epic, f"Bring in what is new on {branch}", f"Somebody else pushed to {branch}, and that conflicts with the commits here. Merge origin/{branch} so that both changes keep working. {KEEP_BOTH}")
         git(folder, "push", "origin", branch)

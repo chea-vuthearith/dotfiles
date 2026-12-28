@@ -540,6 +540,83 @@ class Stack(unittest.TestCase):
         self.dispatch("move", self.first, "dropped")
         self.assertIn("Waits for what was dropped: first", self.shown(second)["red"])
 
+    def without_the_first(self):
+        """The second card has a fix the user has not looked at, and the work of the first was taken out of it."""
+        second, _ = self.stacked()
+        self.build(second, "second\n", "second.txt")
+        self.to_review(second)
+        bd("update", second, "--set-metadata", "unpushed=look")
+        self.commit(second, "second, fixed\n", "second.txt")
+        self.dispatch("move", self.first, "dropped")
+        bd("dep", "remove", second, self.first)
+        had, pushed = field(second, "below_at"), self.on_github(second)
+        self.round()
+        [task] = self.titled(second, "Take the work of first")
+        self.assertIn("Do not push", show(task)["description"])
+        self.assertNotIn("force", show(task)["description"])
+        dispatcher.git(field(second, "worktree"), "rebase", "-q", "--onto", "origin/main", had)
+        self.end(task, "done")
+        self.to_review(second)
+        self.assertEqual((self.on_github(second), field(second, "unpushed")), (pushed, "look"))
+        return second
+
+    def on_github(self, epic):
+        return dispatcher.git(REMOTE, "rev-parse", field(epic, "branch"))
+
+    def somebody_pushes(self, epic, text, name):
+        """A coworker commits on top of what GitHub has."""
+        clone = THROWAWAY / "coworker"
+        self.addCleanup(shutil.rmtree, clone, ignore_errors=True)
+        dispatcher.sh("git", "clone", "-q", "-b", field(epic, "branch"), str(REMOTE), str(clone))
+        (clone / name).write_text(text)
+        dispatcher.git(clone, "add", ".")
+        dispatcher.git(clone, "commit", "-q", "-m", "by a coworker")
+        dispatcher.git(clone, "push", "-q", "origin", field(epic, "branch"))
+        return dispatcher.git(clone, "rev-parse", "HEAD")
+
+    def go(self, epic):
+        self.dispatch("go", epic, "--yes", self.shown(epic)["go"])
+        self.round()
+
+    def assert_only_its_own(self, second, *subjects):
+        """GitHub has these commits of the second card and nothing of the first."""
+        branch = field(second, "branch")
+        self.assertEqual((show(second)["status"], field(second, "unpushed"), field(second, "replaced")), ("in_review", None, None))
+        self.assertEqual(dispatcher.git(REMOTE, "log", "--reverse", "--format=%s", f"main..{branch}").splitlines(), list(subjects))
+        self.assertNotIn(f"{self.first}.txt", dispatcher.git(REMOTE, "ls-tree", "--name-only", branch).splitlines())
+        self.assertEqual(self.on_github(second), dispatcher.git(field(second, "worktree"), "rev-parse", "HEAD"))
+
+    def test_approved_fixes_do_not_bring_the_first_back(self):
+        second = self.without_the_first()
+        self.go(second)
+        self.assert_only_its_own(second, "second", "second, fixed")
+        self.assertEqual(self.titled(second, "Bring in"), [])
+
+    def test_a_commit_of_somebody_else_is_kept_without_the_first(self):
+        second = self.without_the_first()
+        self.somebody_pushes(second, "theirs\n", "theirs.txt")
+        self.go(second)
+        self.assert_only_its_own(second, "second", "second, fixed", "by a coworker")
+        self.assertEqual(self.text(field(second, "branch"), "theirs.txt"), "theirs")
+        self.assertEqual(self.titled(second, "Bring in"), [])
+
+    def test_a_conflict_with_somebody_else_does_not_bring_the_first_back(self):
+        second = self.without_the_first()
+        theirs = self.somebody_pushes(second, "second, theirs\n", "second.txt")
+        self.go(second)
+        [task] = self.titled(second, "Bring in what is new")
+        about = show(task)["description"]
+        self.assertIn(theirs, about)
+        self.assertIn("Do not merge origin/", about)
+        self.assertEqual((self.on_github(second), field(second, "unpushed")), (theirs, "look"))
+        self.commit(second, "second, fixed and theirs\n", "second.txt")
+        self.end(task, "done")
+        self.to_review(second)
+        self.assertEqual(self.on_github(second), theirs)
+        self.go(second)
+        self.assert_only_its_own(second, "second", "second, fixed", "second, fixed and theirs")
+        self.assertEqual(self.titled(second, "Bring in"), [task])
+
     def test_the_first_is_deferred(self):
         second, [one, two] = self.stacked(tasks=2)
         busy, left = (one, two) if self.running(second) == [one] else (two, one)
