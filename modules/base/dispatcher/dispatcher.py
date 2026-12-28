@@ -165,6 +165,7 @@ OF_ROUND = ("feedback", "unpushed", "review", "look", "reviewed", "unreviewed", 
 PREPARED_IN = ("todo", "planning")  # a card is only studied in these
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
+TEXTS = {"answer", "reply", "done", "branch", "base"}  # metadata that someone wrote or named freely
 OF_WORKER = ("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted")  # metadata that goes with the worker
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
@@ -640,6 +641,14 @@ def stays_local(epic):
     return meta(epic).get("unpushed") == "look"
 
 
+def reply_command(issue_id):
+    """How a worker writes the reply to a piece of feedback."""
+    return f"""bd update {issue_id} --metadata "$(cat <<'EOF'
+{{"reply": "<text>"}}
+EOF
+)\""""
+
+
 def has_reply(piece):
     """A fix whose reply is not posted and waits for the user's go on the fix."""
     m = meta(piece)
@@ -943,7 +952,7 @@ def release(name, row, epic, children, finish, auto, note):
         pieces.append(child["id"])
         said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
         free = ["--assignee", ""] if "worker" in m else []
-        bd(name, "update", child["id"], "--status", "closed", *free, *metadata(child, said | dict.fromkeys(OF_WORKER)))
+        save(name, child["id"], said | {key: None for key in OF_WORKER if key in m}, "--status", "closed", *free)
     notes = ["--append-notes", note] if note else []
     left = local_head(epic, row) if "undone" in meta(epic) else None
     if not work and in_round(epic):
@@ -992,6 +1001,19 @@ def metadata(issue, fields):
         elif key in meta(issue):
             args += ["--unset-metadata", key]
     return args
+
+
+def save(name, issue_id, fields, *argv):
+    """Updates the issue; None removes a field. `--set-metadata` makes the number 1.2 of the text 1.20, so with one of TEXTS the
+    fields go in as JSON. `bd` takes that in no command that also removes, so the removal follows."""
+    kept = {key: value for key, value in fields.items() if value is not None}
+    gone = [arg for key, value in fields.items() if value is None for arg in ("--unset-metadata", key)]
+    if TEXTS & kept.keys():
+        bd(name, "update", issue_id, *argv, "--metadata", json.dumps(kept))
+        if gone:
+            bd(name, "update", issue_id, *gone)
+    else:
+        bd(name, "update", issue_id, *argv, *(arg for key, value in kept.items() for arg in ("--set-metadata", f"{key}={value}")), *gone)
 
 
 class Found(NamedTuple):
@@ -1361,7 +1383,7 @@ def pair_done(card_id):
             sys.exit(f"dispatch: close these first, or ask the user whether to drop them: {', '.join(left)}")
         if on_github(row) and not stays_local(issue):
             git(folder, "push", "origin", m["branch"])
-    bd(name, "update", card_id, "--set-metadata", f"done={text}")
+    save(name, card_id, {"done": text})
     lock = pair_lock(card_id)
     if not lock.held():
         return ring_command()
@@ -1462,13 +1484,14 @@ def answer(item_id, words):
     text = None if skip else needed_text(words, f"dispatch answer {item_id}")
     name = find_list(item_id, personal=True)
     item = bd_json(name, "show", item_id)[0]
+    taken_in = {"skip": None} if "skip" in meta(item) else {}
     if "feedback" in labels(item) and item["status"] in ("planned", "mine"):  # it stays, as a part of the plan
-        fields = {"answered": 1, "skip": 1} if skip else {"answered": 1, "skip": None, "answer": text}
-        bd(name, "update", item_id, "--status", "planned", *metadata(item, fields))
+        fields = {"answered": 1, "skip": 1} if skip else {"answered": 1, "answer": text} | taken_in
+        save(name, item_id, fields, "--status", "planned")
         print(f"{item_id}: {'skipped' if skip else 'answered'}")
         return ring_command()
     if has_reply(item):  # it is posted when he approves the fix
-        bd(name, "update", item_id, *metadata(item, {"skip": 1} if skip else {"skip": None, "reply": text}))
+        save(name, item_id, {"skip": 1} if skip else {"reply": text} | taken_in)
         print(f"{item_id}: {'no reply' if skip else 'reply changed'}")
         return ring_command()
     if item["status"] != "mine":
@@ -2266,7 +2289,7 @@ class Dispatcher:
                 continue
             taken = {str(meta(i)["posted"]) for i in issues.values() if "posted" in meta(i)}
             try:
-                posted = github.reply(row["source"], m["reply_to"], piece["title"], str(m["reply"]), m["post"], taken, only_find=back)
+                posted = github.reply(row["source"], m["reply_to"], piece["title"], m["reply"], m["post"], taken, only_find=back)
             except (CommandError, ValueError, KeyError, TypeError) as error:  # all but the first: no answer in JSON
                 tries += 1
                 log(f"{piece['id']}: {'cannot see whether its reply is on GitHub' if back else 'its reply is not posted'} ({tries}): {error!r}")
@@ -2456,10 +2479,7 @@ class Dispatcher:
 
     def update(self, issue, *argv, **fields):
         """Writes to `bd`; a field set to None is removed."""
-        args = list(argv)
-        for key, value in fields.items():
-            args += ["--unset-metadata", key] if value is None else ["--set-metadata", f"{key}={value}"]
-        bd(issue["list"], "update", issue["id"], *args)
+        save(issue["list"], issue["id"], fields, *argv)
         issue["metadata"] = {k: v for k, v in {**meta(issue), **fields}.items() if v is not None}
 
     # ------------------------------------------------ one list
@@ -2903,8 +2923,8 @@ class Dispatcher:
             epic = self.parent(issue)
             if git(self.folder(epic, issue), "status", "--porcelain"):
                 self.no_answer(issue, "The worktree has uncommitted changes. Commit or remove them.")
-            elif "reply_to" in meta(issue) and "reply" not in meta(issue):
-                self.no_answer(issue, f"The reply to {meta(issue)['from']} is missing. Write it: bd update {key} --set-metadata 'reply=<text>'")
+            elif "reply_to" in meta(issue) and not isinstance(meta(issue).get("reply"), str):
+                self.no_answer(issue, f"The reply to {meta(issue)['from']} is missing. Write it as JSON:\n{reply_command(key)}")
             else:
                 # one that depends on the card below is closed before that card
                 self.update(issue, "--status", "closed", "--force", **self.forget())
@@ -3120,7 +3140,7 @@ class Dispatcher:
         if "feedback" in labels(issue) and "reply_to" in m:
             text += (
                 f"\nBefore you close it, write the reply to {m['from']} as the user would, in one or two sentences: what changed, or why nothing did. "
-                f"He reads it before it is posted word for word: bd update {issue['id']} --set-metadata 'reply=<text>'"
+                f"He reads it before it is posted word for word. Write it as JSON:\n{reply_command(issue['id'])}"
             )
         if stays_local(epic) and role != "preparer":
             text += (

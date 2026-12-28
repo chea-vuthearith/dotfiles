@@ -246,6 +246,13 @@ class Preparer(unittest.TestCase):
         self.assertNotIn("notes", show(other))
         self.assertEqual(dispatcher.git(REPO, "status", "--porcelain"), "")
 
+    def test_keeps_a_text_like_a_number(self):
+        card = self.card()
+        piece = self.create("--parent", card, "-s", "planned", "--labels", "feedback")
+        for text, why in (("1.20", "null"), ("true", "1e5"), ("null", "true")):
+            self.assertIn("ran", self.call("card", card=card, action="verdict", id=piece, verdict="question", text=text, why=why))
+            self.assertEqual([field(piece, name) for name in ("verdict", "answer", "why")], ["question", text, why])
+
 
 if __name__ == "__main__":
     unittest.main()

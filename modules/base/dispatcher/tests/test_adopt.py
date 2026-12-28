@@ -489,13 +489,13 @@ class Changes(Case):
         self.assertEqual(self.meta(card)["pr"], self.one)
 
     def test_the_base_follows_the_pull_request(self):
-        dispatcher.git(REMOTE, "branch", f"production{self.one}", "main")
+        dispatcher.git(REMOTE, "branch", f"{self.one}.10", "main")
         self.push(self.one)
-        self.github(pull_request(self.one, f"production{self.one}"))
+        self.github(pull_request(self.one, f"{self.one}.10"))
         self.adopt()
         card = self.card()
         task = self.release(card)
-        self.assertEqual(self.meta(card)["base"], f"production{self.one}")
+        self.assertEqual(self.meta(card)["base"], f"{self.one}.10")
         self.github(pull_request(self.one))  # GitHub does this when the base is merged and deleted
         self.end(card, task)
         self.assertEqual(self.meta(card)["base"], "main")

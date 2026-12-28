@@ -272,10 +272,11 @@ class Pair(unittest.TestCase):
         self.pair()
         process, _ = self.sessions[-1]
         self.commit("changed together")
-        self.assertEqual(self.dispatch("pair", self.epic, "--done", stdin="a change").returncode, 0)
+        self.assertEqual(self.dispatch("pair", self.epic, "--done", stdin="1.20").returncode, 0)
         process.wait(20)
         self.loop.round()
         self.loop.round()
+        self.assertIn("1.20", [child["title"] for child in children(self.epic)])
         self.reviewed()
         self.approve_new_plan(None, "review")
 

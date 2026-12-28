@@ -177,7 +177,9 @@ class Replies(unittest.TestCase):
         (Path(folder) / title).write_text(title)
         dispatcher.git(folder, "add", "-A")
         dispatcher.git(folder, "commit", "-q", "-m", f"fix {title}")
-        bd("update", key, *([f"--set-metadata=reply={reply}"] if reply else []))
+        if reply:
+            command = "bd @repo" + prompt[prompt.index(f"bd update {key} --metadata") + 2 :].partition('\nEOF\n)"')[0] + '\nEOF\n)"'
+            subprocess.run(["bash", "-c", command.replace('"<text>"', json.dumps(reply))], cwd=folder, check=True, stdout=subprocess.DEVNULL)
         bd("close", key, "--force")
         self.end(key)
         return prompt
@@ -216,6 +218,34 @@ class Replies(unittest.TestCase):
         self.start_loop()
         self.round()
         self.assertEqual(len(self.said()), 3)
+
+    def test_a_text_like_a_number_is_posted_as_he_wrote_it(self):
+        texts = {"a": "1.20", "b": "true", "c": "null", "d": "1e5"}
+        self.feedback(*texts, **dict.fromkeys(texts, "disagree"))
+        dispatcher.answer(self.pieces()["c"]["id"], ["--skip"])
+        for title, text in texts.items():
+            dispatcher.answer(self.pieces()[title]["id"], [text])
+        self.assertCountEqual([i["answer"] for i in self.shown()["items"]], texts.values())
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertCountEqual([body for *_, body in self.said()], texts.values())
+
+    def test_a_reply_to_a_fix_like_a_number_is_posted_as_written(self):
+        texts = {"a": "1.20", "b": "true", "c": "null", "d": "Don't: `x` \"$y\"\n3.10"}
+        self.feedback(*texts, "e")
+        dispatcher.move(self.card, "open", [])
+        for title, text in texts.items():
+            self.build(title, text)
+        self.build("e")
+        self.round()
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        dispatcher.answer(self.pieces()["e"]["id"], ["3.10"])
+        texts["e"] = "3.10"
+        self.assertCountEqual([i["answer"] for i in self.shown()["items"]], texts.values())
+        self.go()
+        self.round()
+        self.assertCountEqual([body for *_, body in self.said()], texts.values())
 
     def test_an_answer_without_a_verdict_reaches_the_worker(self):
         self.feedback("a", "b")

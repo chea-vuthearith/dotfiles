@@ -91,9 +91,10 @@ export default function (pi: ExtensionAPI) {
       }
       if (!params.text?.trim()) throw new Error("verdict needs `text`");
       if (params.verdict === "question" && !params.why?.trim()) throw new Error("a question needs `why`");
-      const why = params.verdict === "question" ? ["--set-metadata", `why=${params.why}`] : [];
+      // JSON, because --set-metadata makes the number 1.2 of the text 1.20
+      const written = { verdict: params.verdict, answer: params.text, ...(params.verdict === "question" && { why: params.why }) };
       const close = params.verdict === "nothing" ? ["--status", "closed"] : [];
-      return answer(await bd("update", id, "--set-metadata", `verdict=${params.verdict}`, "--set-metadata", `answer=${params.text}`, ...why, ...close));
+      return answer(await bd("update", id, "--metadata", JSON.stringify(written), ...close));
     },
   });
 }
