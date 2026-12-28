@@ -188,10 +188,10 @@ def failed_checks(pr):
     return [one for state, one in last.values() if state in FAILED]
 
 
-def reply(repo, to, says, text, since, taken):
+def reply(repo, to, says, text, since, taken, only_find=False):
     """Posts the user's reply and returns its id. `to`: number of the pull request and `reply_to` of the news; `says`: the
     first line of what it answers. One of his with the same text, there since `since`, was posted before a crash,
-    unless its id is in `taken`."""
+    unless its id is in `taken`. `only_find`: posts nothing, and returns None when it is not there."""
     number, kind, *thread = to.split()
     path = f"repos/{repo}/{'pulls' if thread else 'issues'}/{number}/comments"
     body = f"> {says}\n\n{text}" if kind == "quote" else text
@@ -200,6 +200,8 @@ def reply(repo, to, says, text, since, taken):
             same = c["body"].split() == body.split() and (not thread or str(c.get("in_reply_to_id")) == thread[0])
             if same and (c["user"] or {}).get("login") == OWNER and c["created_at"] >= since and str(c["id"]) not in taken:
                 return str(c["id"])
+    if only_find:
+        return None
     path = f"{path}/{thread[0]}/replies" if thread else path
     return str(json.loads(sh("gh", "api", "--method", "POST", path, "--input", "-", stdin=json.dumps({"body": body}), timeout=60))["id"])
 

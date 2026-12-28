@@ -478,6 +478,87 @@ class Replies(unittest.TestCase):
         self.round()
         self.assertEqual([text for _, _, text in self.said()], ["about old reply"])
 
+    def three_replies(self):
+        self.feedback("fix", "one", "two", "three", one="disagree", two="disagree", three="disagree")
+        dispatcher.move(self.card, "open", [])
+
+    def approve_again(self, sent):
+        """Only the replies that are not on GitHub yet are left, and go there once, with their new text."""
+        left = {title: piece for title, piece in self.pieces().items() if title not in ("fix", sent)}
+        self.assertEqual({piece["status"] for piece in left.values()}, {"planned"})
+        done = self.pieces()[sent]
+        self.assertEqual((done["status"], str(dispatcher.meta(done)["posted"])), ("closed", "5000"))
+        self.assertNotIn(done["id"], [i["id"] for i in self.shown()["items"]])
+        for title, piece in left.items():
+            dispatcher.answer(piece["id"], [f"new {title}"])
+        self.round()
+        self.assertEqual(len(self.said()), 1)
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.round()
+        self.assertEqual(sorted(text for _, _, text in self.said()), sorted([f"about {sent}", *(f"new {title}" for title in left)]))
+
+    def test_taken_back_while_the_first_reply_is_sent(self):
+        import github
+
+        self.three_replies()
+        reply, sent = github.reply, []
+
+        def interrupted(repo, to, says, *more, **options):
+            posted = reply(repo, to, says, *more, **options)
+            if not sent:
+                sent.append(says)
+                dispatcher.undo(self.card)
+                with self.assertRaisesRegex(SystemExit, "still being taken back"):
+                    dispatcher.move(self.card, "open", [])
+            return posted
+
+        with patch.object(github, "reply", interrupted):
+            self.round()
+        self.assertEqual(len(self.said()), 1)
+        self.round()
+        self.approve_again(sent[0])
+
+    def test_taken_back_after_a_crash_between_the_post_and_the_save(self):
+        self.three_replies()
+        update = dispatcher.Dispatcher.update
+
+        def killed(loop, issue, *argv, **fields):
+            if "posted" in fields:
+                raise dispatcher.CommandError("killed")
+            return update(loop, issue, *argv, **fields)
+
+        with patch.object(dispatcher.Dispatcher, "update", killed):
+            self.round()
+        sent = self.said()[0][2].removeprefix("about ")
+        dispatcher.undo(self.card)
+        self.start_loop()
+        self.round()
+        self.approve_again(sent)
+
+    def test_an_undo_that_did_not_see_the_save(self):
+        self.three_replies()
+        found = dispatcher.find_card(self.card)
+        self.round()
+        self.assertEqual(len(self.said()), 3)
+        with patch.object(dispatcher, "find_card", return_value=found):
+            dispatcher.undo(self.card)
+        self.round()
+        self.assertEqual({title: piece["status"] for title, piece in self.pieces().items()}, {"fix": "planned", "one": "closed", "two": "closed", "three": "closed"})
+        self.assertEqual(len(self.said()), 3)
+
+    def test_taken_back_while_github_is_down(self):
+        self.three_replies()
+        DOWN.touch()
+        self.round()
+        self.took_back()
+        DOWN.unlink()
+        self.round()
+        self.assertEqual((self.said(), self.loop.failed), ([], {}))
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual(len(self.said()), 3)
+
     def test_an_approval_taken_back_while_a_worker_runs(self):
         self.feedback("a")
         dispatcher.move(self.card, "open", [])

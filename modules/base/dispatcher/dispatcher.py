@@ -82,7 +82,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 answer = the planned fix or the reply; answered = 1: that is the user's; skip = 1: he wants neither;
                 why = what follows from the answer to a question; reply_to = where a reply goes, see reply() in ./github.py;
                 reply = the text for that, of a fix from its worker; post = the user approved it, and since when it may be on
-                GitHub; posted = its id there, or that the user was asked to do it
+                GitHub. On one that is not closed: he took that back, and the loop still has to see whether it is there;
+                posted = its id there, or that the user was asked to do it
   card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
                 A card that is put off or dropped meanwhile keeps it, for when it is back.
                 `stop`: a planner has the card, and the loop stops the preparer that still runs.
@@ -645,6 +646,11 @@ def has_reply(piece):
     return "feedback" in labels(piece) and piece["status"] == "closed" and "reply" in m and not {"post", "posted"} & m.keys()
 
 
+def unsettled(children):
+    """Whether the user took back replies of which the loop does not know yet if they are on GitHub."""
+    return any("post" in meta(c) and c["status"] != "closed" for c in children)
+
+
 def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
 
@@ -890,6 +896,8 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     # until the loop stopped it, a worker of what is closed now would go on
     if in_round(epic) and any(meta(i).get("state") == "running" for i in (epic, *children)) and (not children or any("skip" in meta(c) for c in children)):
         sys.exit(f"dispatch: an agent of {epic_id} is still being stopped; approve the plan again in a moment")
+    if unsettled(children):
+        sys.exit(f"dispatch: the replies of {epic_id} are still being taken back; approve the plan again in a moment")
     auto = None if finish else after_approval(epic)
     finish = finish or meta(epic).get("finish") or "review"
     if finish not in FINISH:
@@ -1419,8 +1427,7 @@ def put(found, to, note=None, undone=False, fields=()):
                 note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
         for child in children:
             if child["id"] in pieces and child["status"] == "closed" and "posted" not in meta(child):
-                said = {"post": None, "reply": None} if "post" in meta(child) else {}
-                bd(name, "update", child["id"], "--status", "planned", *metadata(child, said))
+                bd(name, "update", child["id"], "--status", "planned")  # post_replies() does the rest
     if place == "blocked" and to == "in_progress":
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
@@ -2228,28 +2235,39 @@ class Dispatcher:
         self.events.put(None)
 
     def post_replies(self, issues, row):
-        """Posts what the user approved. reply() finds one that is on GitHub already, so a crash before the save posts nothing twice."""
+        """Posts what the user approved. reply() finds one that is on GitHub already, so a crash before the save posts nothing
+        twice. One he took back is only looked for: it may have been sent at that moment."""
         import github  # it imports this module
 
         for piece in issues.values():
             card = issues.get(piece.get("parent"))
-            if "post" not in meta(piece) or card is None or card["status"] == "dropped" or owner(card, row) != PROFILE:
-                continue
             m = meta(piece)
-            key = f"{piece['id']} reply"
+            if card is None or card["status"] == "dropped" or owner(card, row) != PROFILE:
+                continue
+            if "posted" in m and "feedback" in labels(piece) and ("post" in m or piece["status"] in ("planned", "mine")):
+                self.update(piece, "--status", "closed", post=None)  # an undo or approval wrote over it while it was saved
+                continue
+            if "post" not in m:
+                continue
+            back = piece["status"] != "closed"
+            key = f"{piece['id']} {'taken back' if back else 'reply'}"
             tries, retry_at = self.failed.get(key, (0, 0))
             if time.time() < retry_at:
                 self.look_again(retry_at)
                 continue
+            now = {i["id"]: i for i in bd_json(piece["list"], "show", card["id"], piece["id"])}
+            if any(now[i["id"]]["status"] != i["status"] for i in (card, piece)) or meta(now[piece["id"]]) != m:
+                self.events.put(None)  # the user did something meanwhile
+                continue
             taken = {str(meta(i)["posted"]) for i in issues.values() if "posted" in meta(i)}
             try:
-                posted = github.reply(row["source"], m["reply_to"], piece["title"], str(m["reply"]), m["post"], taken)
+                posted = github.reply(row["source"], m["reply_to"], piece["title"], str(m["reply"]), m["post"], taken, only_find=back)
             except (CommandError, ValueError, KeyError, TypeError) as error:  # all but the first: no answer in JSON
                 tries += 1
-                log(f"{piece['id']}: its reply is not posted ({tries}): {error!r}")
-                if tries < 3:
-                    self.failed[key] = (tries, time.time() + POLL * tries)
-                    self.look_again(time.time() + POLL * tries)
+                log(f"{piece['id']}: {'cannot see whether its reply is on GitHub' if back else 'its reply is not posted'} ({tries}): {error!r}")
+                if tries < 3 or back or self.fresh(piece)["status"] != "closed":
+                    self.failed[key] = (tries, time.time() + POLL * min(tries, 3))
+                    self.look_again(time.time() + POLL * min(tries, 3))
                     continue
                 self.failed.pop(key)
                 number = m["reply_to"].split()[0]
@@ -2260,9 +2278,14 @@ class Dispatcher:
                 self.update(piece, post=None, posted="by the user")
                 self.events.put(None)
                 continue
-            self.failed.pop(key, None)
+            for what in ("reply", "taken back"):
+                self.failed.pop(f"{piece['id']} {what}", None)
+            if posted is None:
+                log(f"{piece['id']}: its reply was taken back")
+                self.update(piece, post=None, reply=None)
+                continue
             log(f"{piece['id']}: its reply is on GitHub, {posted}")
-            self.update(piece, post=None, posted=posted)
+            self.update(piece, "--status", "closed", post=None, posted=posted)  # an undo meanwhile planned it again
 
     def follow_drafts(self, card, found):
         """Moves a card out of Deferred when one of its pull requests is no draft any more, or none is open."""
@@ -2567,6 +2590,8 @@ class Dispatcher:
             if found.card["column"] != "planned" or any(c["status"] == "mine" for c in found.children):
                 continue
             if issue["issue_type"] == "epic" and not to_release(found.name, issue["id"]):
+                continue
+            if unsettled(found.children):
                 continue
             epic = bd_json(found.name, "show", epic_of(found.name, found.card, found.issue))[0]
             note = f"Permission, {today()}: moved to Open by itself, as the user allowed with auto approve"
