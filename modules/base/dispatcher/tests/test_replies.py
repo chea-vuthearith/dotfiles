@@ -903,6 +903,75 @@ class Replies(unittest.TestCase):
                 self.no_agent()
                 self.assertEqual((self.place()[:2], len(self.said())), (("in_review", "Ask which colour"), 1))
 
+    # ------------------------------------------------ a question is still open at the approval
+
+    def approved_with_a_question(self, **more):
+        self.planned_with_planner("a", "b", **({"a": "disagree"} | more), b="question")
+        key = self.pieces()["b"]["id"]
+        bd("update", key, "--status", "mine")
+        dispatcher.move(self.card, "open", [])
+        return key
+
+    def test_a_question_answered_after_the_approval(self):
+        for words, more in ((["Because."], ["Because."]), (["--skip"], [])):
+            with self.subTest(words):
+                self.setUp()
+                before = dispatcher.git(REMOTE, "rev-parse", self.branch)
+                key = self.approved_with_a_question()
+                self.no_agent()
+                self.assertEqual(self.place()[:2], ("in_review", "b"))
+                self.assertEqual([text for _, _, text in self.said()], ["about a"])
+                dispatcher.answer(key, words)
+                self.assertEqual((self.place()[:2], self.shown()["starts"]), (("in_review", None), 0))
+                self.no_agent()
+                self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+                self.assertEqual([text for _, _, text in self.said()], ["about a", *more])
+                self.assertEqual(self.show(key)["status"], "closed")
+                self.assertEqual(dispatcher.git(REMOTE, "rev-parse", self.branch), before)
+                self.assertFalse({"worktree", "go", "round", "unpushed"} & self.meta(self.card).keys())
+
+    def test_a_question_answered_while_the_fixes_are_built(self):
+        key = self.approved_with_a_question(a="fix")
+        self.round()
+        dispatcher.answer(key, ["Because."])
+        self.round()
+        self.assertEqual((self.show(key)["status"], [text for _, _, text in self.said()]), ("closed", ["Because."]))
+        self.build("a")
+        self.round()
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        self.assertEqual((self.place()[:2], self.on_github()[0]), (("in_review", "Look at the fixes"), "feature"))
+
+    def test_an_answer_after_the_approval_taken_back(self):
+        key = self.approved_with_a_question()
+        self.no_agent()
+        DOWN.touch()
+        dispatcher.answer(key, ["Because."])
+        self.round()
+        dispatcher.undo(self.card)
+        DOWN.unlink()
+        self.no_agent()
+        self.assertEqual((self.place()[0], self.show(key)["status"], len(self.said())), ("planned", "planned", 1))
+        dispatcher.move(self.card, "open", [])
+        self.no_agent()
+        self.assertEqual((self.place()[0], [text for _, _, text in self.said()]), ("in_review", ["about a", "Because."]))
+
+    def test_a_question_answered_while_the_card_is_put_away(self):
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                self.setUp()
+                if approved:
+                    key = self.approved_with_a_question()
+                else:
+                    self.planned_with_planner("b", b="question")
+                    key = self.pieces()["b"]["id"]
+                    bd("update", key, "--status", "mine")
+                self.round()
+                dispatcher.move(self.card, "deferred", [])
+                dispatcher.answer(key, ["Because."])
+                self.no_agent()
+                self.assertEqual("Because." in [text for _, _, text in self.said()], approved)
+
     def test_work_with_a_step_of_the_user_is_released(self):
         for name in ("a fix", "a task"):
             with self.subTest(name):

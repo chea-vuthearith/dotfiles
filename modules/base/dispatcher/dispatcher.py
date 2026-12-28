@@ -723,6 +723,12 @@ def nothing_to_build(epic, children):
     return not children or in_round(epic) or "undone" in meta(epic) or any("feedback" in labels(c) for c in children)
 
 
+def plan_approved(card):
+    """Whether the user approved its plan, also when he put the card away since."""
+    place = meta(card).get("from") if card["status"] in ("deferred", "dropped") else card["status"]
+    return place in ("open", "in_progress", "blocked", "in_review", "closed")
+
+
 def in_round(card):
     """The plan for feedback is being made or waits for the user."""
     return "feedback" in meta(card) and card["status"] in ("planning", "planned")
@@ -987,21 +993,27 @@ def to_release(name, epic_id):
     return [c for c in bd_json(name, "list", "--parent", epic_id, "--all", "--limit", "0") if c["status"] not in (*NOT_NEEDED, "deferred")]
 
 
+def close_approved(name, piece, fields=None):
+    """Closes feedback without a fix, after writing `fields` on it; post_replies() posts its answer."""
+    import github  # it imports this module
+
+    fields = fields or {}
+    m = {key: value for key, value in (meta(piece) | fields).items() if value is not None}
+    said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
+    free = ["--assignee", ""] if "worker" in m else []
+    save(name, piece["id"], fields | said | {key: None for key in OF_WORKER if key in m}, "--status", "closed", *free)
+
+
 def release(name, row, epic, children, finish, auto, note):
     """`auto`: the steps that are left. Returns how many tasks may start; None when there is only feedback with nothing to
     fix and the card is back in In review."""
-    import github  # it imports this module
-
     work, pieces = [], []
     for child in children:
         if to_build(child):
             work.append(child)
             continue
-        m = meta(child)
         pieces.append(child["id"])
-        said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
-        free = ["--assignee", ""] if "worker" in m else []
-        save(name, child["id"], said | {key: None for key in OF_WORKER if key in m}, "--status", "closed", *free)
+        close_approved(name, child)
     notes = ["--append-notes", note] if note else []
     left = local_head(epic, row) if "undone" in meta(epic) else None
     with_feedback = in_round(epic) or any("feedback" in labels(c) for c in children)  # a planner ends the round, but its pieces stay
@@ -1540,10 +1552,27 @@ def answer(item_id, words):
     text = None if skip else needed_text(words, f"dispatch answer {item_id}")
     name = find_list(item_id, personal=True)
     item = bd_json(name, "show", item_id)[0]
+    if "feedback" in labels(item) and item.get("parent"):
+        with moving(item["parent"]):
+            return answer_item(name, item_id, skip, text)
+    return answer_item(name, item_id, skip, text)
+
+
+def answer_item(name, item_id, skip, text):
+    item = bd_json(name, "show", item_id)[0]
     taken_in = {"skip": None} if "skip" in meta(item) else {}
-    if "feedback" in labels(item) and item["status"] in ("planned", "mine"):  # it stays, as a part of the plan
+    if "feedback" in labels(item) and item["status"] in ("planned", "mine"):
         fields = {"answered": 1, "skip": 1} if skip else {"answered": 1, "answer": text} | taken_in
-        save(name, item_id, fields, "--status", "planned")
+        card = bd_json(name, "show", item["parent"])[0] if item.get("parent") else None
+        after = item | {"status": "planned", "metadata": {k: v for k, v in (meta(item) | fields).items() if v is not None}}
+        if card and plan_approved(card) and not to_build(after):
+            if "approved" in meta(card):  # an undo of the approval takes this answer back too
+                before = approval(card)
+                before["pieces"] = [*before["pieces"], item_id]
+                bd(name, "update", card["id"], *metadata(card, {"approved": json.dumps(before)}))
+            close_approved(name, item, fields)
+        else:  # it stays, as a part of the plan
+            save(name, item_id, fields, "--status", "planned")
         print(f"{item_id}: {'skipped' if skip else 'answered'}")
         return ring_command()
     if has_reply(item):  # it is posted when he approves the fix
