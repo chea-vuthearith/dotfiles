@@ -756,6 +756,101 @@ class Replies(unittest.TestCase):
         bd("close", self.card, "--force")
         self.refused("no move to take back")
 
+    # ------------------------------------------------ the same after he talked it through with a planner
+
+    def planned_with_planner(self, *titles, **more):
+        """A planner takes the card up and ends with a plan."""
+        self.feedback(*titles, **more)
+        dispatcher.plan(self.card, "-", False)
+        self.round()
+        bd("update", self.card, "--status", "planned")
+        self.round()
+        self.assertEqual((self.place()[0], "feedback" in self.meta(self.card)), ("planned", False))
+        self.loop.workers.started.clear()
+
+    def no_agent(self):
+        for _ in range(3):
+            self.round()
+        self.assertEqual((self.loop.workers.started, self.loop.workers.jobs, self.loop.refused), ([], {}, {}))
+
+    def test_a_planners_plan_with_only_replies(self):
+        self.planned_with_planner("a", "b", "c", a="disagree", b="question")
+        dispatcher.answer(self.pieces()["c"]["id"], ["--skip"])
+        # work of the user in his own worktree of the branch is no reason to refuse replies
+        (LAPTOP / "feature").write_text("not committed")
+        self.addCleanup(dispatcher.git, LAPTOP, "checkout", "--", "feature")
+        before = dispatcher.git(REMOTE, "rev-parse", self.branch)
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+        self.no_agent()
+        self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+        self.assertCountEqual([text for _, _, text in self.said()], ["about a", "about b"])
+        self.assertEqual(dispatcher.git(REMOTE, "rev-parse", self.branch), before)
+        self.assertFalse({"worktree", "go", "round", "unpushed"} & self.meta(self.card).keys())
+
+    def test_a_planners_replies_with_older_fixes_that_wait_for_his_look(self):
+        self.fixed("a")
+        self.planned_with_planner("c", card=self.card, minutes=11, c="disagree")
+        reviewed = self.meta(self.card)["reviewed"]
+        dispatcher.move(self.card, "open", [])
+        self.no_agent()
+        self.assertEqual((self.place()[:2], self.on_github()[0]), (("in_review", "Look at the fixes"), "feature"))
+        self.assertEqual((self.meta(self.card)["unpushed"], self.meta(self.card)["reviewed"]), ("look", reviewed))
+        self.assertEqual([text for _, _, text in self.said()], ["about c"])
+        self.go()
+        self.round()
+        self.assertEqual((self.on_github()[0], [text for _, _, text in self.said()]), ("fix a", ["about c", "Done."]))
+
+    def test_a_planners_replies_taken_back(self):
+        self.planned_with_planner("a", "b", a="disagree", b="disagree")
+        before, items = self.meta(self.card), self.shown()["items"]
+        DOWN.touch()
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        dispatcher.undo(self.card)
+        DOWN.unlink()
+        self.no_agent()
+        after, moved = self.meta(self.card), ("from", "to")
+        self.assertEqual({k: v for k, v in after.items() if k not in moved}, {k: v for k, v in before.items() if k not in moved})
+        self.assertEqual((self.place()[0], self.said()), ("planned", []))
+        self.assertCountEqual(self.shown()["items"], items)
+        dispatcher.move(self.card, "open", [])
+        self.no_agent()
+        self.assertEqual((self.place()[0], len(self.said())), ("in_review", 2))
+
+    def test_a_planners_only_reply_was_sent_during_the_undo(self):
+        self.planned_with_planner("a", a="disagree")
+        dispatcher.move(self.card, "open", [])
+        self.undo_during_the_first_reply()
+        self.no_agent()
+        self.assertEqual((self.place()[:2], len(self.said())), (("in_review", None), 1))
+
+    def test_a_planners_plan_with_work_is_released(self):
+        for name in ("a fix", "a task"):
+            with self.subTest(name):
+                self.setUp()
+                self.planned_with_planner("a", "b", a="disagree", b="fix" if name == "a fix" else "disagree")
+                task = self.pieces()["b"]["id"] if name == "a fix" else bd("create", "more", "--parent", self.card, "-s", "planned", "--silent")
+                dispatcher.move(self.card, "open", [])
+                self.round()
+                self.assertEqual([started[:2] for started in self.loop.workers.started], [(self.meta(task)["worker"], "worker")])
+                self.assertEqual(self.meta(self.card).get("unpushed"), "look" if name == "a fix" else None)
+
+    def test_a_planners_fix_made_before_it_was_taken_back_is_not_lost(self):
+        self.planned_with_planner("a", "b", b="disagree")
+        DOWN.touch()
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        dispatcher.undo(self.card)
+        DOWN.unlink()
+        self.round()
+        self.loop.workers.jobs.clear()
+        self.loop.workers.started.clear()
+        dispatcher.move(self.card, "open", [])
+        self.no_agent()
+        self.assertEqual((self.place()[1], self.on_github()[0]), ("The agent review was not finished: check the result yourself", "feature"))
+        self.assertEqual(self.meta(self.card)["unpushed"], "look")
+
     # ------------------------------------------------ an approval while new feedback is taken up
 
     def more(self):
