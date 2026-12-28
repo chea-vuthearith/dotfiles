@@ -103,7 +103,8 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 looked at them; `go`: he did, and finish() pushes them;
                 feedback = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
                 Its label is `feedback N`. Goes when he approves, or when a planner takes the card up;
-                approved = what the approval of that plan removed or changed, as JSON: `dispatch undo` writes it back;
+                approved = what the approval of a plan removed or changed, as JSON: `dispatch undo` writes it back. `pieces` in
+                it: the feedback that it closed without a fix;
                 undone = 1: such an approval was taken back, so its workers may have left commits nobody looked at;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
@@ -925,12 +926,13 @@ def release(name, row, epic, children, finish, auto, note):
     and the card is back in In review."""
     import github  # it imports this module
 
-    work = []
+    work, pieces = [], []
     for child in children:
         m = meta(child)
         if "feedback" not in labels(child) or child["status"] != "planned" or ("skip" not in m and m.get("verdict") not in ("disagree", "question")):
             work.append(child)
             continue
+        pieces.append(child["id"])
         said = {"reply": m["answer"], "post": github.beginning()} if "skip" not in m and "reply_to" in m else {}
         free = ["--assignee", ""] if "worker" in m else []
         bd(name, "update", child["id"], "--status", "closed", *free, *metadata(child, said | dict.fromkeys(OF_WORKER)))
@@ -949,8 +951,9 @@ def release(name, row, epic, children, finish, auto, note):
         bd(name, "update", *planned, "--status", "open")
     fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
-    if in_round(epic):
-        fields["approved"] = json.dumps({key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)})
+    before = {key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)} if in_round(epic) else {}
+    if before or pieces:
+        fields["approved"] = json.dumps(before | {"pieces": pieces})
     if left or "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
         fields["unpushed"] = "look"
     # a worker that still holds the worktree goes on in the same round
@@ -1397,8 +1400,11 @@ def put(found, to, note=None, undone=False, fields=()):
         status = "open" if "go" in m and m.get("state") != "together" else "in_progress"
     if to == "planned":
         reset = ["open"] if "go" in m else []
-        if undone and "approved" in m:
-            before = m["approved"] if isinstance(m["approved"], dict) else json.loads(m["approved"])
+        before = m.get("approved", {})
+        if isinstance(before, str):
+            before = json.loads(before)
+        pieces = before.pop("pieces", [])
+        if undone and before:
             moved |= dict.fromkeys(OF_ROUND) | before | {"undone": 1}
             # he may skip or answer these again; the worker of one goes on if he does not
             if begun := [c["id"] for c in children if "feedback" in labels(c) and c["status"] in ("in_progress", "blocked")]:
@@ -1412,8 +1418,9 @@ def put(found, to, note=None, undone=False, fields=()):
             if undone and place not in away:
                 note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
         for child in children:
-            if "post" in meta(child) and meta(child)["verdict"] != "fix":  # not on GitHub yet
-                bd(name, "update", child["id"], "--status", "planned", *metadata(child, {"post": None, "reply": None}))
+            if child["id"] in pieces and child["status"] == "closed" and "posted" not in meta(child):
+                said = {"post": None, "reply": None} if "post" in meta(child) else {}
+                bd(name, "update", child["id"], "--status", "planned", *metadata(child, said))
     if place == "blocked" and to == "in_progress":
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:

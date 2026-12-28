@@ -437,6 +437,47 @@ class Replies(unittest.TestCase):
         self.assertFalse({"feedback", "unpushed", "undone", "round"} & self.meta(self.card).keys())
         self.assertEqual([text for _, _, text in self.said()], ["about b"])
 
+    def test_taken_back_with_pieces_closed_without_a_reply(self):
+        self.feedback("fix", "skipped", "check", "said", "asks nothing", check="disagree", said="disagree")
+        ids = {title: piece["id"] for title, piece in self.pieces().items()}
+        bd("update", ids["check"], "--unset-metadata", "reply_to")
+        bd("update", ids["asks nothing"], "--set-metadata=verdict=nothing", "--status", "closed")
+        dispatcher.answer(ids["said"], ["Posted."])
+        self.skip("skipped")
+        self.round()
+        self.assertEqual([text for _, _, text in self.said()], ["Posted."])
+        self.took_back()
+        self.assertEqual(
+            {title: piece["status"] for title, piece in self.pieces().items()},
+            {"fix": "planned", "skipped": "planned", "check": "planned", "said": "closed", "asks nothing": "closed"},
+        )
+        items = {i["id"]: (i["verdict"], i["answer"], i["skip"]) for i in self.shown()["items"]}
+        self.assertEqual(items, {ids["fix"]: ("fix", "about fix", False), ids["skipped"]: ("fix", "about skipped", True), ids["check"]: ("disagree", "about check", False)})
+        dispatcher.answer(ids["skipped"], ["Do it."])
+        self.skip("fix", "check")
+        self.assertIn("The user himself says about it:\nDo it.\n", self.build("skipped"))
+        self.assertEqual({piece["status"] for piece in self.pieces().values()}, {"closed"})
+        self.assertEqual([text for _, _, text in self.said()], ["Posted."])
+
+    def test_taken_back_leaves_what_an_earlier_approval_closed(self):
+        self.feedback("a", "old skip", "old reply", **{"old reply": "disagree"})
+        DOWN.touch()
+        self.skip("old skip")
+        self.build("a")
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        self.feedback("c", "new skip", card=self.card, minutes=11)
+        self.skip("new skip")
+        self.took_back(feedback=2, unpushed="look")
+        self.assertEqual(
+            {title: piece["status"] for title, piece in self.pieces().items()},
+            {"a": "closed", "old skip": "closed", "old reply": "closed", "c": "planned", "new skip": "planned"},
+        )
+        DOWN.unlink()
+        self.loop.failed.clear()
+        self.round()
+        self.assertEqual([text for _, _, text in self.said()], ["about old reply"])
+
     def test_an_approval_taken_back_while_a_worker_runs(self):
         self.feedback("a")
         dispatcher.move(self.card, "open", [])
