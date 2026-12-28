@@ -268,10 +268,13 @@ def cards_needed(issues, known):
 
 
 def can_build_on(card, known):
-    """Whether its work is finished and reviewed: it is in review, or waits to be merged after the card below it."""
+    """Whether its work is finished, reviewed and in a pull request: it is in review, or waits to be merged after the card
+    below it."""
+    m = meta(card)
+    if not {"branch", "pr"} <= m.keys():
+        return False
     if card["status"] == "in_review":
         return True
-    m = meta(card)
     if not released(card) or not waits_to_merge(card) or "state" in m or "merged" in m or not {"reviewed", "worktree"} <= m.keys():
         return False
     if not finished([i for i in known.values() if i is not card and top(i, known) == card["id"]]):
@@ -282,9 +285,14 @@ def can_build_on(card, known):
         return False
 
 
+def comes_first(card, known):
+    """Whether a started card waits for it: one in review without a pull request can't be built on, but its work comes."""
+    return card["status"] == "in_review" or can_build_on(card, known)
+
+
 def holding(key, home, known):
     """What an issue of the card `home` that depends on `key` waits for: that, or its card while its work is only on the
-    branch of that card. None when it is done, or when `home` has started and that card can't be built on or is built on
+    branch of that card. None when it is done, or when `home` has started and that card does not come first or is built on
     `home`, so that two cards that need tasks of each other never wait for each other."""
     issue = known[key]
     card = known[top(issue, known)]
@@ -295,7 +303,7 @@ def holding(key, home, known):
     started = home in known and "branch" in meta(known[home])
     if not on_branch or card["id"] == home:
         return None
-    return card if not started or (home not in underneath(card, known) and can_build_on(card, known)) else None
+    return card if not started or (home not in underneath(card, known) and comes_first(card, known)) else None
 
 
 def unfinished(issue, known):

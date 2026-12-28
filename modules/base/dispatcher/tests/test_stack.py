@@ -1004,6 +1004,39 @@ class Stack(unittest.TestCase):
         [update] = self.titled(third, "Update to the new version of second")
         self.assertEqual(self.running(third), [update])
 
+    def end_without_a_pull_request(self, epic):
+        """Its worker commits and ends, and the review passes."""
+        self.round()
+        self.commit(epic, "second\n", self.own())
+        self.end(self.running(epic)[0], "done")
+        self.review(epic)
+
+    def test_a_second_without_a_pull_request_gets_a_task_for_it_before_the_first_is_merged(self):
+        second, _ = self.stacked(finish="merge")
+        third, [task] = self.card("third", second)
+        self.end_without_a_pull_request(second)
+        [fix] = self.titled(second, "Open the draft PR")
+        self.assertEqual((self.running(second), self.running(third)), ([fix], []))
+        self.assertEqual(show(self.first)["status"], "in_review")
+        self.build(second, "second, changed\n", self.own())
+        self.assertEqual(self.running(third), [])
+        self.review(second)
+        self.assertEqual((self.running(third), field(third, "below")), ([task], second))
+        self.assertEqual(field(third, "base"), field(second, "branch"))
+        self.assertEqual(self.titled(second, "Open the draft PR"), [fix])
+        self.assertEqual(self.merges(), [])
+
+    def test_a_second_without_a_pull_request_does_not_hold_a_started_third(self):
+        second, [done] = self.stacked(finish="merge")
+        third, [one, two] = self.card("third", tasks=2)
+        self.round()
+        [busy] = self.running(third)
+        left = two if busy == one else one
+        bd("dep", "add", left, done)
+        self.end_without_a_pull_request(second)
+        self.end(busy, "done")
+        self.assertEqual((self.running(third), field(third, "below")), ([left], None))
+
     def test_a_started_third_takes_in_a_second_that_waits_for_the_first(self):
         second, [done] = self.stacked(finish="merge")
         third, [one, two] = self.card("third", tasks=2)

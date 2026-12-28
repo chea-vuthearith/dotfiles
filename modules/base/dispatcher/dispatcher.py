@@ -619,8 +619,9 @@ def join_remote(folder, branch, known="HEAD"):
 
 
 def waits_to_merge(epic):
-    """It may not be merged before the card it is built on."""
-    return "below" in meta(epic) and meta(epic)["go"] != "review"
+    """All that is left is its merge, which comes after that of the card it is built on. Without a pull request it still
+    needs one."""
+    return {"below", "pr"} <= meta(epic).keys() and meta(epic)["go"] != "review"
 
 
 def updating(epic, children):
@@ -2398,7 +2399,7 @@ class Dispatcher:
 
     def moves(self, epic, known, children, ready):
         """Whether anything the feature needs, directly or through dependencies, runs, can start or waits for the user."""
-        from cards import can_build_on, unfinished  # it imports this module
+        from cards import comes_first, unfinished  # it imports this module
 
         todo = [epic["id"]]
         seen = set()
@@ -2414,7 +2415,7 @@ class Dispatcher:
             todo += [n["id"] for n in unfinished(issue, known)]
             todo += [k for k in blockers(issue) if k in known and known[k]["status"] == "closed"]  # its worker may still run
             # a dependency in another feature waits for what holds that feature, but the end of a review does not start it
-            if parent and not (self.left_behind(issue, parent, known, children) and can_build_on(parent, known)):
+            if parent and not (self.left_behind(issue, parent, known, children) and comes_first(parent, known)):
                 todo.append(parent["id"])
             if issue["issue_type"] == "epic":
                 todo += [c["id"] for c in children[key] if c["status"] not in NOT_NEEDED]
@@ -2836,8 +2837,7 @@ class Dispatcher:
         needs = [need for issue in issues for key in blockers(issue) if key in known and (need := holding(key, epic["id"], known))]
         fit = {
             need["id"]: need for need in needs
-            if need["issue_type"] == "epic" and need["list"] == epic["list"]
-            and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
+            if need["issue_type"] == "epic" and need["list"] == epic["list"] and finished(family[need["id"]])
             and epic["id"] not in underneath(need, known) and can_build_on(need, known)
         }
         if started:
@@ -3197,6 +3197,9 @@ class Dispatcher:
             self.update(epic, pr=pr["number"])
             if pr["state"] == "OPEN":
                 self.set_base(epic, pr, base)
+            if waits_to_merge(epic):
+                return None
+            if pr["state"] == "OPEN":
                 if goal == "review":
                     if not self.push(epic, folder, branch):
                         return None
