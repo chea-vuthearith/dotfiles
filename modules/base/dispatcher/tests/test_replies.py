@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +58,14 @@ def setUpModule():
 
 
 class FakeWorkers(stub.FakeWorkers):
+    def __init__(self):
+        super().__init__()
+        self.started = []
+
+    def start(self, worker, prompt, role, strong, events):
+        super().start(worker, prompt, role, strong, events)
+        self.started.append((worker, role, strong))
+
     def wake(self, worker, message, events):
         self.prompts["woken"] = message
         return True
@@ -583,6 +592,42 @@ class Replies(unittest.TestCase):
         self.build("a")
         self.assertIn("Your card was stopped", self.loop.workers.prompts["woken"])
         self.assertEqual(self.meta(self.card)["unpushed"], "look")
+
+    def test_feedback_after_a_stopped_review_goes_to_a_preparer(self):
+        self.feedback("a")
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.round()
+        reviewer = self.meta(self.card)["worker"]
+        self.assertEqual(self.loop.workers.started[-1][:2], (reviewer, "feature-reviewer"))
+        bd("update", self.card, "--set-metadata", "level=2")
+        self.took_back()
+        self.assertEqual((self.meta(self.card)["state"], self.meta(self.card)["worker"]), ("parked", reviewer))
+        left = subprocess.Popen(["sleep", "60"], env=os.environ | {"PI_SESSION_FILE": f"/x/{reviewer}.jsonl"}, start_new_session=True)
+        self.addCleanup(left.wait)
+        self.addCleanup(left.kill)
+
+        self.loop.workers.started.clear()
+        reviews = [test_github.review("CHANGES_REQUESTED", at=ago(minutes), inside=[text]) for minutes, text in ((15, "a"), (11, "b"))]
+        self.github(reviews=reviews)
+        self.round()
+        self.round()
+        m = self.meta(self.card)
+        self.assertEqual((self.place()[0], m["job"], m["state"]), ("planning", "prepare", "running"))
+        self.assertEqual(self.loop.workers.started, [(m["worker"], "preparer", False)])
+        self.assertNotEqual(m["worker"], reviewer)
+        self.assertNotIn("woken", self.loop.workers.prompts)
+        self.assertEqual(list(self.loop.workers.jobs), [m["worker"]])
+        self.assertEqual(left.wait(5), -signal.SIGTERM)
+
+        self.loop.pause(self.show(self.card) | {"list": "repo"})
+        reviews.append(test_github.review("CHANGES_REQUESTED", at=ago(10.5), inside=["c"]))
+        self.github(reviews=reviews)
+        self.round()
+        self.round()
+        self.assertEqual((sorted(self.pieces()), self.meta(self.card)["worker"]), (["a", "b", "c"], m["worker"]))
+        self.assertIn("You were paused", self.loop.workers.prompts["woken"])
+        self.assertEqual(len(self.loop.workers.started), 1)
 
     def test_a_fix_made_before_it_was_taken_back_is_not_lost(self):
         self.feedback("a", "b")

@@ -2199,6 +2199,11 @@ class Dispatcher:
         seen = f"{number} {news[-1].at}"
         answered = github.read(card | {"metadata": meta(card) | {"seen": seen}}, pr)
         fields = {"job": "prepare", "seen": seen, "news": None, "review": answered.label}
+        if "job" not in meta(card):  # what a stopped reviewer left would be woken as the preparer, with tools that write
+            if worker := meta(card).get("worker"):
+                self.workers.stop(worker)
+                stop_processes(worker)
+            fields |= self.forget()
         args = []
         if in_round(card):
             log(f"{card['id']}: {len(news)} more pieces of feedback on #{number}")
