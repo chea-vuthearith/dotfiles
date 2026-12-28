@@ -619,8 +619,9 @@ def join_remote(folder, branch, known="HEAD"):
 
 
 def waits_to_merge(epic):
-    """It may not be merged before the card it is built on."""
-    return "below" in meta(epic) and meta(epic)["go"] != "review"
+    """All that is left is its merge, which comes after that of the card it is built on. Without a pull request it still
+    needs one."""
+    return {"below", "pr"} <= meta(epic).keys() and meta(epic)["go"] != "review"
 
 
 def updating(epic, children):
@@ -2398,7 +2399,7 @@ class Dispatcher:
 
     def moves(self, epic, known, children, ready):
         """Whether anything the feature needs, directly or through dependencies, runs, can start or waits for the user."""
-        from cards import unfinished  # it imports this module
+        from cards import comes_first, unfinished  # it imports this module
 
         todo = [epic["id"]]
         seen = set()
@@ -2414,7 +2415,7 @@ class Dispatcher:
             todo += [n["id"] for n in unfinished(issue, known)]
             todo += [k for k in blockers(issue) if k in known and known[k]["status"] == "closed"]  # its worker may still run
             # a dependency in another feature waits for what holds that feature, but the end of a review does not start it
-            if parent and not (parent["status"] == "in_review" and self.left_behind(issue, parent, known, children)):
+            if parent and not (self.left_behind(issue, parent, known, children) and comes_first(parent, known)):
                 todo.append(parent["id"])
             if issue["issue_type"] == "epic":
                 todo += [c["id"] for c in children[key] if c["status"] not in NOT_NEEDED]
@@ -2822,10 +2823,10 @@ class Dispatcher:
     # ------------------------------------------------ cards built on another card
 
     def choose_below(self, epic, known, family):
-        """Finds the card in review that this one is built on. Of several it takes the one on top of the most others; it still
-        waits until the rest is merged. One that has a branch takes only a card that lets a task go on, and keeps it. Returns
-        whether it may go on."""
-        from cards import WORKING, holding, still_needed, underneath, unfinished  # it imports this module
+        """Finds the card that this one is built on, one in review or one that waits for its merge. Of several it takes the
+        one on top of the most others; it still waits until the rest is merged. One that has a branch takes only a card that
+        lets a task go on, and keeps it. Returns whether it may go on."""
+        from cards import WORKING, can_build_on, holding, still_needed, underneath, unfinished  # it imports this module
 
         children = family[epic["id"]]
         started = "branch" in meta(epic)
@@ -2836,9 +2837,8 @@ class Dispatcher:
         needs = [need for issue in issues for key in blockers(issue) if key in known and (need := holding(key, epic["id"], known))]
         fit = {
             need["id"]: need for need in needs
-            if need["status"] == "in_review" and need["issue_type"] == "epic" and need["list"] == epic["list"]
-            and {"branch", "pr"} <= meta(need).keys() and finished(family[need["id"]])
-            and epic["id"] not in underneath(need, known)
+            if need["issue_type"] == "epic" and need["list"] == epic["list"] and finished(family[need["id"]])
+            and epic["id"] not in underneath(need, known) and can_build_on(need, known)
         }
         if started:
 
@@ -2858,7 +2858,7 @@ class Dispatcher:
     def follow_below(self, epic, children, known, new=None):
         """Keeps a card up to date with the one it is built on, between the turns of its workers. Returns whether it may go on.
         `new`: the card that one with a branch is built on from here on."""
-        from cards import PUT_AWAY, cards_needed  # it imports this module
+        from cards import PUT_AWAY, can_build_on, cards_needed  # it imports this module
 
         key = new or meta(epic)["below"]
         below = known.get(key, {"id": key, "title": key, "status": "gone"})
@@ -2882,7 +2882,7 @@ class Dispatcher:
             elif new or meta(epic)["base"] != meta(below)["branch"]:
                 good = self.take_in(epic, children, below)
             else:
-                good = below["status"] != "in_review" or self.new_version(epic, children, below)
+                good = not can_build_on(below, known) or self.new_version(epic, children, below)
             self.failed.pop(failing, None)
             return good
         except CommandError as error:
@@ -3197,6 +3197,9 @@ class Dispatcher:
             self.update(epic, pr=pr["number"])
             if pr["state"] == "OPEN":
                 self.set_base(epic, pr, base)
+            if waits_to_merge(epic):
+                return None
+            if pr["state"] == "OPEN":
                 if goal == "review":
                     if not self.push(epic, folder, branch):
                         return None
