@@ -409,6 +409,8 @@ class Replies(unittest.TestCase):
 
     def test_the_pull_request_was_merged_meanwhile(self):
         self.fixed("a")
+        main = dispatcher.git(LAPTOP, "rev-parse", "origin/main")
+        self.addCleanup(dispatcher.git, LAPTOP, "push", "-q", "--force", "origin", f"{main}:main")
         dispatcher.git(LAPTOP, "push", "-q", "origin", f"HEAD:refs/pull/{self.pr}/head", "HEAD:main")
         prs = json.loads(stub.PRS.read_text())
         prs[0] |= {"state": "MERGED", "headRefOid": dispatcher.git(LAPTOP, "rev-parse", "HEAD")}
@@ -835,6 +837,86 @@ class Replies(unittest.TestCase):
                 self.round()
                 self.assertEqual([started[:2] for started in self.loop.workers.started], [(self.meta(task)["worker"], "worker")])
                 self.assertEqual(self.meta(self.card).get("unpushed"), "look" if name == "a fix" else None)
+
+    # ------------------------------------------------ a step of the user is still open
+
+    def step(self):
+        """Something only the user can do, as a part of the plan."""
+        key = bd("create", "Ask which colour", "--parent", self.card, "-s", "mine", "--silent")
+        bd("update", self.card, "--status", "planned")
+        self.round()
+        self.loop.workers.started.clear()
+        return key
+
+    def as_written(self, key):
+        issue = self.show(key)
+        return issue["title"], issue["status"], issue.get("notes"), dispatcher.meta(issue), issue["updated_at"]
+
+    def test_only_replies_and_a_step_of_the_user(self):
+        for plan in (self.feedback, self.planned_with_planner):
+            with self.subTest(plan.__name__):
+                self.setUp()
+                plan("a", "b", "c", a="disagree", b="question")
+                dispatcher.answer(self.pieces()["c"]["id"], ["--skip"])
+                step = self.step()
+                before, of_step = dispatcher.git(REMOTE, "rev-parse", self.branch), self.as_written(step)
+                dispatcher.move(self.card, "open", [])
+                self.no_agent()
+                self.assertEqual(self.place(), ("in_review", "Ask which colour", "coworker review"))
+                self.assertEqual(self.as_written(step), of_step)
+                self.assertCountEqual([text for _, _, text in self.said()], ["about a", "about b"])
+                dispatcher.answer(step, ["grey"])
+                self.no_agent()
+                self.assertEqual(self.place(), ("in_review", None, "coworker review"))
+                self.assertEqual((len(self.said()), dispatcher.git(REMOTE, "rev-parse", self.branch)), (2, before))
+                self.assertFalse({"worktree", "go", "round", "unpushed"} & self.meta(self.card).keys())
+
+    def test_replies_with_a_step_of_the_user_taken_back(self):
+        for plan in (self.feedback, self.planned_with_planner):
+            with self.subTest(plan.__name__):
+                self.setUp()
+                plan("a", a="disagree")
+                step = self.step()
+                before, place, items = self.meta(self.card), self.place(), self.shown()["items"]
+                DOWN.touch()
+                dispatcher.move(self.card, "open", [])
+                self.round()
+                dispatcher.undo(self.card)
+                DOWN.unlink()
+                self.no_agent()
+                after, moved = self.meta(self.card), ("from", "to")
+                self.assertEqual({k: v for k, v in after.items() if k not in moved}, {k: v for k, v in before.items() if k not in moved})
+                self.assertEqual((self.place(), self.said(), self.show(step)["status"]), (place, [], "mine"))
+                self.assertCountEqual(self.shown()["items"], items)
+                dispatcher.move(self.card, "open", [])
+                self.no_agent()
+                self.assertEqual((self.place()[:2], len(self.said())), (("in_review", "Ask which colour"), 1))
+
+    def test_the_only_reply_was_sent_during_the_undo_and_a_step_is_open(self):
+        for plan in (self.feedback, self.planned_with_planner):
+            with self.subTest(plan.__name__):
+                self.setUp()
+                plan("a", a="disagree")
+                self.step()
+                dispatcher.move(self.card, "open", [])
+                self.undo_during_the_first_reply()
+                self.no_agent()
+                self.assertEqual((self.place()[:2], len(self.said())), (("in_review", "Ask which colour"), 1))
+
+    def test_work_with_a_step_of_the_user_is_released(self):
+        for name in ("a fix", "a task"):
+            with self.subTest(name):
+                self.setUp()
+                self.planned_with_planner("a", "b", a="disagree", b="fix" if name == "a fix" else "disagree")
+                task = self.pieces()["b"]["id"] if name == "a fix" else bd("create", "more", "--parent", self.card, "-s", "planned", "--silent")
+                step = self.step()
+                bd("dep", "add", task, step)
+                dispatcher.move(self.card, "open", [])
+                self.no_agent()
+                self.assertEqual((self.show(self.card)["status"], self.meta(self.card)["go"]), ("open", "review"))
+                dispatcher.answer(step, ["grey"])
+                self.round()
+                self.assertEqual([started[:2] for started in self.loop.workers.started], [(self.meta(task)["worker"], "worker")])
 
     def test_a_planners_fix_made_before_it_was_taken_back_is_not_lost(self):
         self.planned_with_planner("a", "b", b="disagree")

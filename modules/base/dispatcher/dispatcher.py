@@ -716,6 +716,13 @@ def to_build(child):
     return "feedback" not in labels(child) or child["status"] != "planned" or ("skip" not in m and m.get("verdict") not in ("disagree", "question"))
 
 
+def nothing_to_build(epic, children):
+    """Whether approving the plan starts no agent, as it is for feedback without a fix. A step of the user may still be open."""
+    if any(to_build(c) and c["status"] != "mine" for c in children):
+        return False
+    return not children or in_round(epic) or "undone" in meta(epic) or any("feedback" in labels(c) for c in children)
+
+
 def in_round(card):
     """The plan for feedback is being made or waits for the user."""
     return "feedback" in meta(card) and card["status"] in ("planning", "planned")
@@ -945,7 +952,7 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     if not children and not in_round(epic) and "undone" not in meta(epic):
         sys.exit(f"dispatch: {epic_id} has no tasks to release")
     # until the loop stopped it, a worker of what is closed now would go on
-    if any(meta(i).get("state") == "running" for i in (epic, *children)) and (not any(map(to_build, children)) or any("skip" in meta(c) for c in children)):
+    if any(meta(i).get("state") == "running" for i in (epic, *children)) and (nothing_to_build(epic, children) or any("skip" in meta(c) for c in children)):
         sys.exit(f"dispatch: an agent of {epic_id} is still being stopped; approve the plan again in a moment")
     if unsettled(children):
         sys.exit(f"dispatch: the replies of {epic_id} are still being taken back; approve the plan again in a moment")
@@ -999,7 +1006,7 @@ def release(name, row, epic, children, finish, auto, note):
     left = local_head(epic, row) if "undone" in meta(epic) else None
     with_feedback = in_round(epic) or any("feedback" in labels(c) for c in children)  # a planner ends the round, but its pieces stay
     before = {key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)} if with_feedback else {}
-    if not work:
+    if nothing_to_build(epic, children):
         before |= {key: meta(epic)[key] for key in ("undone", "round") if key in meta(epic)}
         fields = dict.fromkeys(("feedback", "back", "undone", "round", *OF_WORKER))
         fields |= {"auto": auto, "from": "planned", "to": "in_review", "approved": json.dumps(before | {"pieces": pieces})}
@@ -2380,7 +2387,10 @@ class Dispatcher:
         """An undo of an approval without fixes that came too late: all its replies turned out to be on GitHub, so the card
         goes back to In review. After an approval with fixes the user decides, as their commits may be left. `from` is gone
         after an undo; a plan that still has it is one a planner is writing."""
-        left = {i.get("parent") for i in issues.values() if i["status"] not in NOT_NEEDED}
+        def needed(child):
+            return child["status"] not in NOT_NEEDED and (child["status"] != "mine" or "feedback" in labels(child))
+
+        left = {i.get("parent") for i in issues.values() if needed(i)}
         posted = {i.get("parent") for i in issues.values() if "posted" in meta(i)}
         for card in issues.values():
             if card["status"] != "planned" or card["id"] not in posted - left or not (in_round(card) or "from" not in meta(card)) or "undone" in meta(card) or owner(card, row) != PROFILE:
@@ -2391,7 +2401,7 @@ class Dispatcher:
                 continue
             try:
                 now = self.fresh(card)
-                if now["status"] == "planned" and meta(now) == meta(card) and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+                if now["status"] == "planned" and meta(now) == meta(card) and not any(map(needed, self.tasks(card))):
                     log(f"{card['id']}: its replies were on GitHub before they were taken back")
                     release(card["list"], row, now, [], "review", meta(now).get("auto"), None)
                     self.events.put(None)
