@@ -288,6 +288,45 @@ class Stack(unittest.TestCase):
         self.round()
         self.assertEqual((field(third, "below"), self.running(third)), (second, [task]))
 
+    def look_later(self):
+        """A round, and one more after the minute in which a card may stand still."""
+        self.round()
+        self.loop.still = {key: (facts, 0) for key, (facts, _) in self.loop.still.items()}
+        self.round()
+
+    def only_waits(self, card, name="repo"):
+        """The card waits for the first one and the user has nothing to do for it."""
+        self.look_later()
+        found = dispatcher.bd_json(name, "list", "--parent", card, "--all", "--limit", "0")
+        self.assertEqual([i["title"] for i in found if i["status"] == "mine" or "worker" in dispatcher.meta(i)], [])
+        shown = self.shown(card)
+        self.assertIn("waits for first", shown["wait"])
+        self.assertIsNone(shown["red"])
+
+    def test_a_card_waits_while_the_first_has_feedback(self):
+        self.to_review(self.first)
+        bd("update", self.first, "-s", "planning", "--set-metadata", "feedback=1")
+        second, [task] = self.card("second", self.first)
+        for status in ("planning", "planned"):
+            with self.subTest(status):
+                bd("update", self.first, "-s", status)
+                self.only_waits(second)
+        bd("update", self.first, "-s", "in_review", "--unset-metadata", "feedback")
+        self.round()
+        self.assertEqual(self.running(second), [task])
+        self.assertEqual(field(second, "below"), self.first)
+
+    def test_a_card_that_nothing_moves_becomes_a_question(self):
+        self.to_review(self.first)
+        bd("update", self.first, "-s", "planned", "--set-metadata", "feedback=1")
+        stuck, [task] = self.card("stuck")
+        bd("update", task, "-s", "planned")
+        behind, _ = self.card("behind", bd("create", "later", "--parent", self.first, "-s", "todo", "--silent"))
+        self.look_later()
+        for card in (stuck, behind):
+            self.assertEqual(len(self.titled(card, "Nothing moves")), 1)
+            self.assertIsNotNone(self.shown(card)["red"])
+
     def test_a_card_in_another_repo_starts_when_the_first_is_closed(self):
         self.repo(OTHER)
         self.addCleanup(shutil.rmtree, LIST.parent / "other")
@@ -296,9 +335,13 @@ class Stack(unittest.TestCase):
         bd("update", other, "--set-metadata", "go=review", name="other")
         bd("dep", "add", other, self.first, name="other")
         self.to_review(self.first)
-        self.round()
-        self.assertNotIn("worker", dispatcher.meta(show(task, "other")))
-        self.assertIn("waits for first", self.shown(other)["wait"])
+        self.only_waits(other, "other")
+        for status in ("planning", "planned"):
+            with self.subTest(status):
+                bd("update", self.first, "-s", status, "--set-metadata", "feedback=1")
+                self.only_waits(other, "other")
+        bd("update", self.first, "-s", "in_review", "--unset-metadata", "feedback")
+        self.only_waits(other, "other")
         self.dispatch("go", self.first, "--yes")
         self.round()
         self.assertEqual(show(self.first)["status"], "closed")

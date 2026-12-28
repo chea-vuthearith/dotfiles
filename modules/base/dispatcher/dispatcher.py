@@ -2585,7 +2585,8 @@ class Dispatcher:
     def report_stuck(self, epics, issues, ready):
         """A released feature that nothing moves becomes a question for the user, which is then what it waits for. One in
         progress of which a task is blocked by something outside goes to Blocked instead. One that only another card
-        holds stays where it is: nothing would take it out of Blocked when that card goes on or its drop is undone."""
+        holds, also one in a round of feedback, stays where it is: nothing would take it out of Blocked when that card
+        goes on or its drop is undone."""
         from cards import top, unfinished  # it imports this module
 
         known = with_others(epics[0]["list"], {i["id"]: i for i in issues})
@@ -2690,8 +2691,8 @@ class Dispatcher:
                 return True
             todo += [n["id"] for n in unfinished(issue, known)]
             todo += [k for k in blockers(issue) if k in known and known[k]["status"] == "closed"]  # its worker may still run
-            # a dependency in another feature waits for what holds that feature, but the end of a review does not start it
-            if parent and not (parent["status"] == "in_review" and self.left_behind(issue, parent, known, children)):
+            # a dependency in another feature waits for what holds that feature, but the end of a review or round does not start it
+            if parent and not ((parent["status"] == "in_review" or in_round(parent)) and self.left_behind(issue, parent, known, children)):
                 todo.append(parent["id"])
             if issue["issue_type"] == "epic":
                 todo += [c["id"] for c in children[key] if c["status"] not in NOT_NEEDED]
@@ -2699,11 +2700,11 @@ class Dispatcher:
 
     def moves_there(self, issue):
         """The same for one in another list: when it is stuck, that is told there."""
-        return issue["status"] in ("open", "in_progress", "in_review", "mine")
+        return issue["status"] in ("open", "in_progress", "in_review", "mine") or in_round(issue)
 
     def is_moving(self, issue, parent, children, known, ready):
         state = meta(issue).get("state")
-        if issue["status"] == "mine":
+        if issue["status"] == "mine" or in_round(issue):
             return True
         if state == "running" or issue["id"] in self.busy:
             return True
