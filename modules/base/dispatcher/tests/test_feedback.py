@@ -480,6 +480,40 @@ class Feedback(unittest.TestCase):
         self.assertIn("go", show(card)["metadata"])
         self.assertNotIn("feedback", show(card)["metadata"])
 
+    def test_a_card_that_comes_back_is_studied_to_the_end(self):
+        def move(card):
+            dispatcher.move(card, "planning", [])
+
+        for back, studied, fields in (
+            (dispatcher.undo, False, {}), (move, False, {}), (dispatcher.undo, True, {}), (dispatcher.undo, False, {"auto": "approve"}),
+        ):
+            with self.subTest(back=back.__name__, studied=studied, **fields):
+                self.workers.jobs.clear()
+                card = self.card(**fields)
+                self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="c0", inside=["c1"])]))
+                self.loop.round()
+                if studied:
+                    self.study(card)
+                dispatcher.move(card, "dropped", [])
+                self.look()
+                self.assertEqual((self.place(card)[0], self.workers.jobs), ("dropped", {}))
+                back(card)
+                if not studied:
+                    for _ in range(2):
+                        self.look()
+                        self.assertEqual(self.place(card)[:2], ("planning", None))
+                        self.assertNotIn("go", show(card)["metadata"])
+                    self.study(card)
+                    self.end(card)
+                self.look()
+                if fields:
+                    self.loop.read("repo", dispatcher.lists()["repo"])
+                    self.assertIn("go", show(card)["metadata"])
+                else:
+                    self.assertEqual(self.place(card)[:2], ("planned", "Approve the plan for the feedback"))
+                self.assertEqual(self.workers.started.count((card, "preparer")), 1 if studied else 2)
+                bd("update", card, "--status", "closed", "--force")
+
     # ------------------------------------------------ the preparer's tool
 
     def test_a_verdict_only_on_its_own_feedback(self):

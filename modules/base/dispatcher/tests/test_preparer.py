@@ -211,7 +211,7 @@ class Preparer(unittest.TestCase):
         bd("update", later, "-s", "deferred")
         self.loop.round()
         self.assertEqual(sorted(self.workers.stopped), sorted([dropped, later]))
-        self.assertEqual([(field(c, "worker"), field(c, "job")) for c in (dropped, later)], [(None, None), (None, "prepare")])
+        self.assertEqual([(field(c, "worker"), field(c, "job")) for c in (dropped, later)], [(None, "prepare")] * 2)
 
     def test_a_restart_wakes_it(self):
         card = self.card("todo")

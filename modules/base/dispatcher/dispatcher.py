@@ -84,6 +84,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 reply = the text for that, of a fix from its worker; post = the user approved it, and since when it may be on
                 GitHub; posted = its id there, or that the user was asked to do it
   card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
+                A card that is put off or dropped meanwhile keeps it, for when it is back.
                 `stop`: a planner has the card, and the loop stops the preparer that still runs.
                 It has the fields of a worker above, on the card itself; work the user approved goes before it;
                 review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
@@ -2538,13 +2539,17 @@ class Dispatcher:
                 self.look_again(time.time() + 60)
 
     def end_preparing(self, card):
-        """The user moved the card on, or a planner has it. One he only put off is studied anew when it is back."""
-        put_off = card["status"] in LATER and meta(card)["job"] == "prepare"
-        if meta(card).get("worker") in self.workers.jobs:
-            self.workers.stop(meta(card)["worker"])
-        if "worker" in meta(card) or not put_off:
-            log(f"{card['id']}: not studied any more, {'a planner has it' if meta(card)['job'] == 'stop' else 'it is ' + card['status']}")
-            self.update(card, **self.forget() | ({} if put_off else {"job": None}))
+        """The user moved the card on, or a planner has it. One he put off or dropped is studied anew when it is back,
+        unless all its feedback has a verdict."""
+        m = meta(card)
+        may_return = card["status"] in (*LATER, "dropped") and m["job"] == "prepare"
+        if may_return and "worker" not in m:
+            return
+        if m.get("worker") in self.workers.jobs:
+            self.workers.stop(m["worker"])
+        log(f"{card['id']}: not studied any more, {'a planner has it' if m['job'] == 'stop' else 'it is ' + card['status']}")
+        keep = may_return and ("feedback" not in m or self.not_studied(card))
+        self.update(card, **self.forget() | ({} if keep else {"job": None}))
 
     def approve_plans(self, known):
         """Releases the plans that are ready and that the user allowed to start without him."""
