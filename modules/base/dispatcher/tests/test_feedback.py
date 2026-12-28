@@ -197,6 +197,24 @@ class Feedback(unittest.TestCase):
         self.look()
         self.assertEqual((show(card), len(self.workers.started)), (before, 1))
 
+    def test_a_long_first_line_in_any_language(self):
+        for letter in ("ខ", "中", "😀", "aខ"):
+            with self.subTest(letter):
+                texts = [letter * 250 + end for end in ("\nreview", "\nline", "\ncomment")]
+                pr = pull_request(reviews=[review("CHANGES_REQUESTED", at=ago(15), body=texts[0], inside=[texts[1]])], comments=[(who("coworker"), ago(14))])
+                pr["comments"]["nodes"][0]["body"] = texts[2]
+                card = self.card()
+                self.look(pr)
+                self.assertEqual(self.place(card), ("planning", None, "feedback 1"))
+                pieces = dispatcher.bd_json("repo", "list", "--all", "--parent", card, "--label", "feedback")
+                self.assertEqual(sorted(i["description"].split("\n\n")[0] for i in pieces), sorted(texts))
+                for piece in pieces:
+                    self.assertTrue(piece["title"].endswith("…"))
+                    self.assertTrue(texts[0].startswith(piece["title"][:-1]))
+                    self.assertGreater(len(piece["title"]), 100)
+                    self.assertLessEqual(len(f"Agents are stuck: {piece['title']}".encode()), 500)
+                bd("update", card, "--status", "closed", "--force", "--unset-metadata", "job", "--unset-metadata", "feedback")
+
     def test_the_next_round(self):
         card = self.card("-t", "epic", "-l", "feedback 1", seen=f"12 {ago(20)}")
         self.look(pull_request(reviews=[review("COMMENTED", at=ago(30), body="old"), review("COMMENTED", at=ago(15), body="new")]))
@@ -269,6 +287,15 @@ class Feedback(unittest.TestCase):
         self.end(card, f"failed {card}")
         self.end(card, f"failed {card}")
         self.assertEqual(self.place(card)[:2], ("planning", "Agents are stuck: test_stuck_preparers_ask_the_user"))
+
+    def test_stuck_preparers_of_a_card_with_a_long_title(self):
+        card = self.card()
+        bd("update", card, "--title", "ខ" * 166)
+        self.look(pull_request(reviews=[review("COMMENTED", at=ago(15), body="new")]))
+        self.loop.round()
+        self.end(card, f"failed {card}")
+        self.end(card, f"failed {card}")
+        self.assertEqual(self.place(card)[:2], ("planning", f"Agents are stuck: {'ខ' * 159}…"))
 
     # ------------------------------------------------ later comments
 

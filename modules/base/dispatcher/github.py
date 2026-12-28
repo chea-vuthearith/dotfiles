@@ -5,7 +5,7 @@ import time
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from dispatcher import OWNER, QUIET, CommandError, bd, bd_json, closed_by_drop, merges, meta, metadata, settings_of, sh, stack_of
+from dispatcher import OWNER, QUIET, CommandError, bd, bd_json, closed_by_drop, fit, merges, meta, metadata, settings_of, sh, stack_of
 
 PULL_REQUEST = """
   number state isDraft reviewDecision headRefOid baseRefName
@@ -239,7 +239,7 @@ class Adopted(NamedTuple):
         many = f" (stack of {len(self.prs)})" if len(self.prs) > 1 else ""
         desc = "\n".join(f"- {pr['title']}: {pr['url']}" for pr in self.prs)
         bd(
-            self.list, "create", f"--title={self.prs[0]['title']}{many}", "--type", "epic", "--status", column,
+            self.list, "create", f"--title={fit(self.prs[0]['title'], 440)}{many}", "--type", "epic", "--status", column,
             "--metadata", json.dumps(fields), "--body-file", "-", "--silent", stdin=desc,
         )
 

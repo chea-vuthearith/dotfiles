@@ -234,6 +234,12 @@ def bd_json(name, *argv):
     return json.loads(bd(name, *argv, "--json") or "null") or []
 
 
+def fit(title, size=500):
+    """Cuts a title to what `bd` accepts: it counts bytes, and a character has up to 4."""
+    raw = title.encode()
+    return title if len(raw) <= size else raw[: size - len("…".encode())].decode(errors="ignore") + "…"
+
+
 def git(cwd, *argv):
     return sh("git", *argv, cwd=cwd).strip()
 
@@ -2254,10 +2260,11 @@ class Dispatcher:
             if one.id in there:
                 continue
             first, _, rest = one.text.strip().partition("\n")
-            if len(first) > 200:  # `bd` has a limit for titles
-                first, rest = f"{first[:199]}…", one.text
+            title = fit(first if len(first) <= 200 else f"{first[:199]}…", 440)  # leaves room for the titles made from it
+            if title != first:
+                rest = one.text
             bd(
-                card["list"], "create", f"--title={first.strip() or '(no text)'}", "--parent", card["id"], "--status", "planned", "--labels", "feedback",
+                card["list"], "create", f"--title={title.strip() or '(no text)'}", "--parent", card["id"], "--status", "planned", "--labels", "feedback",
                 "--metadata", json.dumps({"from": one.who, "source": one.id} | ({"reply_to": f"{number} {one.reply_to}"} if one.reply_to else {})), "--body-file", "-", "--silent",
                 stdin="\n\n".join(filter(None, (rest.strip(), one.place, one.url))),
             )
@@ -2753,7 +2760,7 @@ class Dispatcher:
                 if self.left_behind(need, card, known, children)
             )
             question = bd_json(
-                epic["list"], "create", f"Nothing moves: {epic['title']}", "--parent", key, "--status", "mine", "--description",
+                epic["list"], "create", fit(f"Nothing moves: {epic['title']}"), "--parent", key, "--status", "mine", "--description",
                 "No task of this feature runs, can start or waits for you. Change what holds it, for example set a task to open "
                 f"or remove a dependency, then close this.\n\n{left}{facts}{errors}",
             )
@@ -3040,7 +3047,7 @@ class Dispatcher:
         if "quick" in labels(epic) and role != "preparer":
             return self.stop_quick(epic, issue)
         question = bd_json(
-            issue["list"], "create", f"Agents are stuck: {issue['title']}", "--parent", epic["id"], "--status", "mine",
+            issue["list"], "create", fit(f"Agents are stuck: {issue['title']}"), "--parent", epic["id"], "--status", "mine",
             "--description", f"Three workers could not finish {issue['id']}; their notes are on it. Close this when they can go on.",
         )
         if issue is epic:
@@ -3377,7 +3384,7 @@ class Dispatcher:
             if tries >= 3:
                 self.failed.pop(failing)
                 about = f"{epic['id']} is built on {key}, and bringing the two together failed.\n\n{error}\n\nClose this to try again."
-                question = bd(epic["list"], "create", f"Could not follow {below['title']}", "--parent", epic["id"], "--status", "mine", "--description", about, "--silent")
+                question = bd(epic["list"], "create", fit(f"Could not follow {below['title']}"), "--parent", epic["id"], "--status", "mine", "--description", about, "--silent")
                 self.update(epic, below_ask=question.strip())
             return False
 
@@ -3480,7 +3487,7 @@ class Dispatcher:
 
     def add_update(self, epic, children, title, text, version=""):
         """A task that comes before the others. A card in review is released again for it, and comes back to the user's look."""
-        task = bd(epic["list"], "create", title, "--parent", epic["id"], "--description", text, "--silent").strip()
+        task = bd(epic["list"], "create", fit(title), "--parent", epic["id"], "--description", text, "--silent").strip()
         log(f"{epic['id']}: {title}, {task}")
         fields = {"update": f"{task} {version}".strip()}
         # with tasks that are left, the user decides when they start
@@ -3561,7 +3568,7 @@ class Dispatcher:
             log(f"{epic['id']}: finishing failed ({tries}): {error!r}")
             if tries >= 3:
                 self.failed.pop(epic["id"])
-                bd(epic["list"], "create", f"Could not finish: {epic['title']}", "--parent", epic["id"], "--status", "mine", "--description", f"{error}\n\nClose this to try again.")
+                bd(epic["list"], "create", fit(f"Could not finish: {epic['title']}"), "--parent", epic["id"], "--status", "mine", "--description", f"{error}\n\nClose this to try again.")
         finally:
             self.merging.free()
             self.busy.discard(epic["id"])

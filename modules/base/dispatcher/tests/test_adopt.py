@@ -169,6 +169,12 @@ class Adopt(Case):
         self.adopt()
         self.assertEqual(self.found(), {(1,): ("in_review", "coworker review"), (2,): ("deferred", None), (3,): ("in_review", "coworker review")})
 
+    def test_a_long_title_in_khmer(self):
+        self.github(pull_request(1) | {"title": "ខ" * 250}, pull_request(2, "b1"))
+        self.adopt()
+        self.assertEqual(self.found(), {(1, 2): ("in_review", "coworker review")})
+        self.assertEqual(self.issues()[0]["title"], "ខ" * 145 + "… (stack of 2)")
+
     def test_twice(self):
         self.github(pull_request(1), pull_request(2, "b1"), pull_request(3, draft=True))
         self.adopt()

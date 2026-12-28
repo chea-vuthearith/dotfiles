@@ -305,6 +305,26 @@ class Replies(unittest.TestCase):
         self.round()
         self.assertEqual(len(self.said()), 2)
 
+    def test_a_long_quote_in_khmer_is_found_after_a_crash(self):
+        title = "ខ" * 145 + "…"
+        self.feedback(body="ខ" * 250, **{title: "disagree"})
+        dispatcher.move(self.card, "open", [])
+        update = dispatcher.Dispatcher.update
+
+        def killed(loop, issue, *argv, **fields):
+            if "posted" in fields:
+                raise dispatcher.CommandError("killed")
+            return update(loop, issue, *argv, **fields)
+
+        with patch.object(dispatcher.Dispatcher, "update", killed):
+            self.round()
+        said = [(TALK.format(self.pr), None, f"> {title}\n\nabout {title}")]
+        self.assertEqual(self.said(), said)
+        self.start_loop()
+        self.round()
+        self.assertEqual(self.said(), said)
+        self.assertIn("posted", self.meta(self.pieces()[title]["id"]))
+
     def test_an_older_one_with_the_same_text(self):
         POSTED.write_text(json.dumps([
             {"id": 1, "body": "about a", "at": LINES.format(self.pr), "user": {"login": dispatcher.OWNER}, "created_at": ago(60), "in_reply_to_id": 71},
