@@ -1,5 +1,6 @@
 """What happens after the user approved a round of feedback: python3 -m unittest discover -s modules/base/dispatcher/tests -p 'test_replies.py'"""
 
+import contextlib
 import json
 import os
 import signal
@@ -18,6 +19,7 @@ from test_adopt import LAPTOP, REMOTE, THROWAWAY, bd  # noqa: E402
 
 import cards  # noqa: E402
 import dispatcher  # noqa: E402
+import github  # noqa: E402
 
 POSTED = THROWAWAY / "posted.json"  # every comment on GitHub, with where it is
 DOWN = THROWAWAY / "down"  # while it exists, nothing can be posted
@@ -597,6 +599,80 @@ class Replies(unittest.TestCase):
         dispatcher.move(self.card, "open", [])
         self.round()
         self.assertEqual(len(self.said()), 3)
+
+    # ------------------------------------------------ an approval while new feedback is taken up
+
+    def more(self):
+        """A second review comes in while the plan for the first waits for approval."""
+        self.feedback("a")
+        [pr] = json.loads(stub.PRS.read_text())
+        pr["reviews"]["nodes"] += [test_github.review("CHANGES_REQUESTED", at=ago(at), inside=[text]) for at, text in ((12, "b"), (11, "c"))]
+        stub.PRS.write_text(json.dumps([pr]))
+
+    def study(self, *titles):
+        for title in titles:
+            bd("update", self.pieces()[title]["id"], "--set-metadata=verdict=fix", f"--set-metadata=answer=about {title}")
+        self.end(self.card)
+
+    def statuses(self):
+        found = dispatcher.bd_json("repo", "list", "--all", "--limit", "0", "--parent", self.card, "--label", "feedback")
+        return sorted((i["title"], i["status"]) for i in found)
+
+    def test_an_approval_while_new_feedback_is_taken_up(self):
+        self.more()
+        read, clicked = github.read, []
+
+        def approved_now(card, pr, **more):
+            if self.statuses() == [("a", "planned"), ("b", "planned"), ("c", "planned")] and not clicked:
+                clicked.append(subprocess.Popen(
+                    [sys.executable, dispatcher.__file__, "move", self.card, "open"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                ))
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    clicked[0].wait(4)
+            return read(card, pr, **more)
+
+        with patch.object(github, "read", approved_now):
+            self.round()
+        out, _ = clicked[0].communicate(timeout=60)
+        self.assertEqual(clicked[0].returncode, 1, out)
+        self.assertIn("is in Planning", out)
+        self.round()
+        self.assertEqual((self.place()[0], self.meta(self.card)["state"], "go" in self.meta(self.card)), ("planning", "running", False))
+        self.study("b", "c")
+        self.assertEqual(self.place()[:2], ("planned", "Approve the plan for the feedback"))
+        self.assertEqual(self.statuses(), [("a", "planned"), ("b", "planned"), ("c", "planned")])
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual(self.statuses(), [("a", "open"), ("b", "open"), ("c", "open")])
+
+    def test_new_feedback_while_the_user_approves(self):
+        self.more()
+        with dispatcher.moving(self.card):
+            self.round()
+            self.assertEqual((self.place()[0], self.statuses()), ("planned", [("a", "planned")]))
+            self.assertLess(self.loop.poll_at, time.time() + 31)
+            dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.assertEqual(self.statuses(), [("a", "closed")])
+        self.end(self.card, f"pass {self.card}")
+        self.round()
+        self.round()
+        self.assertEqual((self.place()[0], self.shown()["feedback"]), ("planning", "feedback 2"))
+        self.assertEqual(self.statuses(), [("a", "closed"), ("b", "planned"), ("c", "planned")])
+        self.study("b", "c")
+        self.assertEqual(self.place()[:2], ("planned", "Approve the plan for the feedback"))
+
+    def test_a_crash_while_new_feedback_is_taken_up_leaves_nothing_to_approve(self):
+        self.more()
+        with patch.object(github, "read", side_effect=[*github.poll([self.show(self.card) | {"list": "repo", "repo": dispatcher.lists()["repo"]}])[self.card], dispatcher.CommandError("killed")]):
+            self.round()
+        self.assertEqual(self.statuses(), [("a", "planned"), ("b", "planned"), ("c", "planned")])
+        with self.assertRaisesRegex(SystemExit, "still being studied"):
+            dispatcher.go(self.card, None, yes=True)
+        self.start_loop()
+        self.round()
+        self.round()
+        self.study("b", "c")
+        self.assertEqual((self.place()[0], self.statuses()), ("planned", [("a", "planned"), ("b", "planned"), ("c", "planned")]))
 
     def test_an_approval_taken_back_while_a_worker_runs(self):
         self.feedback("a")

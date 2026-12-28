@@ -77,6 +77,7 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 state = together: only on an epic, the user works on it with `dispatch pair`, and nothing else starts on it;
                 together = the commit it began at; pair_pane = where; done = what changed, once he said it is done.
                 Its session holds the lock pair/CARD as long as it is open
+  The lock moving/CARD is held by a command of the user that moves the card, and by the loop while it follows its pull request
   feedback      a child of the card with this label: one comment, or a QA or check that failed. from = who; source = its id on
                 GitHub; verdict = fix | disagree | question, or nothing when it asks for nothing (it is closed then);
                 answer = the planned fix or the reply; answered = 1: that is the user's; skip = 1: he wants neither;
@@ -135,6 +136,7 @@ import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -389,6 +391,23 @@ def pair_lock(card_id):
     lock = Lock(f"pair/{card_id}")
     lock.path.parent.mkdir(parents=True, exist_ok=True)
     return lock
+
+
+def move_lock(card_id):
+    lock = Lock(f"moving/{card_id}")
+    lock.path.parent.mkdir(parents=True, exist_ok=True)
+    return lock
+
+
+@contextmanager
+def moving(card_id):
+    """From reading a card to writing its move: the loop does not bring it up to date with GitHub meanwhile."""
+    lock = move_lock(card_id)
+    lock.take(wait=True)
+    try:
+        yield
+    finally:
+        lock.free()
 
 
 def pair_session(issue):
@@ -1289,26 +1308,27 @@ def pair(card_id, pane):
             there = find_card(card_id).card["pair_pane"]
             sys.exit(f"dispatch: you work on {card_id} already" + (f", in the pane {there}" if there else ""))
         time.sleep(0.1)
-    found = find_card(card_id)
-    name, row, _, issue, *_ = found
-    since = meta(issue).get("since") if meta(issue).get("state") == "together" else None
-    refuse_pair(found, going_on=since is not None)
-    folder = worktree_of(issue, row)
-    where = {"pair_pane": None if pane == "-" else pane}
-    if since is None:
-        since = int(time.time())
-        # he looks at the changes before anything is merged, also when they get a new plan
-        fields = where | dict.fromkeys(("from", "to", "back", "auto", "review", "fixes")) | {
-            "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "finish": "review", "runs_on": owner(issue, row),
-        }
-        if "adopted" in meta(issue):
-            fields["round"] = "on"
-        bd(name, "update", card_id, "--status", "in_progress", "--append-notes", f"Changed together, {today()}", *metadata(issue, fields))
-        session = None
-    else:
-        if where["pair_pane"] != meta(issue).get("pair_pane"):
-            bd(name, "update", card_id, *metadata(issue, where))
-        session = pair_session(issue)
+    with moving(card_id):
+        found = find_card(card_id)
+        name, row, _, issue, *_ = found
+        since = meta(issue).get("since") if meta(issue).get("state") == "together" else None
+        refuse_pair(found, going_on=since is not None)
+        folder = worktree_of(issue, row)
+        where = {"pair_pane": None if pane == "-" else pane}
+        if since is None:
+            since = int(time.time())
+            # he looks at the changes before anything is merged, also when they get a new plan
+            fields = where | dict.fromkeys(("from", "to", "back", "auto", "review", "fixes")) | {
+                "state": "together", "since": since, "together": git(folder, "rev-parse", "HEAD"), "go": "review", "finish": "review", "runs_on": owner(issue, row),
+            }
+            if "adopted" in meta(issue):
+                fields["round"] = "on"
+            bd(name, "update", card_id, "--status", "in_progress", "--append-notes", f"Changed together, {today()}", *metadata(issue, fields))
+            session = None
+        else:
+            if where["pair_pane"] != meta(issue).get("pair_pane"):
+                bd(name, "update", card_id, *metadata(issue, where))
+            session = pair_session(issue)
     sessions = pair_sessions(card_id, since)
     sessions.mkdir(parents=True, exist_ok=True)
     prompt = f"/skill:pair Card: {card_id} (bd @{name} show {card_id}). Worktree: {folder}. Base branch: {meta(issue)['base']}."
@@ -2148,6 +2168,10 @@ class Dispatcher:
                 found = {}
             for card in self.followed + self.drafts:
                 if card["id"] in found:
+                    lock = move_lock(card["id"])
+                    if not lock.take():  # the user moves it right now
+                        self.poll_at = min(self.poll_at, time.time() + 30)
+                        continue
                     try:
                         if card["status"] == "deferred":
                             self.follow_drafts(card, found[card["id"]])
@@ -2155,6 +2179,8 @@ class Dispatcher:
                             self.follow_pull_request(card, found[card["id"]][0])
                     except CommandError as error:
                         log(f"{card['id']}: {error}")
+                    finally:
+                        lock.free()
         self.look_again(self.poll_at)
 
     def follow_pull_request(self, card, found):
@@ -2202,11 +2228,14 @@ class Dispatcher:
 
     def take_up(self, card, pr, news):
         """Every piece of news becomes a child of the card, and the card goes to Planning for the preparer. The children
-        come first: after a crash in between the same news is found again, and `source` tells what is there already.
+        come first: after a crash in between the same news is found again, and `source` tells what is there already. Only
+        a plan that waits for approval goes back to Planning before them, so that no piece is approved without a verdict.
         `review` becomes what the pull request waits for once this news is answered, for a round that ends without a fix."""
         import github  # it imports this module
 
         number = pr["number"]
+        if card["status"] == "planned":
+            self.update(card, "--status", "planning")
         there = {meta(child).get("source") for child in self.tasks(card)}
         for one in news:
             if one.id in there:
@@ -3834,17 +3863,23 @@ def main():
 def command():
     match sys.argv[1:]:
         case ["go", card, "--yes", *asked] if len(asked) < 2:
-            return go(card, None, yes=True, asked=asked[0] if asked else None)
+            with moving(card):
+                return go(card, None, yes=True, asked=asked[0] if asked else None)
         case ["go", epic, *finish] if len(finish) < 2:
-            return go(epic, finish[0] if finish else None)
+            with moving(epic):
+                return go(epic, finish[0] if finish else None)
         case ["ship", card, *words]:
-            return ship(card, words)
+            with moving(card):
+                return ship(card, words)
         case ["move", card, column, *reason]:
-            return move(card, column, reason)
+            with moving(card):
+                return move(card, column, reason)
         case ["undo", card]:
-            return undo(card)
+            with moving(card):
+                return undo(card)
         case ["plan", card, pane, *check] if check in ([], ["--check"]):
-            return plan(card, pane, bool(check))
+            with moving(card):
+                return plan(card, pane, bool(check))
         case ["pair", card, "--done"]:
             return pair_done(card)
         case ["pair", card, pane]:
