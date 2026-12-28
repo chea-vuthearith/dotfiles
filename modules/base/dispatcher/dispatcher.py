@@ -106,8 +106,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 feedback = N: the plan for this round of feedback is being made or waits for the user, and new feedback joins it.
                 Its label is `feedback N`. Goes when he approves, or when a planner takes the card up;
                 approved = what the approval of a plan removed or changed, as JSON: `dispatch undo` writes it back. `pieces` in
-                it: the feedback that it closed without a fix;
-                undone = 1: such an approval was taken back, so its workers may have left commits nobody looked at;
+                it: the feedback that it closed without a fix. A round without any fix goes straight to In review, and
+                `to` is in_review then;
+                undone = 1: an approval with fixes was taken back, so its workers may have left commits nobody looked at;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
@@ -674,6 +675,12 @@ def has_reply(piece):
     return "feedback" in labels(piece) and piece["status"] == "closed" and "reply" in m and not {"post", "posted"} & m.keys()
 
 
+def approval(issue):
+    """What `approved` has: the metadata that an undo writes back, and `pieces`."""
+    found = meta(issue).get("approved", {})
+    return json.loads(found) if isinstance(found, str) else dict(found)
+
+
 def unsettled(children):
     """Whether the user took back replies of which the loop does not know yet if they are on GitHub."""
     return any("post" in meta(c) and c["status"] != "closed" for c in children)
@@ -974,8 +981,11 @@ def release(name, row, epic, children, finish, auto, note):
         save(name, child["id"], said | {key: None for key in OF_WORKER if key in m}, "--status", "closed", *free)
     notes = ["--append-notes", note] if note else []
     left = local_head(epic, row) if "undone" in meta(epic) else None
+    before = {key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)} if in_round(epic) else {}
     if not work and in_round(epic):
-        fields = dict.fromkeys(("feedback", "from", "to", "back", "approved", "undone", "round", *OF_WORKER)) | {"auto": auto}
+        before |= {key: meta(epic)[key] for key in ("undone", "round") if key in meta(epic)}
+        fields = dict.fromkeys(("feedback", "back", "undone", "round", *OF_WORKER))
+        fields |= {"auto": auto, "from": "planned", "to": "in_review", "approved": json.dumps(before | {"pieces": pieces})}
         if left:
             fields |= {"unpushed": "look", "review": None}
             if left != meta(epic).get("reviewed"):
@@ -987,7 +997,8 @@ def release(name, row, epic, children, finish, auto, note):
         bd(name, "update", *planned, "--status", "open")
     fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
-    before = {key: meta(epic)[key] for key in OF_ROUND if key in meta(epic)} if in_round(epic) else {}
+    if before:
+        before["undone"] = 1
     if before or pieces:
         fields["approved"] = json.dumps(before | {"pieces": pieces})
     if left or "unpushed" in meta(epic) or any("feedback" in labels(c) for c in work):
@@ -1421,6 +1432,10 @@ def undo(card_id):
     place = cards.own_column(found.issue, found.card["column"])
     if "from" not in m or "to" not in m or (place != m["to"] and not (place in same and m["to"] in same)):
         sys.exit(f"dispatch: {card_id} is in {cards.NAMES[found.card['column']]} and has no move to take back")
+    if place == "in_review" and "approved" in m:
+        pieces = approval(found.issue)["pieces"]
+        if not any(c["id"] in pieces and c["status"] == "closed" and "posted" not in meta(c) for c in found.children):
+            sys.exit(f"dispatch: every reply of {card_id} is posted already, so there is nothing to take back")
     return put(found, m["from"], undone=True)
 
 
@@ -1450,12 +1465,10 @@ def put(found, to, note=None, undone=False, fields=()):
         status = "open" if "go" in m and m.get("state") != "together" else "in_progress"
     if to == "planned":
         reset = ["open"] if "go" in m else []
-        before = m.get("approved", {})
-        if isinstance(before, str):
-            before = json.loads(before)
+        before = approval(issue)
         pieces = before.pop("pieces", [])
         if undone and before:
-            moved |= dict.fromkeys(OF_ROUND) | before | {"undone": 1}
+            moved |= dict.fromkeys((*OF_ROUND, "news")) | before
             # he may skip or answer these again; the worker of one goes on if he does not
             if begun := [c["id"] for c in children if "feedback" in labels(c) and c["status"] in ("in_progress", "blocked")]:
                 bd(name, "update", *begun, "--status", "planned")
@@ -1465,8 +1478,8 @@ def put(found, to, note=None, undone=False, fields=()):
             bd(name, "update", *tasks, "--status", "planned")
         if "go" in m:
             moved["go"] = None
-            if undone and place not in away:
-                note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
+        if undone and place not in away and ("go" in m or before):
+            note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
         for child in children:
             if child["id"] in pieces and child["status"] == "closed" and "posted" not in meta(child):
                 bd(name, "update", child["id"], "--status", "planned")  # post_replies() does the rest
@@ -2262,7 +2275,7 @@ class Dispatcher:
         else:
             old = [label for label in labels(card) if label.startswith("feedback ")]
             fields |= {"feedback": 1 + max((int(label.split()[1]) for label in old), default=0), "from": "in_review"}
-            fields |= dict.fromkeys(("go", "to", "back"))
+            fields |= dict.fromkeys(("go", "to", "back", "approved"))
             args = [*(f"--remove-label={label}" for label in old), f"--add-label=feedback {fields['feedback']}"]
             if card["issue_type"] != "epic":
                 args += ["--type", "epic"]
@@ -2343,6 +2356,29 @@ class Dispatcher:
                 continue
             log(f"{piece['id']}: its reply is on GitHub, {posted}")
             self.update(piece, "--status", "closed", post=None, posted=posted)  # an undo meanwhile planned it again
+            if back:
+                self.events.put(None)  # end_empty_rounds()
+
+    def end_empty_rounds(self, issues, row):
+        """An undo of an approval without fixes that came too late: all its replies turned out to be on GitHub, so the card
+        goes back to In review. After an approval with fixes the user decides, as their commits may be left."""
+        left = {i.get("parent") for i in issues.values() if i["status"] not in NOT_NEEDED}
+        posted = {i.get("parent") for i in issues.values() if "posted" in meta(i)}
+        for card in issues.values():
+            if card["status"] != "planned" or card["id"] not in posted - left or not in_round(card) or "undone" in meta(card) or owner(card, row) != PROFILE:
+                continue
+            lock = move_lock(card["id"])
+            if not lock.take():  # the user moves it right now
+                self.look_again(time.time() + 10)
+                continue
+            try:
+                now = self.fresh(card)
+                if now["status"] == "planned" and meta(now) == meta(card) and all(c["status"] in NOT_NEEDED for c in self.tasks(card)):
+                    log(f"{card['id']}: its replies were on GitHub before they were taken back")
+                    release(card["list"], row, now, [], "review", meta(now).get("auto"), None)
+                    self.events.put(None)
+            finally:
+                lock.free()
 
     def follow_drafts(self, card, found):
         """Moves a card out of Deferred when one of its pull requests is no draft any more, or none is open."""
@@ -2379,7 +2415,7 @@ class Dispatcher:
                 if pr and pr["state"] == "OPEN" and pr["baseRefName"] == branch:
                     self.set_base(card, pr, base)
         log(f"{card['id']}: #{found.pr['number']} is {found.state}, #{rest[0]} is next")
-        old = ("look", "worktree", "branch", "base", "adopted", "round", "reviewed", "unreviewed", "merged", "fixes", "unpushed")
+        old = ("look", "worktree", "branch", "base", "adopted", "round", "reviewed", "unreviewed", "merged", "fixes", "unpushed", "from", "to", "approved")
         self.update(card, pr=rest[0], stack=" ".join(rest[1:]) or None, **dict.fromkeys(old))
         self.poll_at = time.time()
 
@@ -2532,6 +2568,7 @@ class Dispatcher:
         issues = {i["id"]: i for i in query("list", "--all")}
         self.put_away(issues, row)
         self.post_replies(issues, row)
+        self.end_empty_rounds(issues, row)
         self.approve_plans(issues)
         known = with_others(name, issues)
         family = defaultdict(list)

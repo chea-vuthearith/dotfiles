@@ -540,8 +540,6 @@ class Replies(unittest.TestCase):
         self.assertEqual(sorted(text for _, _, text in self.said()), sorted([f"about {sent}", *(f"new {title}" for title in left)]))
 
     def test_taken_back_while_the_first_reply_is_sent(self):
-        import github
-
         self.three_replies()
         reply, sent = github.reply, []
 
@@ -599,6 +597,144 @@ class Replies(unittest.TestCase):
         dispatcher.move(self.card, "open", [])
         self.round()
         self.assertEqual(len(self.said()), 3)
+
+    # ------------------------------------------------ the same for a round without a fix
+
+    def only_replies(self, *titles):
+        self.feedback(*titles, **dict.fromkeys(titles, "disagree"))
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual(self.place()[0], "in_review")
+
+    def open_pieces(self):
+        return {title for title, piece in self.pieces().items() if piece["status"] == "planned"}
+
+    def refused(self, why):
+        before = self.show(self.card)
+        with self.assertRaisesRegex(SystemExit, why):
+            dispatcher.undo(self.card)
+        self.assertEqual((self.show(self.card)["status"], self.meta(self.card)), (before["status"], dispatcher.meta(before)))
+
+    def test_only_replies_taken_back(self):
+        self.feedback("one", "two", "three", "left", one="disagree", two="disagree", three="question")
+        dispatcher.answer(self.pieces()["left"]["id"], ["--skip"])
+        before, items = self.meta(self.card), self.shown()["items"]
+        dispatcher.move(self.card, "open", [])
+        self.took_back()
+        after = self.meta(self.card)
+        self.assertEqual({k: v for k, v in after.items() if k != "from"}, {k: v for k, v in before.items() if k != "from"})
+        self.assertCountEqual(self.shown()["items"], items)
+        self.assertEqual((self.place()[0], self.said()), ("planned", []))
+        dispatcher.answer(self.pieces()["left"]["id"], ["Not now."])
+        bd("update", self.pieces()["left"]["id"], "--set-metadata=verdict=disagree")
+        self.skip("one")
+        self.round()
+        self.assertCountEqual([text for _, _, text in self.said()], ["about two", "about three", "Not now."])
+
+    def test_only_skipped_taken_back(self):
+        self.feedback("a", "b")
+        self.skip("a", "b")
+        self.round()
+        self.assertEqual(self.place()[0], "in_review")
+        self.took_back()
+        self.assertEqual(self.open_pieces(), {"a", "b"})
+        self.assertEqual([i["skip"] for i in self.shown()["items"]], [True, True])
+        dispatcher.answer(self.pieces()["a"]["id"], ["Do it."])
+        dispatcher.move(self.card, "open", [])
+        self.assertIn("Do it.", self.build("a"))
+        self.assertEqual(self.said(), [])
+
+    def undo_during_the_first_reply(self):
+        reply, sent = github.reply, []
+
+        def interrupted(repo, to, says, *more, **options):
+            posted = reply(repo, to, says, *more, **options)
+            if not sent:
+                sent.append(says)
+                dispatcher.undo(self.card)
+            return posted
+
+        with patch.object(github, "reply", interrupted):
+            self.round()
+        self.round()
+        return sent[0]
+
+    def test_only_replies_taken_back_while_the_first_is_sent(self):
+        self.only_replies("one", "two", "three")
+        sent = self.undo_during_the_first_reply()
+        self.assertEqual(self.place()[:2], ("planned", "Approve the plan for the feedback"))
+        self.assertEqual(len(self.said()), 1)
+        self.approve_again(sent)
+
+    def test_the_only_reply_was_sent_during_the_undo(self):
+        self.only_replies("one")
+        self.undo_during_the_first_reply()
+        self.round()
+        self.assertEqual((self.place()[:2], len(self.said()), self.open_pieces()), (("in_review", None), 1, set()))
+        self.refused("nothing to take back")
+
+    def test_every_reply_is_posted(self):
+        self.only_replies("one", "two")
+        self.round()
+        self.assertEqual(len(self.said()), 2)
+        self.refused("nothing to take back")
+        self.assertEqual(self.place()[0], "in_review")
+
+    def test_only_replies_with_older_fixes_that_wait_for_his_look(self):
+        self.fixed("a")
+        self.feedback("c", card=self.card, minutes=11, c="disagree")
+        before = self.meta(self.card)
+        dispatcher.move(self.card, "open", [])
+        self.took_back(feedback=2, unpushed="look")
+        after = self.meta(self.card)
+        keys = ("review", "reviewed", "unreviewed", "round", "undone", "branch", "worktree")
+        self.assertEqual({k: after.get(k) for k in keys}, {k: before.get(k) for k in keys})
+        self.assertEqual(self.pieces()["a"]["status"], "closed")
+        dispatcher.move(self.card, "open", [])
+        self.round()
+        self.assertEqual((self.place()[:2], self.on_github()[0]), (("in_review", "Look at the fixes"), "feature"))
+        self.go()
+        self.round()
+        self.assertEqual((self.on_github()[0], [text for _, _, text in self.said()]), ("fix a", ["about c", "Done."]))
+
+    def test_commits_of_an_earlier_undo_are_not_forgotten(self):
+        self.feedback("a", "b", b="disagree")
+        DOWN.touch()
+        dispatcher.move(self.card, "open", [])
+        self.build("a")
+        self.took_back()
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual(self.meta(self.card)["unpushed"], "look")
+        self.took_back()
+        dispatcher.move(self.card, "open", [])
+        self.assertEqual((self.place()[0], self.meta(self.card)["unpushed"]), ("in_review", "look"))
+
+    def test_auto_approval_of_replies_taken_back(self):
+        self.feedback("one", one="disagree")
+        bd("update", self.card, "--set-metadata=auto=approve")
+        DOWN.touch()
+        self.round()
+        self.assertEqual(self.place()[0], "in_review")
+        self.took_back()
+        self.round()
+        self.assertEqual(self.place()[:2], ("planned", "Approve the plan for the feedback"))
+
+    def test_not_taken_back_after_something_else_happened(self):
+        self.only_replies("one")
+        DOWN.touch()
+        self.round()
+        dispatcher.move(self.card, "deferred", [])
+        dispatcher.undo(self.card)
+        self.assertEqual(self.place()[0], "in_review")
+        self.refused("no move to take back")
+
+        self.only_replies("two")
+        self.feedback("three", card=self.card, minutes=11)
+        self.refused("no move to take back")
+        self.assertNotIn("approved", self.meta(self.card))
+
+        self.only_replies("four")
+        bd("close", self.card, "--force")
+        self.refused("no move to take back")
 
     # ------------------------------------------------ an approval while new feedback is taken up
 
