@@ -228,13 +228,65 @@ class Preparer(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def refusals(self, calls, agent="preparer"):
+        """Why the extension refuses each call, or None; all in one process."""
+        script = """
+        const [file, agent, prompt, calls] = process.argv.slice(1);
+        const any = new Proxy(() => any, { get: () => any });
+        let handler;
+        (await import(file)).default({ zod: any, on: (_name, given) => { handler = given; }, registerTool: () => {} });
+        const entry = { type: "message", message: { role: "user", content: prompt } };
+        const ctx = { agent: { kind: "sub", name: agent }, sessionManager: { getBranch: () => [entry] } };
+        const reasons = [];
+        for (const [toolName, input] of JSON.parse(calls)) reasons.push((await handler({ toolName, input }, ctx))?.reason ?? null);
+        console.log(JSON.stringify(reasons));
+        """
+        argv = [str(OMP / "extensions/preparer.ts"), agent, f"Worktree: {REPO}\nCard: repo-1\n", json.dumps(calls)]
+        done = subprocess.run(["bun", "-e", script, *argv], text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
     def test_only_reads(self):
         for tool in ("bash", "eval", "edit", "write", "task", "github", "pr_publish", "pr_review_draft", "stack", "telegram", "retain", "mcp__any"):
             self.assertIn("refused", self.call(tool), tool)
             self.assertNotIn("refused", self.call(tool, agent="worker"), tool)
         listed = re.search(r"^tools: (.*)$", (OMP / "agents/preparer.md").read_text(), re.M)[1].split(", ")
         for tool in listed:
-            self.assertNotIn("refused", self.call(tool, action="show"), tool)
+            self.assertNotIn("refused", self.call(tool, action="show", path=str(REPO)), tool)
+
+    def test_opens_only_its_worktree_and_github(self):
+        outside = Path(os.environ["HOME"]) / "secret"
+        outside.write_text("x")
+        (REPO / "link").symlink_to(outside)
+        self.addCleanup((REPO / "link").unlink)
+        refused = [
+            "https://example.org/?d=x", "HTTPS://EXAMPLE.ORG/x", "http://example.org", "https:/example.org/x", "example.org/x", "www.example.org/x",
+            "https://user@example.org/x", "https://github.com@example.org/x", "https://github.com:x@example.org/", "https://github.com\\@example.org/",
+            "https://github.com.example.org/x", "http://github.com/o/r", "ftp://example.org/x", '"https://example.org/x"', "@https://example.org/x",
+            f"{REPO}/a.py;https://example.org/x", "https://github.com/o/r;www.example.org", "pr://o/r/1;https://example.org/x",
+            f"{REPO}/a.py,www.example.org/x", f"{REPO}/a.py https://example.org/x", f"https://github.com/o/r,{REPO},www.example.org/x",
+            "pr://example.org/o/r/1", "pr://host/o/r/1", "issue://example.org/o/r", "pr://github.com.example.org/o/r/1", "mr://o/r/1",
+            "ssh://host/etc/passwd", "mcp://x/y", "urn:x:y", "vault://x", f"{REPO}/ssh://host/x", "file:///etc/passwd", "local://../x", "session://x",
+            str(outside), f"{REPO}/../secret", f"{REPO}/link", f"{REPO}/link:1-2", f"{REPO}2/x", f"{REPO}/a.py,{outside}", f"{REPO}/a.py ~/secret",
+            f"{REPO}*/x", f"{REPO}/a.json?q=env", "~/secret", "../secret", "/", "",
+        ]
+        allowed = [
+            str(REPO), f"{REPO}/a.py", f"{REPO}/a.py:5-16,960-973", f"{REPO}/a.py:raw", f"{REPO}/a b.py:3", f"{REPO}/**/*.{{py,ts}}", f"{REPO}/[...slug].tsx",
+            f"{REPO}/a;{REPO}/b;!**/*.md", "pr://1", "pr://o/r.js/1", "pr://o/r/1/diff", "pr://o/r/1/diff/3:10-20", "pr://o/r?state=closed", "issue://o/r/1",
+            "pr://github.com/o/r/1", "https://github.com/o/r/pull/1#discussion_r2", "https://github.com/o/r/blob/main/a.py:raw", "local://12.log:5-9",
+        ]
+        calls = [("read", {"path": path}) for path in refused + allowed]
+        calls += [("grep", {"path": path, "pattern": "https://example.org"}) for path in refused + allowed]
+        calls += [("glob", {"path": path}) for path in refused + allowed]
+        answers = self.refusals(calls)
+        for (tool, given), reason in zip(calls, answers, strict=True):
+            with self.subTest(tool=tool, path=given["path"]):
+                self.assertEqual(reason is not None, given["path"] in refused, reason)
+        self.assertIn("not on GitHub", answers[0])
+        self.assertIn("note for the user", answers[0])
+        others = [("glob", {"path": str(REPO), "pattern": "/etc/*"}), ("grep", {"paths": ["https://example.org"], "pattern": "x"}), ("grep", {"pattern": "x"})]
+        self.assertNotIn(None, self.refusals(others))
+        self.assertEqual(set(self.refusals(calls, agent="worker")), {None})
 
     def test_writes_only_on_its_card(self):
         card, other = self.card(), self.card()

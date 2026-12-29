@@ -1,7 +1,11 @@
 // Keeps the agent `preparer` (../agents/preparer.md) read-only, also when something it reads tells it otherwise.
 // Its `tools` list is not enough: omp adds the tools of extensions, MCP servers and ../tools to every subagent, and some
 // of those write to GitHub. So every tool that is not named here is refused, and `card` is its only way to write.
+// What it reads may be written by a stranger, so its paths are limited too: an address can carry a secret away, and so
+// can a reply that quotes a file, which auto approve posts without the user.
 
+import { realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type * as Zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
@@ -32,12 +36,69 @@ function assignment(ctx: ExtensionContext) {
   throw new Error("the prompt names no card");
 }
 
+const SELECTOR = "(:(raw|img|conflicts|[\\d,+-]+))*";
+// omp takes an owner with a dot, or one more name before the number, as another host: both must not match.
+const SAFE_URLS = [
+  new RegExp(`^https://github\\.com(/[\\w.~&+=:@%/?#-]*${SELECTOR})?$`, "i"),
+  new RegExp(`^(pr|issue)://((github\\.com/)?[\\w-]+/[\\w.-]+(/\\d+(/diff(/(all|\\d+))?)?)?|\\d+(/diff(/(all|\\d+))?)?)?/?(\\?[\\w.&=%+-]*)?${SELECTOR}$`),
+  // the rest of an output that omp cut off
+  new RegExp(`^local://[\\w-][\\w.-]*${SELECTOR}$`),
+  new RegExp(`^skill://[\\w-]+${SELECTOR}$`),
+];
+
+function isInside(path: string, folder: string) {
+  const root = realpathSync(folder);
+  let real = resolve(path);
+  for (;;) {
+    try {
+      real = realpathSync(real);
+      break;
+    } catch {
+      real = dirname(real); // not there: what counts is where its folder really is
+    }
+  }
+  return real === root || real.startsWith(`${root}/`);
+}
+
+// omp also splits a path at commas and spaces, repairs `https:/x`, and reads `www.x` as an address, so every part counts.
+function isSafeFile(entry: string, folder: string) {
+  if (/["\\]|:\/|(^|[^\w.])\.\.([^\w.]|$)/.test(entry)) return false;
+  if (/\?[\w.-]*=/.test(entry)) return false; // a jq or SQL query, which can reach beyond the file
+  if (entry.startsWith("!")) return !entry.includes(":") && !/[\s,]/.test(entry);
+  if (!entry.startsWith("/") || !isInside(entry, folder)) return false;
+  return entry.split(/[\s,]+/).every((part, index) => {
+    if (index > 0 && !part.startsWith("/")) return !/^([~@:]|www\.)|:(?!raw|img|conflicts|[\d-])/i.test(part);
+    const literal = part.replace(/:.*$/, "").replace(/[^/]*[*?[{].*$/, ""); // without selector and glob
+    return isInside(part, folder) && isInside(literal, folder);
+  });
+}
+
+/** Why a call of `read`, `grep` or `glob` is refused; undefined when all it names is safe. */
+function refusedPath(input: Record<string, unknown>, folder: () => string) {
+  const { path } = input;
+  if (typeof path !== "string" || !path.trim()) return "name what to look at in `path`";
+  const unsafe = path
+    .split(";")
+    .map((entry) => entry.trim())
+    .find((entry) => entry && !SAFE_URLS.some((url) => url.test(entry)) && !isSafeFile(entry, folder()));
+  if (unsafe === undefined) return;
+  return `${unsafe} is not a file under your worktree (absolute path, without \`..\` or a query) and not on GitHub (https://github.com/, pr://, issue://). What you read could send a secret elsewhere. Name it in your note for the user instead`;
+}
+
 export default function (pi: ExtensionAPI) {
   const z = pi.zod;
 
   pi.on("tool_call", (event, ctx) => {
-    if (ctx.agent.name !== AGENT || ALLOWED[event.toolName] === true) return;
-    return { block: true, reason: `Blocked: the agent ${AGENT} only reads, and writes only with the tool \`card\`.` };
+    if (ctx.agent.name !== AGENT) return;
+    if (ALLOWED[event.toolName] !== true) {
+      return { block: true, reason: `Blocked: the agent ${AGENT} only reads, and writes only with the tool \`card\`.` };
+    }
+    if (!["read", "grep", "glob"].includes(event.toolName)) return;
+    const input: Record<string, unknown> = { ...event.input };
+    // omp takes these too, and joins them with `path`
+    const other = "paths" in input ? "paths" : event.toolName === "glob" && "pattern" in input ? "pattern" : undefined;
+    const reason = other ? `put \`${other}\` into \`path\`` : refusedPath(input, () => assignment(ctx).folder);
+    if (reason) return { block: true, reason: `Blocked: ${reason}.` };
   });
 
   const parameters = z.object({
