@@ -30,7 +30,9 @@
   dispatch at CARD [WHEN...]        when the card starts: "Mon 9:00", "tomorrow 14:00", "4 January 9:00", "in 2 hours". That is
                                     the user's go for one in Planned, Open or Deferred. In Mine it is a reminder, in Blocked the
                                     day to look at it again. Without WHEN the time is removed, and a card that this go took
-                                    to Open goes back
+                                    to Open goes back. "every Monday 9:00", "every day 8:00" or "every month on the 1st 9:00":
+                                    the card stays in Open and each round starts a copy of it, but none while the last copy
+                                    is not in Closed or Dropped. Without WHEN it stops and goes back to Planned
   dispatch tag CARD [+NAME | -NAME]...
                                     the user's own labels; they change nothing for the dispatcher
   dispatch quick FINISH [--profile NAME] TEXT...
@@ -122,6 +124,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 when it turns red;
                 dated = as JSON, that this time was the user's go: `to`, the column the card goes back to without it, `from`,
                 the `from` it had there, and `approved` = 1 when it was approved before it was put off;
+                repeat = how `start_at` repeats, as when.every() writes it: this card itself never starts, see make_round();
+                on a copy: copy_of = the card that repeats, round_at = the `start_at` it was made for, making = 1 while it is
+                not complete;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
 Only the usage limit of a profile is in files, in its folder in STATES: `limit` = when it ends, in seconds; `logins` = the
@@ -184,6 +189,7 @@ WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody clai
 TEXTS = {"answer", "reply", "done", "branch", "base"}  # metadata that someone wrote or named freely
 OF_WORKER = ("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted")  # metadata that goes with the worker
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
+SKIPPED = "Round skipped,"  # begins a note on a card that repeats; its copies do not get these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
 POLL = 300  # seconds between two looks at GitHub
 QUIET = 600  # seconds without news on a pull request before the feedback is taken up
@@ -710,9 +716,9 @@ def released(epic):
 
 
 def starts_later(card):
-    """When a released card starts, while that time is not there yet."""
+    """When a released card starts, while that time is not there yet; of one that repeats always its next round."""
     at = float(meta(card).get("start_at", 0))
-    return at if released(card) and at > time.time() else None
+    return at if released(card) and ("repeat" in meta(card) or at > time.time()) else None
 
 
 def hidden_until(issue):
@@ -1003,7 +1009,7 @@ def go(epic_id, finish, note=None, yes=False, asked=None, start=None):
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
     started = release(name, row, epic, children, finish, auto, note, start)
     if start:
-        print(f"{epic_id} starts {when.full(datetime.fromtimestamp(start['start_at']))}: {started} tasks, then {finish}")
+        print(f"{epic_id} {in_words(start)}: {started} tasks, then {finish}")
     elif started is None:
         print(f"{epic_id} is back in In review: there is nothing to fix, and the approved replies are posted")
     else:
@@ -1064,7 +1070,7 @@ def release(name, row, epic, children, finish, auto, note, start=None):
     planned = [c["id"] for c in work if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone", "start_at", "dated"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone", "start_at", "dated", "repeat"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if with_feedback:
         before["undone"] = 1
@@ -1347,27 +1353,35 @@ def at(card_id, words):
     if why := cards.no_time(name, issue, card["column"], children):
         sys.exit(f"dispatch: {card_id} {why}")
     try:
-        time_set = when.parse(text, datetime.now())
+        rule, time_set = when.every(text, datetime.now()) if when.repeats(text) else (None, when.parse(text, datetime.now()))
     except when.Unclear as error:
         sys.exit(f"dispatch: {error}")
-    seconds, day = int(time_set.timestamp()), when.full(time_set)
-    note = f"Permission, {today()}: starts {day}, set by the user"
+    if rule and (why := cards.no_repeat(issue, card["column"], children)):
+        sys.exit(f"dispatch: {card_id} {why}")
+    times = {"start_at": int(time_set.timestamp()), "repeat": rule}
+    note = f"Permission, {today()}: {in_words(times)}, set by the user"
     remember = ["--defer", ""] if issue.get("defer_until") else []  # bd's own date would hide the card or open it
     if card["column"] in ("mine", "blocked"):
-        bd(name, "update", card_id, *remember, *metadata(issue, {"start_at": seconds}))
-        print(f"{card_id} turns red {day}")
+        bd(name, "update", card_id, *remember, *metadata(issue, times))
+        print(f"{card_id} turns red {when.full(time_set)}")
         return ring_command()
     if remember:
         bd(name, "update", card_id, *remember)
     if released(issue):
-        bd(name, "update", card_id, "--append-notes", note, *metadata(issue, {"start_at": seconds}))
-        print(f"{card_id} starts {day}")
+        bd(name, "update", card_id, "--append-notes", note, *metadata(issue, times))
+        print(f"{card_id} {in_words(times)}")
         return ring_command()
-    return start_later(found, seconds, note)
+    return start_later(found, times, note)
 
 
-def start_later(found, seconds, note):
-    """The user's go for a card that is not released, from a time on. `dated` says how to take it back."""
+def in_words(times):
+    day = when.full(datetime.fromtimestamp(times["start_at"]))
+    return f"repeats {times['repeat']}, first {day}" if times["repeat"] else f"starts {day}"
+
+
+def start_later(found, times, note):
+    """The user's go for a card that is not released, from a time on: `times` has `start_at` and `repeat`. `dated` says how
+    to take it back."""
     import cards  # it imports this module
 
     name, _, card, issue, children, _ = found
@@ -1376,15 +1390,15 @@ def start_later(found, seconds, note):
     if place == "deferred":
         back = {"to": place, "from": m.get("from") or ("planned" if children else "todo")}
         if "go" in m and m.get("from") in cards.WORKING:
-            print(f"{issue['id']} starts {when.full(datetime.fromtimestamp(seconds))}")
-            return put(found, "open", note, more={"start_at": seconds, "dated": json.dumps(back | {"approved": 1})})
+            print(f"{issue['id']} {in_words(times)}")
+            return put(found, "open", note, more=times | {"dated": json.dumps(back | {"approved": 1})})
         # one task, or a card put away by hand together with its tasks
         put_off = [c["id"] for c in children if c["status"] == place] if "from" not in m else []
         if issue["issue_type"] != "epic":
             put_off = [issue["id"]]
         if put_off:
             bd(name, "update", *put_off, "--status", "planned")
-    start = {"start_at": seconds, "dated": json.dumps(back), "from": place, "to": "open"}
+    start = times | {"dated": json.dumps(back), "from": place, "to": "open"}
     if "drafts" in m:
         start["drafts"] = None
     return go(epic_of(name, card, issue), None, note=note, start=start)
@@ -1396,9 +1410,11 @@ def remove_time(found):
     if "start_at" not in m:
         print(f"{issue['id']} has no time")
         return 0
+    if "repeat" in m and released(issue):
+        return put(found, "planned", undone=True)
     if "dated" in m and released(issue):
         return take_time_back(found)
-    bd(found.name, "update", issue["id"], *metadata(issue, {"start_at": None, "dated": None}))
+    bd(found.name, "update", issue["id"], *metadata(issue, {"start_at": None, "dated": None, "repeat": None}))
     print(f"{issue['id']} has no time any more" + (" and starts now" if released(issue) else ""))
     return ring_command()
 
@@ -1409,7 +1425,7 @@ def take_time_back(found):
     back = json.loads(dated) if isinstance(dated, str) else dated
     if back["to"] == "planned":
         return put(found, "planned", undone=True)
-    left = {"from": back["from"], "start_at": None, "dated": None}
+    left = {"from": back["from"], "start_at": None, "dated": None, "repeat": None}
     note = f"Permission taken back, {today()}: the time to start was removed by the user"
     if "approved" in back:
         return put(found, "deferred", note, undone=True, more=left)
@@ -1615,7 +1631,7 @@ def put(found, to, note=None, undone=False, fields=(), more=None, status=None):
             moved["from"] = None
     # a card that is put away keeps its time for when it is back where it was
     if to not in away and (place not in away or to != m.get("from")):
-        moved |= {"start_at": None, "dated": None}
+        moved |= {"start_at": None, "dated": None, "repeat": None}
     end = status or to
     epic = issue["issue_type"] == "epic"
     if epic and to in ("open", "in_progress"):
@@ -2753,6 +2769,7 @@ class Dispatcher:
         self.post_replies(issues, row)
         self.end_empty_rounds(issues, row)
         self.approve_plans(issues)
+        self.make_rounds(issues)
         known = with_others(name, issues)
         family = defaultdict(list)
         for issue in issues.values():
@@ -2761,7 +2778,7 @@ class Dispatcher:
         for epic in mine:
             if epic["status"] == "in_review" and {"below", "branch"} <= meta(epic).keys() and "merged" not in meta(epic):
                 self.follow_below(epic, family[epic["id"]], known)
-            elif released(epic) and "branch" not in meta(epic) and on_github(row):
+            elif released(epic) and not {"branch", "repeat"} & meta(epic).keys() and on_github(row):
                 self.choose_below(epic, known, family)
         self.followed += [
             i for i in issues.values()
@@ -2789,7 +2806,8 @@ class Dispatcher:
                     self.look_again(at)
             if at := starts_later(epic):
                 self.still.pop(epic["id"], None)
-                self.look_again(at)
+                if at > time.time():  # else make_rounds() could not make the round and tries again
+                    self.look_again(at)
                 continue
             starts = self.feature(epic, children, known, ready)
             waiting += starts
@@ -2879,6 +2897,83 @@ class Dispatcher:
             release(found.name, found.row, epic, to_release(found.name, epic["id"]), meta(epic).get("finish") or "review", after_approval(epic), note)
             log(f"{epic['id']}: its plan is ready, released by auto approve")
             self.events.put(None)
+
+    def make_rounds(self, issues):
+        """Makes the copies of the cards that repeat and whose time has come."""
+        for card in list(issues.values()):
+            if "repeat" not in meta(card) or not released(card) or owner(card, card["repo"]) != PROFILE or float(meta(card)["start_at"]) > time.time():
+                continue
+            lock = move_lock(card["id"])
+            if not lock.take():  # the user moves it right now
+                self.look_again(time.time() + 5)
+                continue
+            try:
+                now = self.fresh(card)
+                if now["status"] == card["status"] and meta(now) == meta(card):
+                    self.make_round(card, issues)
+                self.events.put(None)
+            except CommandError as error:
+                log(f"{card['id']}: its round is not made: {error}")
+                self.look_again(time.time() + 60)
+            finally:
+                lock.free()
+
+    def make_round(self, card, issues):
+        """One copy, also when several rounds were missed. After a crash the same round goes on where it stopped."""
+        from cards import NAMES  # it imports this module
+
+        key, m = card["id"], meta(card)
+        due = int(m["start_at"])
+        day = when.full(datetime.fromtimestamp(due))
+        copies = [i for i in issues.values() if meta(i).get("copy_of") == key]
+        last = max(copies, key=lambda copy: meta(copy)["round_at"], default=None)
+        tasks = [i for i in issues.values() if i.get("parent") == key and i["status"] in ("open", "in_progress", "blocked", "mine")]
+        tasks.sort(key=lambda i: (i["created_at"], len(i["id"]), i["id"]))
+        note = []
+        if last is None or "making" in meta(last) or (meta(last)["round_at"] != due and last["status"] in ("closed", "dropped")):
+            if tasks:
+                self.copy_card(card, tasks, last if last and "making" in meta(last) else None, due, day)
+            else:
+                note = ["--append-notes", f"{SKIPPED} {day}: the card has no open tasks"]
+        elif meta(last)["round_at"] != due:
+            note = ["--append-notes", f"{SKIPPED} {day}: {last['id']} is still in {NAMES.get(last['status'], last['status'])}"]
+        if note:
+            log(f"{key}: {note[1]}")
+        self.update(card, *note, start_at=int(when.every(m["repeat"], datetime.now())[1].timestamp()))
+
+    def copy_card(self, card, tasks, begun, due, day):
+        """Makes the copy, or completes the one that was `begun`, and releases it. Until then it is in Planning."""
+        name, key, m = card["list"], card["id"], meta(card)
+        fields = {k: m[k] for k in ("finish", "go", "auto", "profile", "runs_on") if k in m}
+        link = {"copy_of": key, "round_at": due, "making": 1}
+        copy = begun or bd_json(name, "create", card["title"], "--type", "epic", "--status", "planning", "--metadata", json.dumps(link))
+        if begun:
+            self.update(copy, **link)
+        ids = {key: copy["id"]} | {task["id"]: f"{copy['id']}.{n}" for n, task in enumerate(tasks, 1)}
+        notes = [line for line in (card.get("notes") or "").splitlines() if not line.startswith(SKIPPED)]
+        notes.append(f"Permission, {today()}: the round of {day} of {key}, which the user set to repeat {m['repeat']}")
+        rows = []
+        made = datetime.now(UTC) - timedelta(seconds=len(tasks))
+        for n, issue in enumerate((card, *tasks)):
+            new = ids[issue["id"]]
+            row = {k: issue[k] for k in ("title", "description", "design", "acceptance_criteria", "notes", "priority", "issue_type", "labels") if k in issue}
+            row |= {"id": new, "status": "open" if issue["status"] == "in_progress" else issue["status"]}
+            row["created_at"] = f"{made + timedelta(seconds=n):%Y-%m-%dT%H:%M:%SZ}"  # the tasks start in this order
+            row["metadata"] = {k: meta(issue)[k] for k in ("check",) if k in meta(issue)}
+            row["dependencies"] = [
+                {"issue_id": new, "depends_on_id": ids.get(d["depends_on_id"], d["depends_on_id"]), "type": d["type"]} for d in issue.get("dependencies") or []
+            ]
+            if issue is card:
+                row |= {"status": "planning", "notes": "\n".join(notes), "metadata": link}
+                row["dependencies"].append({"issue_id": new, "depends_on_id": key, "type": "related"})
+            if comments := bd_json(name, "comments", issue["id"]):
+                row["comments"] = [{k: c[k] for k in ("author", "text", "created_at")} for c in comments]
+            rows.append(json.dumps(row))
+        # --allow-stale: a round that goes on writes the same rows again
+        bd(name, "import", "--allow-stale", "-", stdin="\n".join(rows))
+        copy |= {"list": name, "metadata": link}
+        self.update(copy, "--status", "open", **fields, start_at=due, making=None, **{"from": "planned", "to": "open"})
+        log(f"{key}: the round of {day} is {copy['id']}")
 
     def close_pull_request(self, issue, row):
         at = float(meta(issue)["close_pr_at"])

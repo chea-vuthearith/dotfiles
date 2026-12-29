@@ -28,7 +28,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "start_at": None}
+    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "start_at": None, "repeat": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -225,7 +225,7 @@ def apply(board, order):
             return "auto"
         case ["at", id, ""]:
             c = find(id)
-            c["start_at"] = None
+            c["start_at"] = c["repeat"] = None
             if c["column"] == "open":
                 c["column"] = "planned"
             derive(c)
@@ -240,6 +240,13 @@ def apply(board, order):
             if c["column"] == "mine":
                 c["red"] = None
             return f"{id} starts Mon 4 January 2027 09:00"
+        case ["at", id, "every Monday 9:00"]:
+            c = find(id)
+            c["start_at"] = {"at": 1798999200, "date": "Mon 4 January 2027 09:00", "label": "repeats, next Mon 09:00"}
+            c["repeat"] = "every Monday 09:00"
+            c["column"] = "open"
+            derive(c)
+            return f"{id} repeats every Monday 09:00, first Mon 4 January 2027 09:00"
         case ["at", _, when]:
             raise Refused(f'"{when}" is not a clear time; write it like "Mon 9:00" or "in 2 hours"')
         case ["tag", id, change]:

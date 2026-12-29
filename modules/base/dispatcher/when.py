@@ -1,9 +1,11 @@
 """Times as people write them, in the time zone of the machine."""
 
+import calendar
 import re
 from datetime import timedelta
 
 EXAMPLE = 'write it like "Mon 9:00", "tomorrow 14:00", "4 January 9:00" or "in 2 hours"'
+ROUNDS = 'write it like "every Monday 9:00", "every day 8:00" or "every month on the 1st 9:00"'
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
@@ -23,7 +25,7 @@ def parse(text, now):
     except (ValueError, OverflowError) as error:
         if isinstance(error, Unclear):
             raise
-        found = None  # such as 31 February or 25:00
+        found = None  # such as 31 February
     if found is None:
         raise Unclear(f'"{text.strip()}" is not a clear time; {EXAMPLE}')
     if found <= now:
@@ -40,18 +42,61 @@ def after(words, now):
     return (now + length).replace(second=0, microsecond=0)
 
 
-def on_day(words, now):
+def repeats(text):
+    return "every" in text.lower().split()
+
+
+def every(text, now):
+    """A time that repeats, in one way of writing that this also reads, and its next round after `now`."""
+    found = split(" ".join(text.lower().replace(",", " ").split()), now)
+    time, day = found or (now, "")
+    if day == "every day":
+        return f"every day {time:%H:%M}", time if time > now else time + timedelta(days=1)
+    weekday = one_of(DAYS, day.removeprefix("every "))
+    if weekday is not None:
+        at = time + timedelta(days=(weekday - now.weekday()) % 7)
+        return f"every {DAYS[weekday].capitalize()} {time:%H:%M}", at if at > now else at + timedelta(days=7)
+    date = re.fullmatch(r"every month on(?: the)? (\d{1,2})(?:st|nd|rd|th)?", day)
+    if not date or not 1 <= int(date[1]) <= 31:
+        raise Unclear(f'"{text.strip()}" is not a clear time to repeat; {ROUNDS}')
+    number = int(date[1])
+    at = in_month(time, number)
+    if at <= now:
+        at = in_month(time.replace(day=1) + timedelta(days=31), number)
+    return f"every month on the {number}{ending(number)} {time:%H:%M}", at
+
+
+def in_month(time, number):
+    """That day of the month, or the last one of a shorter month."""
+    return time.replace(day=min(number, calendar.monthrange(time.year, time.month)[1]))
+
+
+def ending(number):
+    return "th" if number in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+
+
+def split(words, now):
+    """Today at the clock time in the words, and the other words; None without exactly one clock time."""
     clocks = [c for c in CLOCK.finditer(words) if c[2] or c[3]]
     if len(clocks) != 1:
         return None
     clock = clocks[0]
     hour, minute, half = int(clock[1]), int(clock[2] or 0), clock[3]
+    if half and not 1 <= hour <= 12:
+        return None
     if half:
-        if not 1 <= hour <= 12:
-            return None
         hour = hour % 12 + (12 if half == "pm" else 0)
+    if hour > 23 or minute > 59:
+        return None
     time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    day = " ".join((words[: clock.start()] + " " + words[clock.end() :]).split()).removeprefix("on ")
+    return time, " ".join((words[: clock.start()] + " " + words[clock.end() :]).split()).removeprefix("on ")
+
+
+def on_day(words, now):
+    found = split(words, now)
+    if found is None:
+        return None
+    time, day = found
     if day in ("", "today"):
         return time
     if day == "tomorrow":

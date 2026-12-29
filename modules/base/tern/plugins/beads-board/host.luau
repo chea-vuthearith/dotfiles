@@ -898,8 +898,8 @@ local ACTIONS: { Action } = {
 				{
 					id = card.id,
 					key = "time " .. card.id,
-					title = card.ask_time .. " Like Mon 9:00, tomorrow 14:00 or in 2 hours. Empty removes the time.",
-					text = card.start_at and card.start_at.date,
+					title = card.ask_time .. " Like Mon 9:00, tomorrow 14:00, in 2 hours or every Monday 9:00. Empty removes the time.",
+					text = card["repeat"] or (card.start_at and card.start_at.date),
 					may_be_empty = true,
 					send = function(mode: Mode)
 						local presses, from = s.presses, card.column

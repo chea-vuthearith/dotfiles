@@ -3,7 +3,7 @@ parent. moves() has every move the user may make. Metadata read here and written
   from      the column before the last move
   review    what a card in review waits for, see ./github.py; without it, for the user's look
   pr        number of its pull request
-  start_at  its time from `dispatch at`, see ./dispatcher.py
+  start_at  its time from `dispatch at`, see ./dispatcher.py; repeat = when it comes again
 """
 
 import json
@@ -214,6 +214,8 @@ def column(issue, children, known):
         return status
     if "go" not in meta(issue):
         return "planned"
+    if "repeat" in meta(issue):  # its copies do the work
+        return "open"
     if needs_help(issue, children, known):
         return "blocked"
     if "start_at" in meta(issue) and not is_running([issue, *children]):  # also with work from before it had a time
@@ -222,12 +224,14 @@ def column(issue, children, known):
 
 
 def start_at(issue):
-    """The time from `dispatch at`: in seconds, in full, and as a label while it is not there yet."""
+    """The time from `dispatch at`: in seconds, in full, and as a label while it is not there yet or repeats."""
     kind = "starts" if released(issue) else TIME_LABEL.get(issue["status"])
     if not kind or "start_at" not in meta(issue):
         return None
     at = datetime.fromtimestamp(meta(issue)["start_at"])
     now = datetime.now()
+    if "repeat" in meta(issue):
+        return {"at": int(at.timestamp()), "date": when.full(at), "label": f"repeats, next {when.short(at, now)}"}
     return {"at": int(at.timestamp()), "date": when.full(at), "label": f"{kind} {when.short(at, now)}" if at > now else None}
 
 
@@ -248,6 +252,15 @@ def no_time(name, issue, place, children):
     put_off = () if place == "deferred" and "from" not in meta(issue) else ("deferred",)
     if issue["issue_type"] == "epic" and all(c["status"] in (*NOT_NEEDED, *put_off) for c in children):
         return "has no tasks that can start; plan it first"
+    return None
+
+
+def no_repeat(issue, place, children):
+    """Why a time that `dispatch at` can set on the card can't repeat, or None."""
+    if place in TIME_LABEL:
+        return f"is in {NAMES[place]}, where a time does not repeat; {when.EXAMPLE}"
+    if {"branch", "worktree", "pr"} & meta(issue).keys() or any(map(started, children)):
+        return "has begun, and only a card without any work can repeat; make a new one for it"
     return None
 
 
@@ -347,7 +360,7 @@ def still_needed(children, place, known):
 
 def needs_user(issue, children, place, known):
     """What the user has to do, when the work can't be finished without it. This makes the card red, and nothing else does."""
-    if place in NOT_WORKED_ON:
+    if place in NOT_WORKED_ON or (place == "open" and "repeat" in meta(issue)):  # each copy asks for itself
         return None
     if place == "planned" and "feedback" in meta(issue) and not may_approve_itself(issue):
         return "Approve the plan for the feedback"

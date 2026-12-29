@@ -1,4 +1,4 @@
-# Space s: a time to start, one that is refused, taken away again, and a reminder on a card in Mine.
+# Space s: a time to start, one that is refused, taken away again, one that repeats, and a reminder on a card in Mine.
 size 1500 900
 plugins load modules/base/tern/plugins/beads-board/tests/stub
 plugins run plugin.beads-board.open
@@ -39,6 +39,25 @@ key Enter
 plugins expect "open -> planned"
 wait 300
 shot removed
+key Space
+key s
+type "every Monday 9:00"
+key Enter
+plugins expect "repeats every Monday 09:00, first Mon 4 January 2027 09:00"
+plugins expect "repeats, next Mon 09:00  ·  Mon 4 January 2027 09:00"
+wait 300
+shot repeats
+key Space
+key s
+plugins expect "every Monday 09:00"
+wait 300
+shot repeats-change
+key ctrl+Backspace
+key ctrl+Backspace
+key ctrl+Backspace
+key ctrl+Backspace
+key Enter
+plugins expect "open -> planned"
 key /
 type "Renew the domain"
 key Enter
