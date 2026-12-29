@@ -17,5 +17,14 @@
       pulse.enable = true;
       wireplumber.enable = true;
     };
+    # earlyoom's SIGTERM is a clean exit, which on-failure (the packaged unit's default) does not restart.
+    # pipewire and pipewire-pulse keep on-failure: their sockets start them at the next client, without this delay.
+    systemd.user.services.wireplumber = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
   };
 }
