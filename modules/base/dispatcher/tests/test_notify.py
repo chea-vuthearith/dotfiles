@@ -42,7 +42,7 @@ class Notify(unittest.TestCase):
         stub.write_text(f"#!{shutil.which('bash')}\n[[ -e $THROWAWAY/no-network ]] && exit 1\n{{ cat; echo; echo ---; }} >>$THROWAWAY/sent\n")
         assert shutil.which("telegram-send") == str(stub), "the real telegram-send would run"
         dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
 
     def setUp(self):
         SENT.write_text("")

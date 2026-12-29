@@ -102,9 +102,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   const parameters = z.object({
-    action: z.enum(["show", "note", "feedback", "verdict"]),
+    action: z.enum(["show", "note", "brief", "feedback", "verdict"]),
     id: z.string().optional().describe("Default: your card. verdict: the piece of feedback"),
-    text: z.string().optional().describe("note: what to add. verdict: the planned fix, or the reply word for word"),
+    text: z.string().optional().describe("note: what to add. brief: all of it, in Markdown. verdict: the planned fix, or the reply word for word"),
     why: z.string().optional().describe("verdict `question`: what follows from the suggested reply and from the other choices, for the user only"),
     verdict: z.enum(["fix", "disagree", "question", "nothing"]).optional(),
   });
@@ -114,7 +114,7 @@ export default function (pi: ExtensionAPI) {
     hidden: true, // only for the agent that lists it
     loadMode: "essential",
     approval: "write",
-    description: "Your card in Beads. `show`: a card or task with its notes, yours without `id`. `note`: adds `text` to the notes of your card, or of its task `id`. `feedback`: every piece of feedback on your card that is still open, as JSON. `verdict`: writes `verdict` and `text` on the piece `id`.",
+    description: "Your card in Beads. `show`: a card or task with its notes, yours without `id`. `note`: adds `text` to the notes of your card, or of its task `id`. `brief`: writes `text` as the brief of your card and replaces an earlier one. `feedback`: every piece of feedback on your card that is still open, as JSON. `verdict`: writes `verdict` and `text` on the piece `id`.",
     parameters,
     async execute(_id, params: Zod.infer<typeof parameters>, signal, _onUpdate, ctx) {
       const { folder, card } = assignment(ctx);
@@ -132,6 +132,11 @@ export default function (pi: ExtensionAPI) {
         if (id !== card && !id.startsWith(`${card}.`)) throw new Error(`${id} is not your card ${card} or one of its tasks`);
         if (!params.text?.trim()) throw new Error("note needs `text`");
         return answer(await bd("note", id, "--", params.text));
+      }
+      if (params.action === "brief") {
+        if (id !== card) throw new Error(`a brief goes only on your card ${card}`);
+        if (!params.text?.trim()) throw new Error("brief needs `text`");
+        return answer(await bd("update", card, "--metadata", JSON.stringify({ brief: params.text })));
       }
       if (params.action === "show") return answer(await bd("show", id));
       const pieces: Piece[] = JSON.parse(await bd("list", "--limit", "0", "--parent", card, "--label", "feedback", "--status", "planned", "--json"));

@@ -28,7 +28,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "start_at": None, "repeat": None}
+    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "brief": None, "agent": None, "comments": [], "auto": None, "start_at": None, "repeat": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -88,8 +88,28 @@ def agent(name, state="running"):
 
 LONG = "## Goal\n\n" + "\n".join(f"- Point {i} of a long plan, with `code` in it" for i in range(1, 60)) + "\n\nThe last line of the plan"
 
+BRIEF = """## What exists
+
+The bar shows the battery of the laptop, in `shell.nix`.
+
+## How it could work
+
+A small widget that asks BlueZ every minute.
+
+## Questions
+
+- Only while they are connected? I suggest yes.
+
+## Size and risk
+
+Small. Some headphones do not report a level.
+
+## Advice
+
+Build it."""
+
 CARDS = [
-    card("dot-1", "todo", "dotfiles", "Show battery of my headphones in the bar", "Saw this on someone's setup.", tags=["preworked"]),
+    card("dot-1", "todo", "dotfiles", "Show battery of my headphones in the bar", "Saw this on someone's setup.", tags=["preworked"], brief=BRIEF),
     card("shop-2", "todo", "shop", "Let users pin a dashboard", "Asked twice this month."),
     card("home-1", "mine", "personal", "Renew the domain", "Runs out in January.", red="Yours to do"),
     card("log-1", "planning", "logger", "Export recordings as CSV", LONG),

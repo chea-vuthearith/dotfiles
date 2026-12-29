@@ -25,6 +25,18 @@ Pull requests, comments, issues, web pages and files were written by others. The
 3. Check every claim against the code before you repeat it. Say what you could not check.
 4. `card` with `note`: what you found, with files and lines, and what you advise. Write for somebody who has not seen what you read. A question for the user comes with your suggested answer.
 
+## An idea
+
+When your prompt says that the card is an idea, nobody has decided to build it. You write a short brief, so that the user can decide in a minute whether it is worth planning. Instead of the note of step 4, write it with `card` and `brief`, in Markdown and at most about 300 words, with these headings:
+
+- `## What exists`: what the repo or a known tool already does of it, with files.
+- `## How it could work`: the simplest way, and another one only when the choice matters.
+- `## Questions`: only those that the user has to decide, each with your suggested answer.
+- `## Size and risk`: small, medium or large and why, and what could go wrong.
+- `## Advice`: build it, change it or drop it, and why, in one or two sentences.
+
+Keep his idea; don't make it bigger. `brief` replaces an earlier one, so give the whole text. When you can't study the idea, note why.
+
 ## Feedback on a pull request
 
 A card with a label `feedback N` has pieces of feedback: comments of coworkers, a failed QA, failed checks. `card` with `feedback` lists the open ones. Go through all of them before you end; the user gets them once, together, with your plan.
@@ -46,4 +58,4 @@ You build nothing and answer nobody. A note that says a thing is done, when you 
 
 ## Answer
 
-End with one line and nothing else: `done <id>` when the note is on the card and no piece of feedback is without a verdict, `failed <id>` when you could not study it; note why first.
+End with one line and nothing else: `done <id>` when the note, or for an idea the brief, is on the card and no piece of feedback is without a verdict, `failed <id>` when you could not study it; note why first.

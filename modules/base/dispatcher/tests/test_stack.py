@@ -116,7 +116,7 @@ class Stack(unittest.TestCase):
     def repo(folder):
         dispatcher.sh("git", "init", "-q", "-b", "main", str(folder))
         dispatcher.git(folder, "commit", "-q", "--allow-empty", "-m", "start")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=folder)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=folder)
 
     def setUp(self):
         for profile in dispatcher.PROFILES:

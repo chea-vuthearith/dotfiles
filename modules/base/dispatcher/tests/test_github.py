@@ -95,7 +95,7 @@ class GitHub(unittest.TestCase):
         dispatcher.git(REPO, "remote", "add", "origin", str(remote))
         dispatcher.git(REPO, "push", "-q", "-u", "origin", "main")
         dispatcher.git(REPO, "remote", "set-head", "origin", "main")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
         (LIST / "source").write_text("made-up/repo\n")
 
     def setUp(self):
@@ -235,7 +235,7 @@ class GitHub(unittest.TestCase):
     # ------------------------------------------------ when it asks
 
     def test_no_request_without_cards_in_review(self):
-        self.card(status="todo")
+        self.card(status="planned")
         bd("update", self.card(), "--unset-metadata", "pr")
         self.card(profile="personal")
         self.look(pull_request())

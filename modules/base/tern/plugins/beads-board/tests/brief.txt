@@ -1,0 +1,13 @@
+# An idea with a brief: the tag on the card, and the text in the open card below the user's own.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "5 need you"
+key /
+type "battery of my headphones"
+key Enter
+plugins expect "preworked"
+plugins expect "Brief from an agent, nothing is built"
+plugins expect "Build it."
+wait 300
+shot brief

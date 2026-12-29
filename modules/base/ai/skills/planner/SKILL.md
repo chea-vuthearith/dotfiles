@@ -28,7 +28,7 @@ On the laptop and desktop `bd` runs on the server, so it cannot read local files
 
 The user starts you with `plan <text>` or `plan <card id>`. With a card id the card is already an epic in `planning` with your pane on it. For a card you find yourself, do that with `dispatch plan <id> "$(hostname):$TERN_PANE"`; if it says the card has a planner in another pane, tell the user which one and stop. Read `bd show <id>`, its comments and its tasks first. What happens next depends on the column it was in:
 
-- Todo: plan it as below, with the card as the epic. Keep the user's words in the description and add the plan under them.
+- Todo: plan it as below, with the card as the epic. Keep the user's words in the description and add the plan under them. With the label `preworked` it has a brief from an agent in the metadata `brief`: check what it says, and ask the user its questions that still matter. He did not decide anything in it.
 - In review: he wants changes. Before you ask him anything, read his comments on the card, the pull request with its comments (`gh pr view <number> --comments`) and its diff (`gh pr diff <number>`). Ask him about what is unclear. Write the changes as new `planned` tasks under the same card. They are built on the same branch and pull request.
 - Planning or Planned: another planner was here, or the card has feedback from its pull request (below). Go on from what the card says.
 

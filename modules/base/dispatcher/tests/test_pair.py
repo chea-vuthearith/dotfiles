@@ -89,7 +89,7 @@ class Pair(unittest.TestCase):
         dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(remote))
         dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
         dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
         (LIST / "source").write_text(f"{dispatcher.OWNER}/repo\n")
         (LIST / "settings.json").write_text(json.dumps({"ending": "merge"}))
         dispatcher.git(REPO, "remote", "add", "origin", str(remote))

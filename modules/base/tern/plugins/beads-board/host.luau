@@ -1524,6 +1524,10 @@ local function panel(s: State, card: Card): Node
 	else
 		table.insert(parts, el("desc", "desc", { ui.md(card.desc) }))
 	end
+	if card.brief then
+		add("strong", "brief-head", "Brief from an agent, nothing is built")
+		table.insert(parts, el("desc", "brief", { ui.md(card.brief) }))
+	end
 	for i, item in card.items do
 		local on = s.inside and s.item == i
 		local lines = { el("item-says", "says", { txt("dim", item.from or ""), txt("", item.says or "") }) }

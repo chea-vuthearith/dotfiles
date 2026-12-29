@@ -98,7 +98,7 @@ def setUpModule():
     assert shutil.which("gh") == str(stub), "the real gh would run"
     dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
     dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "first")
-    dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+    dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
     (LIST / "source").write_text("made-up/repo\n")
     dispatcher.sh("git", "init", "-q", "--bare", "-b", "main", str(REMOTE))
     dispatcher.git(REPO, "remote", "add", "origin", str(REMOTE))

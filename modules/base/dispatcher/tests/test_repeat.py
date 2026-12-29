@@ -111,7 +111,7 @@ class Repeat(unittest.TestCase):
     def setUpClass(cls):
         dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
         dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
 
     def setUp(self):
         self.workers = FakeWorkers()

@@ -97,6 +97,9 @@ time: what it knows is in `bd`, in the metadata of the issues:
   card          job = prepare: the agent `preparer` studies the card while it is in Todo or Planning, and this goes when it is done.
                 A card that is put off or dropped meanwhile keeps it, for when it is back.
                 `stop`: a planner has the card, and the loop stops the preparer that still runs.
+                `prework`: it writes a brief on an idea in Todo while there is no approved work, see prework().
+                brief = that text; brief_of = the title and description it is about, or for which it failed, see text_key();
+                studies = the same while the preparer is at it
                 It has the fields of a worker above, on the card itself; work the user approved goes before it;
                 review = what a card in review waits for, from ./github.py; without it, for the user's look. `closed`: its pull
                 request was closed without a merge; `unmerged`: it was merged without some of the work;
@@ -129,12 +132,14 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 not complete;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
-Only the usage limit of a profile is in files, in its folder in STATES: `limit` = when it ends, in seconds; `logins` = the
-accounts it had then, because a new one may end it earlier.
+In files in STATES are the usage limit of a profile, in its folder: `limit` = when it ends, in seconds; `logins` = the
+accounts it had then, because a new one may end it earlier; and for all profiles `preworks` = the day of the last brief that
+was begun and how many were on that day.
 """
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import os
 import queue
@@ -173,6 +178,7 @@ DEPLOYS = STATES / "deploy"  # ID.env and ID.report of the unit dispatch-deploy@
 DEPLOY_TIME = 4 * 3600
 PAUSED = STATES / "paused"  # there while the user's pause lasts; its mtime says since when
 WORKERS = STATES / "workers"  # how many the user lets run, for all services together
+PREWORKED = STATES / "preworks"
 MODEL = os.environ.get("DISPATCHER_MODEL")  # unset: the model in the agent definition
 STRONG_MODEL = os.environ.get("DISPATCHER_STRONG_MODEL", "anthropic/claude-opus-5-6:high")
 RUNTIME = Path(os.environ.get("DISPATCHER_RUNTIME") or f"/run/user/{os.getuid()}/dispatcher")
@@ -183,11 +189,12 @@ KEEP_BOTH = "If both changes can't be kept, or one undoes something the user dec
 NOT_NEEDED = ("closed", "todo", "dropped")  # a feature is finished without its tasks in these
 LATER = ("planned", "deferred")  # a task in these waits until it is opened again
 OF_ROUND = ("feedback", "unpushed", "review", "look", "reviewed", "unreviewed", "closed_pr")  # what undo brings back with a plan for feedback
-PREPARED_IN = ("todo", "planning")  # a card is only studied in these
+PREPARED_IN = {"prepare": ("todo", "planning"), "prework": ("todo",)}  # a card is only studied in these, for each `job`
+PREWORKS = 3  # briefs begun in a day, for all services together
 HOLDS = ("running", "waiting", "paused")  # a worker in these has the worktree of its feature
 WORKABLE = ("open", "in_progress", "blocked", "closed")  # `bd` lets nobody claim a task in another status
-TEXTS = {"answer", "reply", "done", "branch", "base"}  # metadata that someone wrote or named freely
-OF_WORKER = ("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted")  # metadata that goes with the worker
+TEXTS = {"answer", "reply", "done", "branch", "base", "brief"}  # metadata that someone wrote or named freely
+OF_WORKER = ("worker", "state", "since", "level", "nudged", "question", "said", "before", "make_room", "halted", "studies")  # metadata that goes with the worker
 PLANNABLE = ("todo", "planning", "planned", "in_review")  # a planner may take up a card in these
 SKIPPED = "Round skipped,"  # begins a note on a card that repeats; its copies do not get these
 UNDO = 10  # seconds until the pull request of a dropped card is closed
@@ -741,7 +748,25 @@ def role_of(issue):
 
 
 def to_prepare(card):
-    return meta(card).get("job") == "prepare" and card["status"] in PREPARED_IN
+    return card["status"] in PREPARED_IN.get(meta(card).get("job"), ())
+
+
+def is_prework(issue):
+    return meta(issue).get("job") == "prework"
+
+
+def text_key(card):
+    """Changes with the title or the description. The letter keeps `bd` from making a number of it."""
+    text = f"{card['title']}\n{card.get('description') or ''}"
+    return f"t{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+
+
+def preworks_today():
+    try:
+        day, count = PREWORKED.read_text().split()
+    except OSError:
+        return 0
+    return int(count) if day == f"{datetime.now():%Y-%m-%d}" else 0
 
 
 def to_build(child):
@@ -2164,6 +2189,8 @@ class Dispatcher:
         self.adopting = {}  # this service's lists where every pull request of the user gets a card
         self.followed = []  # this service's cards whose pull request is asked about: in review, or in a round of feedback
         self.drafts = []  # those that wait in Deferred until a draft is ready
+        self.ideas = []  # this service's cards in Todo that have no brief on their text
+        self.in_open = False  # whether any list has a card in Open whose time has come
         self.poll_at = 0  # when GitHub is asked about them again
         self.clock = None  # when to look again without an event
         self.halting = False  # workers were stopped for a pause or a limit and may not all be put away yet
@@ -2318,6 +2345,9 @@ class Dispatcher:
         self.followed = []
         self.drafts = []
         self.adopting = {}
+        self.ideas = []
+        self.in_open = False
+        all_read = True
         for name, row in lists().items():
             if paused():
                 return None
@@ -2328,8 +2358,11 @@ class Dispatcher:
             except CommandError as error:
                 log(f"{name}: {error}")
                 self.look_again(time.time() + 60)
+                all_read = False
         if until:  # merges and the like went on, they need no model
             waiting = []
+        elif self.ideas:
+            self.prework(waiting, all_read)
         self.fill(waiting)
         self.follow_pull_requests()
         if not waiting and not self.busy:
@@ -2750,6 +2783,7 @@ class Dispatcher:
 
     def read(self, name, row):
         """Handles what changed in a list and returns the starts and wakes that wait for a free place."""
+        from cards import column  # it imports this module
 
         def query(*argv):
             found = bd_json(name, *argv, "--limit", "0")
@@ -2787,6 +2821,11 @@ class Dispatcher:
         self.drafts += [i for i in issues.values() if i["status"] == "deferred" and "drafts" in meta(i) and on_github(row) and owner(i, row) == PROFILE]
         ready = self.ready({i["id"] for i in query("ready")}, issues, known)
         waiting = self.to_study(issues, family, row)
+        self.ideas += self.find_ideas(issues, row)
+        self.in_open = self.in_open or any(
+            card["status"] == "open" and not card.get("parent") and column(card, family[card["id"]], known) == "open" and not starts_later(card) and not hidden_until(card)
+            for card in issues.values()
+        )
         still = []
         for epic in filter(released, issues.values()):
             if owner(epic, row) != PROFILE:
@@ -2823,13 +2862,82 @@ class Dispatcher:
         """The starts of preparers. A card with an open question waits for its answer."""
         starts = []
         for card in issues.values():
-            if not to_prepare(card) or owner(card, row) != PROFILE or meta(card).get("state") == "running":
+            if is_prework(card) or not to_prepare(card) or owner(card, row) != PROFILE or meta(card).get("state") == "running":
                 continue
             if meta(card).get("runs_on") != (wanted := wanted_profile(card, row)):
                 self.update(card, runs_on=wanted)
             if wanted == PROFILE and all(child["status"] != "mine" for child in family[card["id"]]):
                 starts.append(self.job(card, card, wake="worker" in meta(card)))
         return starts
+
+    def find_ideas(self, issues, row):
+        """The cards for prework(), also one whose brief is not finished."""
+        found = []
+        for card in issues.values():
+            m = meta(card)
+            if card["status"] != "todo" or card.get("parent") or not row["checkout"]:
+                continue
+            wanted = wanted_profile(card, row)
+            if is_prework(card):
+                if owner(card, row) != PROFILE:
+                    continue
+                if wanted != PROFILE and m.get("state") != "running":
+                    self.update(card, runs_on=wanted)
+                    continue
+            elif "job" in m or "state" in m or wanted != PROFILE or m.get("brief_of") == text_key(card):
+                continue
+            found.append(card)
+        return found
+
+    def prework(self, waiting, all_read):
+        """While no service has approved work, a preparer writes a brief on one idea; it stops as soon as there is some."""
+        if not self.places.take():
+            return self.look_again(time.time() + 2)
+        try:
+            active = list(running())
+            work = waiting or self.in_open or any(self.waiting_elsewhere()) or not all(map(is_prework, active))
+            if work:
+                for idea in self.ideas:
+                    if meta(idea).get("state") == "running" and meta(idea)["worker"] in self.workers.jobs:
+                        log(f"{idea['id']}: stopped, there is approved work")
+                        self.pause(idea)
+            elif not active and all_read and self.events.empty():  # an event may bring work
+                self.write_brief()
+        except (CommandError, RuntimeError) as error:
+            log(f"prework: {error}")
+            self.look_again(time.time() + 60)
+        finally:
+            self.places.free()
+        return None
+
+    def write_brief(self):
+        """Goes on with a brief that was stopped, else begins the next one if the day has any left."""
+        tries = lambda idea: self.refused.get(idea["id"], (0, ""))[0]  # noqa: E731
+        ideas = sorted(self.ideas, key=lambda i: (tries(i), not is_prework(i), i["priority"], i["created_at"]))
+        count = preworks_today()
+        idea = next((i for i in ideas if is_prework(i) or count < PREWORKS), None)
+        if idea is None:
+            tomorrow = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            return self.look_again(tomorrow.timestamp())
+        if free_mb() < MIN_FREE_MB:
+            return self.look_again(time.time() + 60)
+        if not is_prework(idea):
+            write_whole(PREWORKED, f"{datetime.now():%Y-%m-%d} {count + 1}")  # first: a crash after it must not allow one more
+            old = ["--remove-label", "preworked"] if "preworked" in labels(idea) else []
+            self.update(idea, *old, job="prework", runs_on=PROFILE, brief=None, brief_of=None)
+        try:
+            self.update(idea, studies=text_key(idea))
+            self.start(idea, idea, wake="worker" in meta(idea))
+            self.refused.pop(idea["id"], None)
+        except (CommandError, RuntimeError) as error:
+            self.refused[idea["id"]] = (tries(idea) + 1, str(error))
+            raise
+        return None
+
+    def end_prework(self, idea):
+        """With a brief or without: the same text is not studied again."""
+        tag = ["--add-label", "preworked"] if "brief" in meta(idea) else []
+        self.update(idea, *tag, **self.forget() | {"job": None, "brief_of": meta(idea)["studies"]})
 
     def ready(self, found, issues, known):
         """The tasks that may start. `found` is what `bd` says, which knows nothing of cards on top of others or in other lists."""
@@ -3255,6 +3363,11 @@ class Dispatcher:
             self.pause(issue, "Your profile was at its usage limit and goes on now. Look at what is done and finish the rest.", "paused", halted=meta(issue)["since"])
         elif about != key:
             self.no_answer(issue, "You stopped without your one line. Look at what is done and finish the rest.")
+        elif is_prework(issue) and word == "done":
+            if "brief" in meta(issue):
+                self.end_prework(issue)
+            else:
+                self.no_answer(issue, "The brief is not on the card yet. Write it with `card` and `brief`.")
         elif role == "preparer":
             if word == "done" and (left := self.not_studied(issue)):
                 ids = ", ".join(c["id"] for c in left)
@@ -3310,7 +3423,9 @@ class Dispatcher:
             self.next_level(issue, int(meta(issue).get("level", 0)) + 1)
 
     def next_level(self, issue, level):
-        if int(meta(issue).get("level", 0)) >= 2:
+        if is_prework(issue):  # nobody asked for it, so it is no question to the user either
+            self.end_prework(issue)
+        elif int(meta(issue).get("level", 0)) >= 2:
             self.ask_user(issue)
         else:
             self.replace(issue, level)
@@ -3439,7 +3554,7 @@ class Dispatcher:
         if role_of(issue) == "worker":
             self.save_work(self.folder(self.parent(issue), issue), issue["title"])
         elif role_of(issue) == "preparer":
-            why = "You were paused. Go on; your notes are on the card."
+            why = "You were paused. Read the card again, it may have changed, and go on; your notes are on it."
         self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
 
     def tell(self, issue, text):
@@ -3503,6 +3618,8 @@ class Dispatcher:
                 "\nThis card answers feedback, and the user looks at the changes before anybody else sees them. So commit, but do not push, and write nothing "
                 "on GitHub: no reply, no comment, no change to a pull request. This counts also where your rules or the task say to push."
             )
+        if is_prework(issue):
+            text += "\nThis card is an idea: write its brief."
         if "before" in m:
             text += "\nAnother worker started on it and is gone. Read its notes and what it changed first."
         if comments := bd_json(epic["list"], "comments", epic["id"]):

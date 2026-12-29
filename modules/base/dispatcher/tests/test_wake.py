@@ -71,7 +71,7 @@ class Wake(unittest.TestCase):
             dispatcher.sh("git", "config", "--global", key, value)
         dispatcher.sh("git", "init", "-q", "-b", "main", str(REPO))
         dispatcher.git(REPO, "commit", "-q", "--allow-empty", "-m", "start")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
         (LIST / "source").write_text(f"{REPO}\n")
         for profile in dispatcher.PROFILES:
             (dispatcher.RUNTIME / profile).mkdir(parents=True, exist_ok=True)

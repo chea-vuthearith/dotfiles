@@ -150,7 +150,7 @@ fi
         (REPO / "tracked.txt").write_text("start\n")
         dispatcher.git(REPO, "add", ".")
         dispatcher.git(REPO, "commit", "-q", "-m", "start")
-        dispatcher.sh("bd", "create", "first", "-s", "todo", "--silent", cwd=REPO)
+        dispatcher.sh("bd", "create", "first", "-s", "dropped", "--silent", cwd=REPO)
         dispatcher.git(REPO, "remote", "add", "origin", str(remote))
         dispatcher.git(REPO, "push", "-q", "-u", "origin", "main")
         dispatcher.git(REPO, "remote", "set-head", "origin", "main")

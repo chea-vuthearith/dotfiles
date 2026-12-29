@@ -167,6 +167,7 @@ def card(name, row, issue, children, known):
         "repo": repo_of(row),
         "title": issue["title"],
         "desc": issue.get("description", ""),
+        "brief": m.get("brief"),  # what a preparer wrote about it as an idea
         "column": place,
         "from": m.get("from"),
         "red": red,
