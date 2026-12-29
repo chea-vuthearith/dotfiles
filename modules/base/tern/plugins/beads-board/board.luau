@@ -758,6 +758,7 @@ local HELP = {
 	{ "Tab Shift+Tab", "next, previous project" },
 	{ ".", "show or hide Closed and Dropped" },
 	{ "Space", "what you can do with the card" },
+	{ "Space y", "copy the id of the card" },
 	{ "o", "new idea, or a card for yourself" },
 	{ "tt tm td", "quick task that ends in review, merge, deploy" },
 	{ "u", "undo the last move" },
