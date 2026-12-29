@@ -130,7 +130,29 @@ in {
               Environment = [path];
             };
           };
+          dispatch-cleanup = {
+            Unit = {
+              Description = "Remove the worktrees of dropped cards";
+              After = ["beads.service"];
+            };
+            Service = {
+              Type = "oneshot";
+              ExecStart = "/etc/profiles/per-user/${username}/bin/dispatch cleanup";
+              Environment = [path];
+              StandardOutput = "null"; # it writes the same lines to the journal itself
+              StandardError = "journal";
+            };
+          };
         };
+
+      timers.dispatch-cleanup = {
+        Unit.Description = "Remove the worktrees of dropped cards every week";
+        Timer = {
+          OnCalendar = "Sun 05:00";
+          Persistent = true;
+        };
+        Install.WantedBy = ["timers.target"];
+      };
 
       paths = perProfile (profile:
         lib.nameValuePair "ring-dispatcher-${profile}" {

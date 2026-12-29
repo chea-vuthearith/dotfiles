@@ -49,6 +49,8 @@
   dispatch workers [N]              how many workers run and how many may, for all profiles together; N, 1 to 10, sets it.
                                     With a lower N the running ones finish. One that waits for its own long command, such
                                     as a test run, takes no place, so more than N may run
+  dispatch cleanup                  removes the worktrees of dropped cards, once a week by itself. What is not committed there
+                                    is committed to the branch first, and the branches stay. Ignored files go, and are listed
   dispatch ring                     make the services read the lists now
   dispatch ring-until-answered PROFILE
                                     the same for one service, retried until it answers (started by the bd hooks)
@@ -416,8 +418,15 @@ def worktree_of(issue, row):
     if folder and not Path(folder).is_dir():
         if not row["checkout"]:
             raise CommandError(f"there is no checkout of {row['source']} on this machine")
-        sh("wt", "-C", row["checkout"], "switch", meta(issue)["branch"], "--no-cd", "--yes")
+        # the user may have made it in another place than wt would
+        sh("env", f"WORKTRUNK_WORKTREE_PATH={folder}", "wt", "-C", row["checkout"], "switch", meta(issue)["branch"], "--no-cd", "--yes")
     return folder
+
+
+def save_work(folder, title):
+    if git(folder, "status", "--porcelain"):
+        git(folder, "add", "-A")
+        git(folder, "commit", "--no-verify", "-m", f"wip: {title}")
 
 
 def pair_lock(card_id):
@@ -1689,6 +1698,66 @@ def put(found, to, note=None, undone=False, fields=(), more=None, status=None):
     bd(name, "update", issue["id"], "--status", end, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
     print(f"{issue['id']}: {card['column']} -> {status or to}")
     return ring_command()
+
+
+def cleanup():
+    """Removes the worktrees of dropped cards. Their metadata stays: worktree_of() makes one again when the card is back."""
+    before = {name: every_issue(name) for name in lists()}
+    in_use = {meta(i).get("worktree") for known in before.values() for i in known.values() if known.get(i.get("parent"), i)["status"] not in ("closed", "dropped")}
+    failed = False
+    for name, known in before.items():
+        for card_id, card in known.items():
+            if card["status"] != "dropped" or card.get("parent") or not with_worktree(card_id, known):
+                continue
+            with moving(card_id):
+                now = every_issue(name)
+                if now[card_id]["status"] != "dropped":  # he took it back meanwhile
+                    continue
+                if pair_lock(card_id).held() or any(meta(i).get("state") not in (None, "parked", "together") for i in family(card_id, now)):
+                    tell(f"{card_id}: keeps its worktree, an agent still has it")
+                    continue
+                for issue in with_worktree(card_id, now):
+                    folder = meta(issue)["worktree"]
+                    try:
+                        if why := "another card uses it" if folder in in_use else remove_worktree(issue):
+                            tell(f"{issue['id']}: keeps {folder}, {why}")
+                    except CommandError as error:
+                        tell(f"{issue['id']}: keeps {folder}: {error}")
+                        failed = True
+    return 1 if failed else 0
+
+
+def remove_worktree(issue):
+    """Its work is on its branch after. Returns why it was kept instead."""
+    folder, branch = meta(issue)["worktree"], meta(issue)["branch"]
+    if (now := git(folder, "branch", "--show-current")) != branch:
+        return f"it is on {now or 'no branch'} and not on {branch}"
+    # git would add only the commit of a repo in it, without its files
+    if repos := [path for path in git(folder, "ls-files", "--others", "--exclude-standard").splitlines() if path.strip('"').endswith("/")]:
+        return f"it has other git repos in it: {', '.join(repos)}"
+    save_work(folder, issue["title"])
+    for path in git(folder, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory").splitlines():
+        tell(f"{issue['id']}: ignored, so not on {branch}: {path}")
+    sh("wt", "-C", folder, "remove", "--foreground", "--no-delete-branch")
+    tell(f"{issue['id']}: removed {folder}, the branch {branch} stays")
+    return None
+
+
+def every_issue(name):
+    return {issue["id"]: issue for issue in bd_json(name, "list", "--all", "--limit", "0")}
+
+
+def family(card_id, known):
+    return [issue for issue in known.values() if card_id in (issue["id"], issue.get("parent"))]
+
+
+def with_worktree(card_id, known):
+    return [i for i in family(card_id, known) if "worktree" in meta(i) and Path(meta(i)["worktree"]).is_dir()]
+
+
+def tell(text):
+    log(text)
+    print(text, flush=True)
 
 
 def find_list(issue_id, personal=False):
@@ -3276,7 +3345,7 @@ class Dispatcher:
                 if time.time() < limit:
                     self.look_again(limit)
                 else:
-                    self.save_work(self.folder(epic, task), task["title"])
+                    save_work(self.folder(epic, task), task["title"])
                     self.update(task, state="parked", since=int(time.time()))
                     state = "parked"
             if state in HOLDS and "parallel" not in labels(task):
@@ -3305,7 +3374,7 @@ class Dispatcher:
         others = [c for c in children if c is not task and "parallel" not in labels(c)]
         # else the changes are another worker's, or the user's
         if "parallel" in labels(task) or (not unchecked(epic) and all(meta(c).get("state") not in HOLDS for c in others)):
-            self.save_work(self.folder(epic, task), task["title"])
+            save_work(self.folder(epic, task), task["title"])
         if put_off:
             self.update(task, state="parked", since=int(time.time()))
         else:
@@ -3552,7 +3621,7 @@ class Dispatcher:
         if "worker" in meta(issue):
             stop_processes(meta(issue)["worker"])
         if role_of(issue) == "worker":
-            self.save_work(self.folder(self.parent(issue), issue), issue["title"])
+            save_work(self.folder(self.parent(issue), issue), issue["title"])
         elif role_of(issue) == "preparer":
             why = "You were paused. Read the card again, it may have changed, and go on; your notes are on it."
         self.update(issue, state=state, since=int(time.time()), make_room=None, question=meta(issue).get("question", why), **fields)
@@ -3720,11 +3789,6 @@ class Dispatcher:
 
     def main_branch(self, checkout):
         return sh("wt", "-C", checkout, "config", "state", "default-branch").strip()
-
-    def save_work(self, folder, title):
-        if git(folder, "status", "--porcelain"):
-            git(folder, "add", "-A")
-            git(folder, "commit", "--no-verify", "-m", f"wip: {title}")
 
     # ------------------------------------------------ cards built on another card
 
@@ -3917,7 +3981,8 @@ class Dispatcher:
                     self.update(task, merged=1)
                     return []
                 self.update(task, merged=1)
-                sh("wt", "-C", meta(task)["worktree"], "remove", "--foreground")
+                if Path(meta(task)["worktree"]).is_dir():
+                    sh("wt", "-C", meta(task)["worktree"], "remove", "--foreground")
         if "merged" not in meta(epic) and meta(epic).get("reviewed") != git(folder, "rev-parse", "HEAD"):
             return [self.job(epic, epic)]
         if waits_to_merge(epic):
@@ -4318,7 +4383,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "diff", "edit", "todo", "auto", "at", "tag", "pause", "resume", "workers", "adopt")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "diff", "edit", "todo", "auto", "at", "tag", "pause", "resume", "workers", "adopt", "cleanup")
 
 
 def main():
@@ -4384,6 +4449,8 @@ def command():
             return resume_command(*profile)
         case ["workers", *number] if len(number) < 2:
             return workers_command(number[0] if number else None)
+        case ["cleanup"]:
+            return cleanup()
         case ["ring"]:
             return ring_command()
         case ["ring-until-answered", profile]:

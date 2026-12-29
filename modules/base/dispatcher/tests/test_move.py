@@ -160,7 +160,7 @@ class Move(unittest.TestCase):
         epic, task = self.running()
         folder = Path(show(epic)["metadata"]["worktree"])
         (folder / f"{epic}.txt").write_text("work")
-        self.loop.save_work(folder, "work")
+        dispatcher.save_work(folder, "work")
         self.answer(task, "done")
         self.assertEqual(self.workers.started[-1], epic)
         self.answer(epic, "pass")
