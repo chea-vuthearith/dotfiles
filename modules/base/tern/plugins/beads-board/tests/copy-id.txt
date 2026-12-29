@@ -1,0 +1,31 @@
+# Space y copies the id of the card, in the list and in the open card, also when it has no pull request.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub/orders
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+expect-node ".card.sel"
+wait 300
+key /
+expect-node ".tn-pk"
+type "sort pinned"
+key Enter
+expect-node ".card.sel[aria-label='Sort pinned tickets']"
+wait 100
+key Space
+expect-node ".menu-row[aria-label='Copy the id of the card']"
+wait 300
+shot menu
+key y
+expect-node ".foot [role=status][aria-label*='Copied shop-5']"
+wait 300
+shot copied
+key j
+key k
+key l
+key Space
+key y
+expect-node ".foot [role=status][aria-label*='Copied shop-5']"
+key ?
+expect-node ".help-rows"
+wait 300
+shot help

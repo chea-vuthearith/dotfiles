@@ -583,6 +583,15 @@ local ACTIONS: { Action } = {
 		end,
 	},
 	{
+		key = "y",
+		name = "Copy the id of the card",
+		can = always,
+		run = function(s, card)
+			s.does.copy(card.id)
+			s.note = "Copied " .. card.id
+		end,
+	},
+	{
 		key = "Y",
 		name = "Copy the link of the pull request",
 		can = has_pr,
