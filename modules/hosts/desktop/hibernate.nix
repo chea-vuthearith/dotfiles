@@ -4,6 +4,14 @@
       HibernateDelaySec = "120min";
     };
     services.power-profiles-daemon.enable = true;
+    # earlyoom's SIGTERM is a clean exit, which the unit's on-failure does not restart.
+    systemd.services.power-profiles-daemon = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
     swapDevices = [
       {
         device = "/var/lib/swapfile";
