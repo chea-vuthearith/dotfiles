@@ -33,12 +33,15 @@
     systemd.user.services.refresh-rate-on-ac = {
       Unit = {
         Description = "Switch eDP-1 between 120Hz (AC) and 60Hz (battery)";
+        StartLimitIntervalSec = 0;
         After = ["graphical-session.target"];
         PartOf = ["graphical-session.target"];
       };
       Service = {
         ExecStart = "${refresh-rate}/bin/refresh-rate-on-ac";
-        Restart = "on-failure";
+        # earlyoom's SIGTERM is a clean exit, which on-failure does not restart.
+        Restart = "always";
+        RestartSec = "10s";
       };
       Install.WantedBy = ["graphical-session.target"];
     };

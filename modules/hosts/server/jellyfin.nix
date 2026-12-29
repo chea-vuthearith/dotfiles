@@ -19,8 +19,18 @@ in {
       # Group media + setgid so Sonarr (media-automation.nix) can import; world-readable.
       "d /srv/storage/media/shows 2775 ${username} media -"
     ];
-    # Library is on a nofail mount; don't start against an empty mountpoint.
-    systemd.services.jellyfin.unitConfig.RequiresMountsFor = ["/srv/storage"];
+    systemd.services.jellyfin = {
+      unitConfig = {
+        # Library is on a nofail mount; don't start against an empty mountpoint.
+        RequiresMountsFor = ["/srv/storage"];
+        StartLimitIntervalSec = 0;
+      };
+      # earlyoom's SIGTERM is a clean exit, which on-failure (the module's default) does not restart.
+      serviceConfig = {
+        Restart = lib.mkForce "always";
+        RestartSec = "10s";
+      };
+    };
 
     # Same pattern as frigate.nix's tailscale-funnel, but `serve`: tailnet only, not public.
     systemd.services.tailscale-serve-jellyfin = {

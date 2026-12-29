@@ -45,5 +45,13 @@
       extraArgs = ["--avoid" "^(frigate\\..*|go2rtc|ffmpeg|hindsight-api|ovnfs|omp( .*)?|\\.?tern(-wrapped)?)$"];
     };
     systemd.oomd.enable = false;
+    # Shows earlyoom's notifications. Its own SIGTERM is a clean exit, which on-failure (the packaged unit's default) does not restart.
+    systemd.user.services.systembus-notify = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
   };
 }

@@ -28,6 +28,7 @@
     systemd.services.ollama = {
       after = ["nvidia-persistenced.service"];
       wants = ["nvidia-persistenced.service"];
+      unitConfig.StartLimitIntervalSec = 0;
       # Model loads and CPU fallback must not starve Frigate's CPU detector (frigate.nix).
       serviceConfig = {
         Nice = 10;
@@ -37,7 +38,8 @@
         # these caps the kernel kills only the runner inside this unit; Ollama starts a fresh one on the next request.
         # systemd's default OOMPolicy (stop) would take the whole unit down after such a kill, and upstream sets no Restart.
         OOMPolicy = "continue";
-        Restart = "on-failure";
+        # Not on-failure: earlyoom's SIGTERM is a clean exit.
+        Restart = "always";
         RestartSec = "5s";
         MemoryHigh = "3584M";
         MemoryMax = "4G";

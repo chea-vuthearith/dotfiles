@@ -34,5 +34,13 @@
       # earlyoom already enables systembus-notify; match it.
       notifications.systembus-notify.enable = true;
     };
+    # The module sets no Restart, so any exit, also a clean one after earlyoom's SIGTERM, would leave the disk unwatched.
+    systemd.services.smartd = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
   };
 }

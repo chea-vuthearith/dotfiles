@@ -1,5 +1,14 @@
 {...}: {
-  flake.modules.nixos.host-laptop = {...}: {
+  flake.modules.nixos.host-laptop = {...}: let
+    # earlyoom's SIGTERM is a clean exit, which the units' defaults (on-failure for upower, none for thermald) do not restart.
+    alwaysRestart = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
+  in {
     powerManagement.enable = true;
     services = {
       power-profiles-daemon.enable = false;
@@ -24,8 +33,9 @@
       sleep.settings.Sleep = {
         HibernateDelaySec = "60min";
       };
-      services.upower = {
-        after = ["multi-user.target"];
+      services = {
+        thermald = alwaysRestart;
+        upower = alwaysRestart // {after = ["multi-user.target"];};
       };
     };
   };

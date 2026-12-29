@@ -17,6 +17,23 @@
     };
 
     systemd.network.wait-online.enable = false; # network dont block boot
+
+    # earlyoom's SIGTERM is a clean exit, which on-failure (the packaged unit's default) does not restart.
+    systemd.services.NetworkManager = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
+    # The module sets no Restart, and NetworkManager waits a minute before it asks D-Bus to start this again.
+    systemd.services.wpa_supplicant = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
   };
   flake.modules.homeManager.base = {...}: {
     programs.zsh.shellAliases = {

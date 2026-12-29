@@ -26,6 +26,15 @@ in {
     # Added with a search for missing episodes, so listing a show starts downloads.
     series = [];
 
+    # earlyoom's SIGTERM is a clean exit, which the modules' defaults (on-failure, none for qBittorrent) do not restart.
+    alwaysUp = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = lib.mkForce "always";
+        RestartSec = "10s";
+      };
+    };
+
     provision = pkgs.writeShellApplication {
       name = "media-provision";
       runtimeInputs = with pkgs; [curl jq gnused coreutils findutils];
@@ -175,11 +184,16 @@ in {
     systemd.tmpfiles.rules = ["d ${downloads} 2775 qbittorrent media -"];
 
     systemd.services =
-      lib.genAttrs ["sonarr" "qbittorrent"] (_: {
-        serviceConfig.UMask = lib.mkForce "0002";
-        unitConfig.RequiresMountsFor = [storage];
-      })
+      lib.genAttrs ["sonarr" "qbittorrent"] (_:
+        lib.mkMerge [
+          alwaysUp
+          {
+            serviceConfig.UMask = lib.mkForce "0002";
+            unitConfig.RequiresMountsFor = [storage];
+          }
+        ])
       // {
+        prowlarr = alwaysUp;
         # Existing library files predate the media group; fix group, g+w and setgid dirs
         # on every boot (only touches what differs).
         media-library-perms = {
