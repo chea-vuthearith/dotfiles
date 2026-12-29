@@ -4,7 +4,15 @@
     boot.kernelParams = ["amdgpu.ppfeaturemask=0xffffffff"];
 
     systemd.packages = [pkgs.lact];
-    systemd.services.lactd.wantedBy = ["multi-user.target"];
+    systemd.services.lactd = {
+      wantedBy = ["multi-user.target"];
+      unitConfig.StartLimitIntervalSec = 0;
+      # earlyoom's SIGTERM is a clean exit, which on-failure (the packaged unit's default) does not restart.
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
 
     hardware.graphics.extraPackages = with pkgs; [
       rocmPackages.clr.icd

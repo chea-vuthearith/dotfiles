@@ -5,6 +5,14 @@
     lib,
     ...
   }: {
+    # earlyoom's SIGTERM is a clean exit, which on-failure (the module's default) does not restart.
+    systemd.user.services.dms = {
+      Unit.StartLimitIntervalSec = 0;
+      Service = {
+        Restart = lib.mkForce "always";
+        RestartSec = "2s";
+      };
+    };
     programs.dank-material-shell = {
       enable = true;
       systemd = {
