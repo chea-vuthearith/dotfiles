@@ -89,6 +89,14 @@ in {
       signKeyPaths = [config.sops.secrets.harmonia-key.path];
       settings.bind = "[::]:${toString cachePort}";
     };
+    # earlyoom's SIGTERM is a clean exit, which on-failure (the module's default) does not restart.
+    systemd.services.harmonia = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = lib.mkForce "always";
+        RestartSec = "10s";
+      };
+    };
     # Only the other hosts may connect. They are recognised by network card (MAC), not by address: a home range
     # like 192.168.0.0/24 is common elsewhere too, and a MAC is only visible inside the network its card is on.
     # The addresses are in the private flake because this repo is public. A new network card must be added there.

@@ -17,6 +17,15 @@ in {
       ];
     };
 
+    # earlyoom's SIGTERM is a clean exit, which on-failure (the packaged unit's default) does not restart.
+    systemd.services.tailscaled = {
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = "10s";
+      };
+    };
+
     # Skip autoconnect (instead of failing on boot) until the key is placed.
     systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists = authKeyFile;
 

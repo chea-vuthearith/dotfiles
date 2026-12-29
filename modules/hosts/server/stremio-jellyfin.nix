@@ -43,6 +43,7 @@
       after = ["network-online.target"];
       wants = ["network-online.target"];
       wantedBy = ["multi-user.target"];
+      unitConfig.StartLimitIntervalSec = 0;
       environment = {
         HOST = "127.0.0.1";
         PORT = toString port;
@@ -58,7 +59,8 @@
         DynamicUser = true;
         StateDirectory = "stremio-jellyfin";
         LoadCredential = "manage-key:${config.sops.secrets.stremio-jellyfin-manage-key.path}";
-        Restart = "on-failure";
+        # Not on-failure: earlyoom's SIGTERM is a clean exit.
+        Restart = "always";
         RestartSec = "5s";
         CapabilityBoundingSet = "";
         LockPersonality = true;
