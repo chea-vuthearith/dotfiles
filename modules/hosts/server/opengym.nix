@@ -21,9 +21,15 @@
     docker = lib.getExe config.virtualisation.docker.package;
     tailscale = lib.getExe config.services.tailscale.package;
     networkUnit = "docker-network-opengym.service";
-    onNetwork = {
+    container = {
       requires = [networkUnit];
       after = [networkUnit];
+      unitConfig.StartLimitIntervalSec = lib.mkForce 0;
+      # After a SIGTERM from earlyoom these containers end cleanly, which on-failure (the oci-containers default) does not restart.
+      serviceConfig = {
+        Restart = lib.mkForce "always";
+        RestartSec = "10s";
+      };
     };
   in {
     virtualisation.oci-containers = {
@@ -91,7 +97,7 @@
       };
 
       docker-opengym-api =
-        onNetwork
+        container
         // {
           # Invites are made by an admin, and a new instance has none. Seeding the first keeps a
           # stranger from signing up first and becoming the admin.
@@ -104,8 +110,8 @@
             fi
           '';
         };
-      docker-opengym-mcp = onNetwork // {serviceConfig.SuccessExitStatus = 143;};
-      docker-opengym-web = onNetwork;
+      docker-opengym-mcp = lib.mkMerge [container {serviceConfig.SuccessExitStatus = 143;}];
+      docker-opengym-web = container;
 
       # See tailscale-funnel in frigate.nix, which owns `/` on the same port.
       tailscale-funnel-opengym = {
