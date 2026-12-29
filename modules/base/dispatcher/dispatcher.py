@@ -27,6 +27,10 @@
   dispatch auto CARD [approve | merge | deploy HOST... | off]
                                     how far the card goes without the user; each step includes the ones before it. approve:
                                     to Open as soon as its plan is ready, once. Without a step: what is set
+  dispatch at CARD [WHEN...]        when the card starts: "Mon 9:00", "tomorrow 14:00", "4 January 9:00", "in 2 hours". That is
+                                    the user's go for one in Planned, Open or Deferred. In Mine it is a reminder, in Blocked the
+                                    day to look at it again. Without WHEN the time is removed, and a card that this go took
+                                    to Open goes back
   dispatch tag CARD [+NAME | -NAME]...
                                     the user's own labels; they change nothing for the dispatcher
   dispatch quick FINISH [--profile NAME] TEXT...
@@ -114,6 +118,10 @@ time: what it knows is in `bd`, in the metadata of the issues:
                 undone = 1: an approval with fixes was taken back, so its workers may have left commits nobody looked at;
                 from, to = the columns of the last move; back = the `from` of a deferred card that was dropped after;
                 close_pr_at = when the pull request of a dropped card is closed;
+                start_at = when the card starts, in seconds, until its first worker did; on one with the status mine or blocked
+                when it turns red;
+                dated = as JSON, that this time was the user's go: `to`, the column the card goes back to without it, `from`,
+                the `from` it had there, and `approved` = 1 when it was approved before it was put off;
                 auto = the steps the user allowed with `dispatch auto`, and the hosts: `approve merge deploy server laptop`.
                 `approve` goes when it is used; whether it merges or deploys is only in go or finish, see ending()
 Only the usage limit of a profile is in files, in its folder in STATES: `limit` = when it ends, in seconds; `logins` = the
@@ -145,6 +153,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
+
+import when
 
 OWNER = "chea-vuthearith"
 DEPLOY_REPO = f"{OWNER}/dotfiles"
@@ -699,6 +709,24 @@ def released(epic):
     return epic["issue_type"] == "epic" and epic["status"] in ("open", "in_progress") and "go" in meta(epic)
 
 
+def starts_later(card):
+    """When a released card starts, while that time is not there yet."""
+    at = float(meta(card).get("start_at", 0))
+    return at if released(card) and at > time.time() else None
+
+
+def hidden_until(issue):
+    """The date set with `bd update --defer`, while it is not there yet: `bd ready` leaves the issue out."""
+    if issue["status"] != "open" or not issue.get("defer_until"):
+        return None
+    at = datetime.fromisoformat(issue["defer_until"]).timestamp()
+    return at if at > time.time() else None
+
+
+def may_work(epic):
+    return released(epic) and not starts_later(epic)
+
+
 def role_of(issue):
     """The agent that works on it."""
     if "job" in meta(issue):
@@ -939,8 +967,9 @@ def profile_of(epic, row):
     return text
 
 
-def go(epic_id, finish, note=None, yes=False, asked=None):
-    """`note`: the user's permission, when he moved the card to Open. `asked`: the question he said yes to."""
+def go(epic_id, finish, note=None, yes=False, asked=None, start=None):
+    """`note`: the user's permission, when he moved the card to Open. `asked`: the question he said yes to. `start`: the
+    metadata of a card that starts later, see start_later()."""
     if finish is None and note is None:
         found = find_card(epic_id, up=True)
         if asked is not None:
@@ -949,7 +978,7 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
             return approve(found, yes)
     name, epic = find_epic(epic_id)
     known_profile(meta(epic).get("profile") or lists()[name]["profile"])
-    if epic["status"] in ("deferred", "dropped", "blocked"):
+    if epic["status"] in ("deferred", "dropped", "blocked") and not start:
         sys.exit(f"dispatch: {epic_id} is {epic['status']}; bring it back first with dispatch move")
     if in_round(epic) and epic["status"] == "planning":
         sys.exit(f"dispatch: the feedback on {epic_id} is still being studied; approve the plan when the card is in Planned")
@@ -957,6 +986,8 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     # after an undo the commits of its workers may be all that is left
     if not children and not in_round(epic) and "undone" not in meta(epic):
         sys.exit(f"dispatch: {epic_id} has no tasks to release")
+    if start and nothing_to_build(epic, children):
+        sys.exit(f"dispatch: {epic_id} has only replies to post and nothing to start; approve it without a time")
     # until the loop stopped it, a worker of what is closed now would go on
     if any(meta(i).get("state") == "running" for i in (epic, *children)) and (nothing_to_build(epic, children) or any("skip" in meta(c) for c in children)):
         sys.exit(f"dispatch: an agent of {epic_id} is still being stopped; approve the plan again in a moment")
@@ -970,8 +1001,10 @@ def go(epic_id, finish, note=None, yes=False, asked=None):
     source = row["source"]
     if finish == "deploy" and source != DEPLOY_REPO:
         sys.exit(f"dispatch: only {DEPLOY_REPO} can be deployed, not {source}")
-    started = release(name, row, epic, children, finish, auto, note)
-    if started is None:
+    started = release(name, row, epic, children, finish, auto, note, start)
+    if start:
+        print(f"{epic_id} starts {when.full(datetime.fromtimestamp(start['start_at']))}: {started} tasks, then {finish}")
+    elif started is None:
         print(f"{epic_id} is back in In review: there is nothing to fix, and the approved replies are posted")
     else:
         print(f"{epic_id} released: {started} tasks, then {finish}")
@@ -1004,8 +1037,8 @@ def close_approved(name, piece, fields=None):
     save(name, piece["id"], fields | said | {key: None for key in OF_WORKER if key in m}, "--status", "closed", *free)
 
 
-def release(name, row, epic, children, finish, auto, note):
-    """`auto`: the steps that are left. Returns how many tasks may start; None when there is only feedback with nothing to
+def release(name, row, epic, children, finish, auto, note, start=None):
+    """`auto`: the steps that are left. `start`: as for go(). Returns how many tasks may start; None when there is only feedback with nothing to
     fix and the card is back in In review."""
     work, pieces = [], []
     for child in children:
@@ -1031,7 +1064,7 @@ def release(name, row, epic, children, finish, auto, note):
     planned = [c["id"] for c in work if c["status"] == "planned"]
     if planned:
         bd(name, "update", *planned, "--status", "open")
-    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone"))
+    fields = dict.fromkeys(("reviewed", "unreviewed", "merged", "deploy", "fixes", "review", "look", "from", "to", "back", "closed_pr", "feedback", "approved", "undone", "start_at", "dated"))
     fields |= {"finish": finish, "go": finish, "runs_on": owner(epic, row), "auto": auto}
     if with_feedback:
         before["undone"] = 1
@@ -1045,6 +1078,7 @@ def release(name, row, epic, children, finish, auto, note):
         fields["round"] = "again" if local or meta(epic).get("round") in ("on", "again") else "new"
     if note:
         fields |= {"from": "planned", "to": "open"}
+    fields |= start or {}
     bd(name, "update", epic["id"], "--status", "open", *notes, *metadata(epic, fields))
     return len(work)
 
@@ -1287,7 +1321,9 @@ def epic_of(name, card, issue):
     """The id of the card as an epic, because only these are released; a loose task gets one."""
     if issue["issue_type"] == "epic":
         return issue["id"]
-    own = {k: v for k, v in meta(issue).items() if k in ("finish", "profile", "planner_pane", "auto")}
+    own = {k: v for k, v in meta(issue).items() if k in ("finish", "profile", "planner_pane")}
+    if auto := after_approval(issue):  # with `approve` the loop would release the new card by itself
+        own["auto"] = auto
     epic = bd_json(
         name, "create", issue["title"], "--type", "epic", "--status", "planned", "--priority", str(issue["priority"]),
         "--description", issue.get("description", ""), "--labels", ",".join(card["tags"]), "--metadata", json.dumps(own),
@@ -1298,6 +1334,86 @@ def epic_of(name, card, issue):
         bd(name, "import", "--allow-stale", "-", stdin=json.dumps(epic | {"comments": copies}))
     bd(name, "update", issue["id"], "--parent", epic["id"])
     return epic["id"]
+
+
+def at(card_id, words):
+    import cards  # it imports this module
+
+    found = find_card(card_id)
+    name, _, card, issue, children, _ = found
+    text = " ".join(words).strip()
+    if not text:
+        return remove_time(found)
+    if why := cards.no_time(name, issue, card["column"], children):
+        sys.exit(f"dispatch: {card_id} {why}")
+    try:
+        time_set = when.parse(text, datetime.now())
+    except when.Unclear as error:
+        sys.exit(f"dispatch: {error}")
+    seconds, day = int(time_set.timestamp()), when.full(time_set)
+    note = f"Permission, {today()}: starts {day}, set by the user"
+    remember = ["--defer", ""] if issue.get("defer_until") else []  # bd's own date would hide the card or open it
+    if card["column"] in ("mine", "blocked"):
+        bd(name, "update", card_id, *remember, *metadata(issue, {"start_at": seconds}))
+        print(f"{card_id} turns red {day}")
+        return ring_command()
+    if remember:
+        bd(name, "update", card_id, *remember)
+    if released(issue):
+        bd(name, "update", card_id, "--append-notes", note, *metadata(issue, {"start_at": seconds}))
+        print(f"{card_id} starts {day}")
+        return ring_command()
+    return start_later(found, seconds, note)
+
+
+def start_later(found, seconds, note):
+    """The user's go for a card that is not released, from a time on. `dated` says how to take it back."""
+    import cards  # it imports this module
+
+    name, _, card, issue, children, _ = found
+    place, m = card["column"], meta(issue)
+    back = {"to": "planned"}
+    if place == "deferred":
+        back = {"to": place, "from": m.get("from") or ("planned" if children else "todo")}
+        if "go" in m and m.get("from") in cards.WORKING:
+            print(f"{issue['id']} starts {when.full(datetime.fromtimestamp(seconds))}")
+            return put(found, "open", note, more={"start_at": seconds, "dated": json.dumps(back | {"approved": 1})})
+        # one task, or a card put away by hand together with its tasks
+        put_off = [c["id"] for c in children if c["status"] == place] if "from" not in m else []
+        if issue["issue_type"] != "epic":
+            put_off = [issue["id"]]
+        if put_off:
+            bd(name, "update", *put_off, "--status", "planned")
+    start = {"start_at": seconds, "dated": json.dumps(back), "from": place, "to": "open"}
+    if "drafts" in m:
+        start["drafts"] = None
+    return go(epic_of(name, card, issue), None, note=note, start=start)
+
+
+def remove_time(found):
+    issue = found.issue
+    m = meta(issue)
+    if "start_at" not in m:
+        print(f"{issue['id']} has no time")
+        return 0
+    if "dated" in m and released(issue):
+        return take_time_back(found)
+    bd(found.name, "update", issue["id"], *metadata(issue, {"start_at": None, "dated": None}))
+    print(f"{issue['id']} has no time any more" + (" and starts now" if released(issue) else ""))
+    return ring_command()
+
+
+def take_time_back(found):
+    """Puts a card that a time took to Open back where it was."""
+    dated = meta(found.issue)["dated"]
+    back = json.loads(dated) if isinstance(dated, str) else dated
+    if back["to"] == "planned":
+        return put(found, "planned", undone=True)
+    left = {"from": back["from"], "start_at": None, "dated": None}
+    note = f"Permission taken back, {today()}: the time to start was removed by the user"
+    if "approved" in back:
+        return put(found, "deferred", note, undone=True, more=left)
+    return put(found, "planned", note, undone=True, more=left, status="deferred")
 
 
 def plan(card_id, pane, check):
@@ -1471,11 +1587,14 @@ def undo(card_id):
         pieces = approval(found.issue)["pieces"]
         if not any(c["id"] in pieces and c["status"] == "closed" and "posted" not in meta(c) for c in found.children):
             sys.exit(f"dispatch: every reply of {card_id} is posted already, so there is nothing to take back")
+    if "dated" in m and m["to"] == "open":
+        return take_time_back(found)
     return put(found, m["from"], undone=True)
 
 
-def put(found, to, note=None, undone=False, fields=()):
-    """Writes a move, together with `fields`, more arguments for `bd update`. The dispatcher stops the workers of a card that is no longer released."""
+def put(found, to, note=None, undone=False, fields=(), more=None, status=None):
+    """Writes a move, together with `more` metadata and `fields`, more arguments for `bd update`. `status`: the one the
+    card gets when that is not `to`. The dispatcher stops the workers of a card that is no longer released."""
     from cards import own_column, unfinished  # it imports this module
 
     name, row, card, issue, children, known = found
@@ -1494,10 +1613,13 @@ def put(found, to, note=None, undone=False, fields=()):
         moved["to"] = None
         if to not in away:
             moved["from"] = None
-    status = to
+    # a card that is put away keeps its time for when it is back where it was
+    if to not in away and (place not in away or to != m.get("from")):
+        moved |= {"start_at": None, "dated": None}
+    end = status or to
     epic = issue["issue_type"] == "epic"
     if epic and to in ("open", "in_progress"):
-        status = "open" if "go" in m and m.get("state") != "together" else "in_progress"
+        end = "open" if "go" in m and m.get("state") != "together" else "in_progress"
     if to == "planned":
         reset = ["open"] if "go" in m else []
         before = approval(issue)
@@ -1513,7 +1635,7 @@ def put(found, to, note=None, undone=False, fields=()):
             bd(name, "update", *tasks, "--status", "planned")
         if "go" in m:
             moved["go"] = None
-        if undone and place not in away and ("go" in m or "approved" in m):
+        if undone and place not in away and not note and ("go" in m or "approved" in m):
             note = f"Permission taken back, {today()}: moved to Planned by the user on the board"
         for child in children:
             if child["id"] in pieces and child["status"] == "closed" and "posted" not in meta(child):
@@ -1522,8 +1644,9 @@ def put(found, to, note=None, undone=False, fields=()):
         # one that waits for an answer goes on when it has it
         if tasks := [c["id"] for c in children if c["status"] == "blocked" and not unfinished(c, known)]:
             bd(name, "update", *tasks, "--status", "open")
-    bd(name, "update", issue["id"], "--status", status, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
-    print(f"{issue['id']}: {card['column']} -> {to}")
+    moved |= more or {}
+    bd(name, "update", issue["id"], "--status", end, *(["--append-notes", note] if note else []), *metadata(issue, moved), *fields)
+    print(f"{issue['id']}: {card['column']} -> {status or to}")
     return ring_command()
 
 
@@ -1944,6 +2067,7 @@ class RedCards:
         self.telling = Lock("telling")
         self.path = STATES / "red.json"  # list -> key() of its red cards the user knows of; null: it could not be read yet
         self.due = None  # when the cards that turned red are told, all in one message
+        self.reminder = None  # when the next card turns red by itself
 
     def run(self):
         self.telling.take(wait=True)
@@ -1951,7 +2075,7 @@ class RedCards:
         seen = None
         while True:
             now = changed.stat().st_mtime_ns if changed.exists() else 0
-            if now != seen or (self.due and time.monotonic() >= self.due):
+            if now != seen or (self.due and time.monotonic() >= self.due) or (self.reminder and time.time() >= self.reminder):
                 try:
                     seen = now if self.look() else None
                 except Exception:
@@ -1967,6 +2091,8 @@ class RedCards:
         found = board()
         unread = [error["list"] for error in found["errors"]]
         red = defaultdict(dict)
+        times = [c["start_at"]["at"] for c in found["cards"] if c["start_at"] and c["column"] in ("mine", "blocked")]
+        self.reminder = min((at for at in times if at > time.time()), default=None)
         for card in found["cards"]:
             if card["red"] and card["red"] != NOT_TOLD.get(card["column"]):
                 red[card["list"]][self.key(card)] = card
@@ -2138,7 +2264,7 @@ class Dispatcher:
                     self.halting = True
                     return
                 worker = meta(issue)["worker"]
-                if worker in self.workers.jobs or not (released(issue["epic"]) or to_prepare(issue)):  # the first round puts these away
+                if worker in self.workers.jobs or not (may_work(issue["epic"]) or to_prepare(issue)):  # the first round puts these away
                     continue
                 if taken_back(issue) and not to_prepare(issue):
                     self.update(issue, state="waiting", since=int(time.time()))
@@ -2527,7 +2653,7 @@ class Dispatcher:
                         self.pause(issue, why, "paused", halted=meta(issue)["since"])
                         log(f"{issue['id']}: stopped, {reason}")
                     if "halted" in meta(issue):
-                        halted.append({"issue": issue, "wake": True})
+                        halted.append({"epic": issue["epic"], "issue": issue, "wake": True})
                 except (CommandError, RuntimeError) as error:
                     errors.append(f"{issue['id']}: {error}")
         for error in errors:
@@ -2658,6 +2784,13 @@ class Dispatcher:
                 continue
             if meta(epic).get("runs_on") != PROFILE:
                 self.update(epic, runs_on=PROFILE)
+            for issue in (epic, *children):
+                if at := hidden_until(issue):
+                    self.look_again(at)
+            if at := starts_later(epic):
+                self.still.pop(epic["id"], None)
+                self.look_again(at)
+                continue
             starts = self.feature(epic, children, known, ready)
             waiting += starts
             if any(not self.keeps_failing(s["issue"]) for s in starts) or any(meta(c).get("state") == "running" for c in children):
@@ -2689,7 +2822,7 @@ class Dispatcher:
             epic = issues.get(task.get("parent"))
             if epic is None or not (task["id"] in found or (task["status"] == "open" and cards_needed([task, epic], known))):
                 continue
-            if not unfinished(task, known) and not unfinished(epic, known):
+            if not hidden_until(task) and not hidden_until(epic) and not unfinished(task, known) and not unfinished(epic, known):
                 ready.add(task["id"])
         return ready
 
@@ -2707,8 +2840,8 @@ class Dispatcher:
                 if "job" in meta(issue):
                     if not to_prepare(issue):
                         self.end_preparing(issue)
-                elif epic["issue_type"] == "epic" and not released(epic) and meta(issue).get("state") not in (None, "parked", "together"):
-                    log(f"{issue['id']}: stopped, {epic['id']} is {epic['status']}")
+                elif epic["issue_type"] == "epic" and not may_work(epic) and meta(issue).get("state") not in (None, "parked", "together"):
+                    log(f"{issue['id']}: stopped, {epic['id']} {'starts later' if released(epic) else 'is ' + epic['status']}")
                     self.pause(issue, "Your card was stopped and goes on now. Your work so far is committed. Read the task and its notes again first.")
                 if "close_pr_at" in meta(issue):
                     self.close_pull_request(issue, row)
@@ -2892,6 +3025,8 @@ class Dispatcher:
         if issue["status"] == "mine" or in_round(issue):
             return True
         if state == "running" or issue["id"] in self.busy:
+            return True
+        if starts_later(parent or issue) or hidden_until(issue):
             return True
         if self.keeps_failing(issue):
             return False
@@ -3153,6 +3288,8 @@ class Dispatcher:
             used.add(place)
             try:
                 self.start(start["epic"], start["issue"], start["wake"])
+                if "start_at" in meta(start["epic"]) and meta(start["issue"]).get("state") == "running":
+                    self.update(start["epic"], start_at=None)
                 self.refused.pop(start["issue"]["id"], None)
             except (CommandError, RuntimeError) as error:
                 tries = self.refused.get(start["issue"]["id"], (0, ""))[0] + 1
@@ -3166,7 +3303,8 @@ class Dispatcher:
         """Sorts the most urgent start first, also between the services."""
         issue = start["issue"]
         halted = float(meta(issue).get("halted", "inf"))
-        return [to_prepare(issue), "now" not in labels(issue), halted, issue["priority"], not start["wake"], issue["created_at"]]
+        due = float(meta(start["epic"]).get("start_at", "inf"))  # a card whose time has come is before all that has none
+        return [to_prepare(issue), "now" not in labels(issue), halted, due, issue["priority"], not start["wake"], issue["created_at"]]
 
     def wait_for_place(self, start, why=None):
         """Tells the other services which start waits here, so that a free place goes to the most urgent one of all, and
@@ -3968,7 +4106,7 @@ def free_mb():
     return int(info["MemAvailable"].split()[0]) // 1024
 
 
-ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "diff", "edit", "todo", "auto", "tag", "pause", "resume", "workers", "adopt")
+ON_SERVER = ("go", "ship", "move", "undo", "plan", "pair", "answer", "comment", "diff", "edit", "todo", "auto", "at", "tag", "pause", "resume", "workers", "adopt")
 
 
 def main():
@@ -4017,6 +4155,9 @@ def command():
             return todo(name, text)
         case ["auto", card, *words]:
             return auto(card, words)
+        case ["at", card, *words]:
+            with moving(card):
+                return at(card, words)
         case ["tag", card, *changes]:
             return tag(card, changes)
         case ["quick", finish, *text]:

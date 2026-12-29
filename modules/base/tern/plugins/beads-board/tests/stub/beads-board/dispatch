@@ -12,6 +12,10 @@ from pathlib import Path
 DATA = Path(os.environ.get("TERN_PLUGIN_DATA") or f"{os.environ['HOME']}/tmp/tern-plugins-load/data/beads-board")
 ORDERS = DATA / "do"
 HOSTS = ["server", "laptop", "desktop"]
+ASK_TIME = dict.fromkeys(("planned", "open", "deferred"), "When may it start?") | {
+    "mine": "When should it remind you?",
+    "blocked": "When do you want to look at it again?",
+}
 NAMES = {"in_progress": "In progress", "in_review": "In review"}
 MOVES = {
     "mine": {"closed": "finished"},
@@ -24,7 +28,7 @@ MOVES = {
 
 
 def card(id, column, repo, title, desc="", **more):
-    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None}
+    empty = {"red": None, "wait": None, "review": None, "tags": [], "feedback": None, "pr": None, "tasks": [], "items": [], "agent": None, "comments": [], "auto": None, "start_at": None}
     made = {"id": id, "list": repo, "column": column, "repo": repo, "title": title, "desc": desc, "from": None, **empty}
     made |= {"planner_pane": None, "pair_pane": None, "profile": {"name": "default", "override": False}, "profiles": ["default", "personal"]}
     return derive(made | more)
@@ -45,6 +49,7 @@ def derive(card):
     elif card["auto"] and not card["steps"]:
         card["steps"] = ["off"]
     card["machines"] = HOSTS if ends and ("deploy" in card["steps"] or place == "in_review") else []
+    card["ask_time"] = ASK_TIME.get(place)
     card["go"], card["starts"] = None, 0
     if place != "in_review":
         card["review"] = None
@@ -218,6 +223,25 @@ def apply(board, order):
             c["auto"] = None if step == "off" else {"steps": steps[: steps.index(step) + 1], "hosts": hosts}
             derive(c)
             return "auto"
+        case ["at", id, ""]:
+            c = find(id)
+            c["start_at"] = None
+            if c["column"] == "open":
+                c["column"] = "planned"
+            derive(c)
+            return f"{id}: open -> planned"
+        case ["at", id, "Mon 9:00"]:
+            c = find(id)
+            label = {"mine": "reminder", "blocked": "look again"}.get(c["column"], "starts")
+            c["start_at"] = {"at": 1798999200, "date": "Mon 4 January 2027 09:00", "label": f"{label} Mon 09:00"}
+            if c["column"] in ("planned", "deferred"):
+                c["column"] = "open"
+            derive(c)
+            if c["column"] == "mine":
+                c["red"] = None
+            return f"{id} starts Mon 4 January 2027 09:00"
+        case ["at", _, when]:
+            raise Refused(f'"{when}" is not a clear time; write it like "Mon 9:00" or "in 2 hours"')
         case ["tag", id, change]:
             c = find(id)
             c["tags"] = [t for t in c["tags"] if t != change[1:]] + ([change[1:]] if change[0] == "+" else [])

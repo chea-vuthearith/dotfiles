@@ -1,0 +1,52 @@
+# Space s: a time to start, one that is refused, taken away again, and a reminder on a card in Mine.
+size 1500 900
+plugins load modules/base/tern/plugins/beads-board/tests/stub
+plugins run plugin.beads-board.open
+plugins expect "5 need you"
+key /
+type "Clean up old build"
+key Enter
+key Space
+plugins expect "Set a time"
+key s
+plugins expect "When may it start?"
+type "soon"
+key Enter
+plugins expect "is not a clear time"
+wait 300
+shot refused
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+type "Mon 9:00"
+key Enter
+plugins expect "starts Mon 4 January 2027 09:00"
+plugins expect "starts Mon 09:00  ·  Mon 4 January 2027 09:00"
+wait 300
+shot starts
+key Space
+plugins expect "Change or remove its time"
+key s
+wait 300
+shot change
+key ctrl+Backspace
+key ctrl+Backspace
+key ctrl+Backspace
+key ctrl+Backspace
+key ctrl+Backspace
+key Enter
+plugins expect "open -> planned"
+wait 300
+shot removed
+key /
+type "Renew the domain"
+key Enter
+key Space
+key s
+plugins expect "When should it remind you?"
+type "Mon 9:00"
+key Enter
+plugins expect "reminder Mon 09:00"
+wait 300
+shot reminder

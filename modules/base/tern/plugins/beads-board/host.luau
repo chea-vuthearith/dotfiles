@@ -884,6 +884,42 @@ local ACTIONS: { Action } = {
 		end,
 	},
 	{
+		key = "s",
+		name = function(card)
+			return if card.start_at then "Change or remove its time" else "Set a time"
+		end,
+		can = function(card)
+			return card.ask_time ~= nil
+		end,
+		run = function(s, cx, card)
+			ask(
+				s,
+				cx,
+				{
+					id = card.id,
+					key = "time " .. card.id,
+					title = card.ask_time .. " Like Mon 9:00, tomorrow 14:00 or in 2 hours. Empty removes the time.",
+					text = card.start_at and card.start_at.date,
+					may_be_empty = true,
+					send = function(mode: Mode)
+						local presses, from = s.presses, card.column
+						local text = string.match(mode.text, "^%s*(.-)%s*$") or ""
+						run(s, cx, { "at", card.id, text }, nil, function(out)
+							s.texts[mode.key] = nil
+							if text ~= "" and (from == "planned" or from == "deferred") then
+								table.insert(s.moved, card.id)
+							end
+							s.note = string.match(out, "[^\r\n]+")
+						end, function()
+							keep(s, cx, mode, presses, "Space s")
+							return false
+						end)
+					end,
+				} :: any
+			)
+		end,
+	},
+	{
 		key = "p",
 		name = "Profile of omp",
 		can = function(card)
@@ -1383,6 +1419,9 @@ local function labels(card: Card): { Node }
 	if #card.items > 0 then
 		table.insert(out, txt(if card.red then "tag asks" else "tag", items_text(card)))
 	end
+	if card.start_at and card.start_at.label then
+		table.insert(out, txt("tag", card.start_at.label))
+	end
 	if card.wait then
 		table.insert(out, txt("tag waits", card.wait))
 	end
@@ -1470,6 +1509,9 @@ local function panel(s: State, card: Card): Node
 	end
 	add("redtext", "red", card.red)
 	add("wait", "wait", card.wait)
+	if card.start_at and card.start_at.label then
+		add("dim", "start_at", card.start_at.label .. "  ·  " .. card.start_at.date)
+	end
 	if card.review then
 		table.insert(parts, el("meta", "review", { txt("tag", card.review) }))
 	end
@@ -1989,7 +2031,7 @@ local MODES: { [string]: Kind } = {
 				s.texts[mode.key] = nil
 				set_mode(s, cx, nil)
 			elseif save then
-				if string.find(mode.text, "%S") then
+				if mode.may_be_empty or string.find(mode.text, "%S") then
 					set_mode(s, cx, nil)
 					mode.send(mode)
 				end

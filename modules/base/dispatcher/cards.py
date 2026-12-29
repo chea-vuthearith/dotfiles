@@ -3,13 +3,16 @@ parent. moves() has every move the user may make. Metadata read here and written
   from      the column before the last move
   review    what a card in review waits for, see ./github.py; without it, for the user's look
   pr        number of its pull request
+  start_at  its time from `dispatch at`, see ./dispatcher.py
 """
 
 import json
 import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
+import when
 from dispatcher import (
     DEPLOY_REPO,
     HOSTS,
@@ -40,6 +43,7 @@ from dispatcher import (
     released,
     sh,
     start_question,
+    starts_later,
     stays_local,
     steps,
     transcript_of,
@@ -60,6 +64,14 @@ ON_GITHUB = {  # values of `review` that the user has to act on
 }
 NOT_LABELS = ("closed", "unmerged")  # values of `review` that the card does not also show as a label
 NOT_TOLD = {"mine": "Yours to do", "planned": "Approve the plan"}  # red without a message: he put it there or was told already
+ASK_TIME = {
+    "mine": "When should it remind you?",
+    "planned": "When may it start?",
+    "open": "When may it start?",
+    "blocked": "When do you want to look at it again?",
+    "deferred": "When may it start?",
+}
+TIME_LABEL = {"mine": "reminder", "blocked": "look again"}
 NOT_WORKED_ON = ("todo", "deferred", "closed", "dropped")
 WORKING = ("open", "in_progress", "blocked")
 PUT_AWAY = ("deferred", "dropped")
@@ -166,6 +178,8 @@ def card(name, row, issue, children, known):
         # what `dispatch auto` takes; only `off` where nothing can be allowed any more, but still be taken back
         "steps": steps(name, row, issue, own) or (["off"] if can_stop else []),
         "machines": machines(name, row, issue, own),
+        # to ask for the time that `dispatch at` takes; None where it takes none
+        "ask_time": None if no_time(name, issue, place, children) else ASK_TIME[place],
         "tags": [label for label in labels(issue) if is_tag(label)],
         "feedback": next(filter(FEEDBACK.fullmatch, labels(issue)), None),  # `feedback N`: its last round
         "pr": {"number": int(pr), "url": f"https://github.com/{row['source']}/pull/{pr}"} if pr else None,
@@ -175,7 +189,7 @@ def card(name, row, issue, children, known):
         "agent": agent([issue, *children]),
         "comments": [{"who": c["author"], "when": c["created_at"], "text": c["text"]} for c in issue.get("comments") or []],
         "auto": auto,
-        "start_at": m.get("start_at"),
+        "start_at": start_at(issue),
         "repeat": m.get("repeat"),
         "planner_pane": m.get("planner_pane"),
         "pair_pane": m.get("pair_pane"),
@@ -202,7 +216,39 @@ def column(issue, children, known):
         return "planned"
     if needs_help(issue, children, known):
         return "blocked"
+    if "start_at" in meta(issue) and not is_running([issue, *children]):  # also with work from before it had a time
+        return "open"
     return "in_progress" if "state" in meta(issue) or any(map(started, children)) else "open"
+
+
+def start_at(issue):
+    """The time from `dispatch at`: in seconds, in full, and as a label while it is not there yet."""
+    kind = "starts" if released(issue) else TIME_LABEL.get(issue["status"])
+    if not kind or "start_at" not in meta(issue):
+        return None
+    at = datetime.fromtimestamp(meta(issue)["start_at"])
+    now = datetime.now()
+    return {"at": int(at.timestamp()), "date": when.full(at), "label": f"{kind} {when.short(at, now)}" if at > now else None}
+
+
+def no_time(name, issue, place, children):
+    """Why `dispatch at` can't set a time on the card, or None."""
+    if place not in ASK_TIME:
+        return f"is in {NAMES[place]}; a time can be set in {', '.join(NAMES[p] for p in ASK_TIME)}"
+    if place == "mine" or issue["status"] == "blocked":
+        return None
+    if place == "blocked":
+        return "waits for your answer; it goes on when it has that"
+    if name == "personal":
+        return "is on the list personal, where no agent works"
+    if meta(issue).get("state") == "together":
+        return "is one you work on yourself with pair"
+    if place == "deferred" and "job" in meta(issue):
+        return "has feedback that was not studied to the end; bring it back first with dispatch move"
+    put_off = () if place == "deferred" and "from" not in meta(issue) else ("deferred",)
+    if issue["issue_type"] == "epic" and all(c["status"] in (*NOT_NEEDED, *put_off) for c in children):
+        return "has no tasks that can start; plan it first"
+    return None
 
 
 def own_column(issue, place):
@@ -319,6 +365,10 @@ def needs_user(issue, children, place, known):
             gone += [i["title"] for i in (known[top(other, known)], other) if i["status"] == "dropped"][:1]
         if gone:
             return f"Waits for what was dropped: {', '.join(dict.fromkeys(gone))}. Drop this too or remove the dependency"
+    if "start_at" in meta(issue) and issue["status"] in ("mine", "blocked"):
+        if start_at(issue)["label"]:
+            return None
+        return "Reminder: yours to do" if place == "mine" else "Can it go on?"
     if place in NOT_TOLD and not (place == "planned" and may_approve_itself(issue)):
         return NOT_TOLD[place]
     review = meta(issue).get("review")
@@ -335,7 +385,7 @@ def needs_user(issue, children, place, known):
 
 
 def waits(issue, children, place, known, profile):
-    if place in ("in_review", "closed", "dropped"):
+    if place in ("in_review", "closed", "dropped") or (place == "open" and starts_later(issue)):
         return None
     reasons = []
     if issue["status"] not in COLUMNS:
